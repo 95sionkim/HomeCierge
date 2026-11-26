@@ -45,8 +45,10 @@ const requestConflict = { code: 'PT409', message: 'analysis_chat_request_conflic
 const staleRun = { code: 'PT409', message: 'analysis_chat_stale_run' };
 const decisionConflict = { code: 'PT409', message: 'analysis_chat_decision_conflict' };
 const periodUnavailable = { code: 'PT409', message: 'analysis_chat_period_unavailable' };
+const conditionUnavailable = { code: 'PT409', message: 'analysis_chat_condition_unavailable' };
 const invalidTurn = { code: '22023', message: 'invalid_analysis_chat_turn' };
 const invalidPeriod = { code: '22023', message: 'invalid_analysis_chat_period' };
+const invalidCondition = { code: '22023', message: 'invalid_analysis_chat_condition' };
 const invalidDecision = { code: '22023', message: 'invalid_analysis_chat_decision' };
 const invalidComparison = { code: '22023', message: 'invalid_comparison_result' };
 const rateLimited = { code: 'PT429', message: 'analysis_run_rate_limited' };
@@ -93,20 +95,25 @@ const submitTurn = (owner, runId, {
 } = {}) => (start === undefined && end === undefined
   ? rpc('submit_analysis_chat_turn', owner.analysisId, runId, requestId, message, intent)
   : rpc('submit_analysis_chat_turn', owner.analysisId, runId, requestId, message, intent, start, end));
+const submitConditions = (owner, runId, {
+  requestId = randomUUID(),
+  message = '합성 비교 조건 변경 요청',
+  conditions,
+}) => rpc('submit_analysis_condition_turn', owner.analysisId, runId, requestId, message, json(conditions));
 const decideTurn = (owner, runId, turnId, decision) =>
   rpc('decide_analysis_chat_turn', owner.analysisId, runId, turnId, decision);
 
-function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null, period = null) {
+function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null, period = null, conditions = null) {
   const python = `
 import json, sys
 sys.path.insert(0, 'scripts')
 from compare_trades import compare_snapshot
 
-ingestion, selection, evidence, period = json.load(sys.stdin)
-print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_period=period), ensure_ascii=False))
+ingestion, selection, evidence, period, conditions = json.load(sys.stdin)
+print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_period=period, comparison_conditions=conditions), ensure_ascii=False))
 `;
   return JSON.parse(execFileSync('python3', ['-c', python], {
-    cwd: root, encoding: 'utf8', input: JSON.stringify([ingestion, selection, evidence, period]),
+    cwd: root, encoding: 'utf8', input: JSON.stringify([ingestion, selection, evidence, period, conditions]),
   }));
 }
 
@@ -296,15 +303,19 @@ test('private storage has RLS and zero direct grants while public RPCs stay narr
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname in ('public', 'private')
       and p.proname in (
-        'read_analysis_conversation', 'submit_analysis_chat_turn', 'decide_analysis_chat_turn',
+        'read_analysis_conversation', 'submit_analysis_chat_turn', 'submit_analysis_condition_turn',
+        'decide_analysis_chat_turn',
         'normalize_analysis_chat_message', 'require_comparison_chat_sources', 'analysis_conversation_payload',
-        'expected_comparison_period', 'check_approved_period_comparison', 'finish_analysis_run_core',
+        'expected_comparison_period', 'check_approved_period_comparison', 'check_approved_condition_comparison',
+        'normalize_area_tolerance', 'normalize_trade_kinds', 'normalize_replacements',
+        'extract_run_replacements', 'is_demo_snapshot', 'analysis_condition_bounds',
+        'finish_analysis_run_core',
         'read_comparison_work', 'finish_analysis_run', 'finish_analysis_comparison'
       )
     order by n.nspname, p.proname`);
 
   const byKey = new Map(rpcs.map(row => [`${row.schema}.${row.name}`, row]));
-  for (const name of ['read_analysis_conversation', 'submit_analysis_chat_turn', 'decide_analysis_chat_turn']) {
+  for (const name of ['read_analysis_conversation', 'submit_analysis_chat_turn', 'submit_analysis_condition_turn', 'decide_analysis_chat_turn']) {
     const pubFn = byKey.get(`public.${name}`);
     const privFn = byKey.get(`private.${name}`);
     assert.deepEqual({ definer: pubFn.definer, pub: pubFn.pub, anon: pubFn.anon, auth: pubFn.auth, svc: pubFn.svc },
@@ -317,7 +328,10 @@ test('private storage has RLS and zero direct grants while public RPCs stay narr
   for (const helper of [
     'private.normalize_analysis_chat_message', 'private.require_comparison_chat_sources',
     'private.analysis_conversation_payload', 'private.expected_comparison_period',
-    'private.check_approved_period_comparison', 'private.finish_analysis_run_core',
+    'private.check_approved_period_comparison', 'private.check_approved_condition_comparison',
+    'private.normalize_area_tolerance', 'private.normalize_trade_kinds', 'private.normalize_replacements',
+    'private.extract_run_replacements', 'private.is_demo_snapshot', 'private.analysis_condition_bounds',
+    'private.finish_analysis_run_core',
   ]) {
     const fn = byKey.get(helper);
     assert.deepEqual({ pub: fn.pub, anon: fn.anon, auth: fn.auth, svc: fn.svc },
@@ -528,6 +542,7 @@ test('message trimming, 1-800 Unicode code points, control char rejection, inten
     'id', 'analysis_id', 'base_run_id', 'user_id', 'request_id', 'turn_order',
     'message', 'intent', 'created_at', 'proposed_start', 'proposed_end',
     'previous_start', 'previous_end', 'proposal_status', 'decided_at', 'result_run_id',
+    'proposed_conditions', 'previous_conditions', 'effective_conditions',
   ]);
 });
 
@@ -830,10 +845,19 @@ test('worker linkage enforces authoritative comparisonPeriod, inclusive endpoint
   assert.equal(done2.snapshotId, snapshotId);
 
   // 새 세션처럼 다시 열면 r2는 자신의 빈 대화와 previousRunId(직전 승인 기준 실행)를 반환하고, 이전 결과는 불변이다.
+  const expectedBounds = {
+    editable: true,
+    period: { start: '2026-10-10', end: '2026-10-31', asOf: '2026-11-10' },
+    tradeKinds: ['sale', 'presale_right', 'occupancy_right'],
+    areaToleranceMax: '50',
+    areaEditable: true,
+    replacementsEditable: true,
+  };
   await as('authenticated', owner.userId);
   const conv2 = await readConversation(owner, r2);
   assert.deepEqual(conv2, {
-    analysisId: owner.analysisId, runId: r2, previousRunId: ordinaryReplay.runId, turns: [], hasEarlier: false,
+    analysisId: owner.analysisId, runId: r2, previousRunId: ordinaryReplay.runId,
+    conditionBounds: expectedBounds, turns: [], hasEarlier: false,
   });
   assert.deepEqual((await getComparison(owner, r2)).result, narrowedComparison);
   assert.deepEqual((await getComparison(owner, ordinaryReplay.runId)).result, originalComparison);
@@ -868,7 +892,8 @@ test('worker linkage enforces authoritative comparisonPeriod, inclusive endpoint
   await as('authenticated', owner.userId);
   const conv3 = await readConversation(owner, r3);
   assert.deepEqual(conv3, {
-    analysisId: owner.analysisId, runId: r3, previousRunId: r2, turns: [], hasEarlier: false,
+    analysisId: owner.analysisId, runId: r3, previousRunId: r2,
+    conditionBounds: expectedBounds, turns: [], hasEarlier: false,
   });
   assert.equal((await readConversation(owner, r2)).previousRunId, ordinaryReplay.runId);
   assert.equal((await readConversation(owner, r1)).previousRunId, null);

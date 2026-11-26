@@ -87,7 +87,8 @@ test('게스트 예시는 같은 저장값으로 답하고 실제 예시 수집 
   provisional.comparables[0].tradeStats.sale.status = 'provisional';
   assert.match(conversationExample('몇 건이야?', provisional).answer, /잠정값/);
   assert.equal(conversationExample('최근 6개월로 다시 비교해줘', snapshot.result).proposal, null);
-  assert.equal(conversationExample('2026-10-12부터 2026-10-25까지로 바꿔줘', snapshot.result).proposal?.end, '2026-10-25');
+  const sampleProposal = conversationExample('2026-10-12부터 2026-10-25까지로 바꿔줘', snapshot.result).proposal;
+  assert.equal(sampleProposal && 'end' in sampleProposal ? sampleProposal.end : null, '2026-10-25');
   assert.equal(interpretChat('2026-10-10부터 2026-10-31까지 다시 비교해줘', snapshot.result).intent, 'period');
 });
 
