@@ -1,8 +1,10 @@
 import * as api from './client.js';
 import { esc, icon, dateText, todayKst, errorText, isoDate } from './display.js';
 import { directoryPanels, directoryView, homeView, emptyState } from './directory-view.js';
-import { analysisConditionBar, comparisonView, runView, sampleHeld } from './result-view.js';
+import { analysisConditionBar, comparisonEvidenceItems, comparisonView, runView, sampleHeld } from './result-view.js';
 import { marketView, tradeNames } from './trade-comparison.js';
+import { createComplexDetailSheet } from './complex-detail.js';
+import { createEvidenceViewerSheet } from './evidence-viewer.js';
 import { frame, authDialog, noticeDialog, sourceDialog, accountDialog } from './dialogs.js';
 import { createSearchPage } from './search-page.js';
 import { createFundingPage } from './funding-page.js';
@@ -14,10 +16,13 @@ import { createProfileReview } from './profile-review.js';
 import { createReportPage } from './report-page.js';
 import { createPrivacyPage } from './privacy-page.js';
 import { createUploadSupplementPanel } from './upload-supplement.js';
+import { createChatHome } from './chat-home.js';
+import { createChatView } from './chat-view.js';
 import { reportExample } from '/vendor/planning-example.js';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#workspace-dialog');
+const evidenceSheet = document.querySelector('#evidence-sheet');
 const announcement = document.querySelector('#announcement');
 const state = {
   session: null,
@@ -27,6 +32,7 @@ const state = {
   dirError: null,
   run: null,
   comparison: null,
+  evidenceDetail: null,
   runError: null,
   sample: null,
   sampleError: null,
@@ -54,15 +60,57 @@ let epoch = 0,
   restoreVersion = 0,
   pollTimer;
 let dialogNotice = null,
+  dialogChatId = null,
+  pendingChatLookup = null,
   sendingStart = false,
   sessionSubscription;
-let demoDirectory, demoComparison;
+let demoDirectory, demoComparison, demoEvidenceBundle;
+let evidenceController = null,
+  evidenceCacheKey = null,
+  evidencePending = null;
 let analysisKey, resultLinkFocus, originRun = null;
 let profileDraft = null;
 let reportFundingChoice = null;
 let reviewFromProfile = null;
 let signedOutReceipt = null;
 const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice });
+const chatHome = createChatHome({
+  root,
+  render,
+  announce,
+  user: () => state.session,
+  navigate,
+  openAuth() {
+    openDialog(authDialog(), '#auth-email');
+  },
+  onOpenChat(chatId, initialLookup) {
+    pendingChatLookup = initialLookup ? { owner: state.session?.id ?? null, chatId, ...initialLookup } : null;
+  },
+});
+const chatView = createChatView({
+  root,
+  render,
+  announce,
+  user: () => state.session,
+  navigate,
+  openAuth() {
+    openDialog(authDialog(), '#auth-email');
+  },
+  openNoticeModels(notice, chatId) {
+    dialogNotice = notice;
+    dialogChatId = chatId;
+    openDialog(noticeDialog(notice, !state.session));
+    const radio = dialog.querySelector('input[name=model]:not(:disabled)');
+    if (radio) {
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  },
+  onOpenChat(chatId, initialLookup) {
+    pendingChatLookup = initialLookup ? { owner: state.session?.id ?? null, chatId, ...initialLookup } : null;
+  },
+  onChatsChanged() {},
+});
 const profilePage = createProfilePage({ root, render, announce, user: () => state.session });
 const reportPage = createReportPage({ root, render, announce, user: () => state.session, navigate });
 const privacyPage = createPrivacyPage({
@@ -129,9 +177,58 @@ const uploadSupplementPanel = createUploadSupplementPanel({
     navigate('#run/' + analysisId + '/' + runId);
   },
 });
+async function loadEvidence(runContext) {
+  if (!runContext || !state.session || state.suspended || state.sessionProblem) return null;
+  const { analysisId, runId, account } = runContext;
+  const key = `${analysisId}/${runId}/${account}`;
+  if (state.evidenceDetail && evidenceCacheKey === key) return state.evidenceDetail;
+  if (evidencePending && evidencePending.key === key) return evidencePending.promise;
+  evidenceController?.abort();
+  const controller = new AbortController();
+  evidenceController = controller;
+  const promise = (async () => {
+    const data = await api.getComparisonEvidence(analysisId, runId, controller.signal);
+    if (
+      data?.contractVersion !== 'comparison-evidence-detail/v1' ||
+      data.analysisId !== analysisId ||
+      data.runId !== runId
+    ) {
+      throw Object.assign(new Error('invalid evidence'), { code: 'backend_unavailable' });
+    }
+    if (epoch !== account || analysisKey !== `${analysisId}/${runId}`) return null;
+    state.evidenceDetail = data;
+    evidenceCacheKey = key;
+    return data;
+  })().finally(() => {
+    if (evidencePending?.promise === promise) evidencePending = null;
+    if (evidenceController === controller) evidenceController = null;
+  });
+  evidencePending = { key, promise };
+  return promise;
+}
+const complexDetailSheet = createComplexDetailSheet({
+  sheet: evidenceSheet,
+  announce,
+  loadEvidence,
+});
+const evidenceViewerSheet = createEvidenceViewerSheet({
+  sheet: evidenceSheet,
+  announce,
+  loadEvidence,
+  downloadUpload: (analysisId, uploadId) => api.downloadAnalysisUpload(analysisId, uploadId),
+});
+function clearEvidenceState() {
+  evidenceController?.abort();
+  evidenceController = null;
+  evidencePending = null;
+  evidenceCacheKey = null;
+  state.evidenceDetail = null;
+  complexDetailSheet.reset();
+  evidenceViewerSheet.reset();
+}
 const resultSections = { comparison: '비교 결과', funding: '호실 자금표', law: '법령 근거', news: '지역 뉴스', commute: '출퇴근 경로', report: '보고서' };
 const navs = [
-  ['home', 'house', '홈'],
+  ['home', 'house', '채팅 홈'],
   ['notices', 'calendar-days', '오늘의 청약'],
   ['search', 'sliders-horizontal', '맞춤 검색'],
   ['analyses', 'folder-open', '내 분석'],
@@ -139,17 +236,27 @@ const navs = [
   ['profile', 'user-round', '공유 프로필'],
 ];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const samplePresets = new Set(['saved', 'expanded', 'held']);
 function readRoute() {
   const bits = location.hash.replace(/^#\/?/, '').split('/');
   if (bits.length === 1 && bits[0] === 'privacy') return { key:'privacy' };
+  if (bits[0] === 'chat' && bits.length === 2) {
+    return uuid.test(bits[1])
+      ? { key: 'chat', chatId: bits[1].toLowerCase() }
+      : { key: 'chat', chatId: bits[1], invalid: true };
+  }
+  if (bits[0] === 'lookup' && (bits.length === 1 || (bits.length === 2 && ['name', 'number'].includes(bits[1])))) {
+    return { key: 'lookup', mode: bits[1] ?? 'auto' };
+  }
   let section = 'comparison';
-  const sectionAt = bits[0] === 'sample' && bits[1] === 'saved' ? 2 : 3;
+  const isPreset = bits[0] === 'sample' && samplePresets.has(bits[1]);
+  const sectionAt = isPreset ? 2 : 3;
   if (['run', 'sample'].includes(bits[0]) && bits.length === sectionAt + 1 &&
       ['funding', 'law', 'news', 'commute', 'report'].includes(bits.at(-1))) section = bits.pop();
   if (bits[0] === 'reports' && bits.length === 2 && uuid.test(bits[1])) return { key: 'reports', reportId: bits[1].toLowerCase() };
   if (bits[0] === 'run' && bits.length === 3 && uuid.test(bits[1]) && uuid.test(bits[2]))
     return { key: 'run', analysisId: bits[1].toLowerCase(), runId: bits[2].toLowerCase(), section };
-  if (bits[0] === 'sample' && bits.length === 2 && bits[1] === 'saved') return { key: 'sample', saved: true, section };
+  if (isPreset && bits.length === 2) return { key: 'sample', saved: bits[1] === 'saved', preset: bits[1], section };
   if (bits[0] === 'sample' && bits.length === 3) {
     try {
       return { key: 'sample', noticeNo: decodeURIComponent(bits[1]), modelNo: decodeURIComponent(bits[2]), section };
@@ -174,8 +281,11 @@ function resetPrivate(keepPrivacy = false) {
   originRun = null;
   profileDraft = null;
   reviewFromProfile = null;
+  pendingChatLookup = null;
   state.conditionsOpen = false;
   state.tradeKind = 'sale';
+  chatHome.reset();
+  chatView.reset();
   searchPage.reset();
   profilePage.reset();
   if (!keepPrivacy) privacyPage.reset();
@@ -209,6 +319,7 @@ function resetPrivate(keepPrivacy = false) {
     includeClosed: false,
     visible: 12,
   });
+  clearEvidenceState();
   closeDialog();
 }
 function setUser(user, force = false) {
@@ -229,7 +340,9 @@ function setUser(user, force = false) {
   state.suspended = false;
   state.session = user;
   const route = readRoute();
-  if ((leaving && (route.key === 'run' || (route.key === 'reports' && route.reportId))) || (user && route.key === 'sample'))
+  if (leaving && route.key === 'chat')
+    history.replaceState(null, '', '#home');
+  else if ((leaving && (route.key === 'run' || (route.key === 'reports' && route.reportId))) || (user && route.key === 'sample'))
     history.replaceState(null, '', '#notices');
   render();
   void loadDirectory();
@@ -269,6 +382,17 @@ async function getFixture(type) {
     else demoComparison = data;
   }
   return data;
+}
+async function getEvidenceFixture() {
+  if (!demoEvidenceBundle) {
+    const response = await fetch('/app/assets/comparison-evidence-example.json', { credentials: 'omit' });
+    if (!response.ok) throw new Error('evidence fixture unavailable');
+    const data = await response.json();
+    if (data?.dataOrigin !== 'synthetic' || data.contractVersion !== 'synthetic-evidence-examples/v1')
+      throw new Error('invalid evidence fixture');
+    demoEvidenceBundle = data;
+  }
+  return demoEvidenceBundle;
 }
 function validDirectory(d, origin) {
   if (
@@ -311,6 +435,7 @@ async function selectSearchNotice(notice, model) {
     && m.analysisInput?.noticeSource === source[0] && !m.selectionBlockers?.length);
   if (!selected) fail();
   dialogNotice = { ...entry, models: [selected] };
+  dialogChatId = null;
   openDialog(noticeDialog(dialogNotice, !state.session));
   const radio = dialog.querySelector('input[name=model]:not(:disabled)');
   if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', {bubbles:true})); }
@@ -452,8 +577,8 @@ function historyRail() {
 }
 function shell(body, route) {
   const analysis = ['run', 'sample'].includes(route.key);
-  const active = analysis ? 'analyses' : route.key;
-  const label = active === 'privacy' ? '내 데이터 관리' : navs.find((n) => n[0] === active)?.[2] ?? '오늘의 청약';
+  const active = analysis ? 'analyses' : ['chat', 'lookup'].includes(route.key) ? 'home' : route.key;
+  const label = route.key === 'chat' ? '채팅' : route.key === 'lookup' ? '공고 찾기' : active === 'privacy' ? '내 데이터 관리' : navs.find((n) => n[0] === active)?.[2] ?? '오늘의 청약';
   const nav = (mobile = false) =>
     navs
       .filter(([key]) => !mobile || !['profile', 'reports'].includes(key))
@@ -480,8 +605,13 @@ function focusedControl(node) {
     'data-view',
     'data-fund-scenario',
     'data-trade-kind',
+    'data-open-complex',
+    'data-open-evidence',
     'data-date',
     'data-month',
+    'data-lookup-mode',
+    'data-chat-home',
+    'data-chat-view',
     'href',
   ].find((name) => node.hasAttribute(name));
   return section && attribute
@@ -493,7 +623,7 @@ function render() {
   const focus = document.activeElement;
   const previousControl = focusedControl(focus);
   const searchFocus =
-    ['notice-search', 'commute-destination', 'conversation-input'].includes(focus?.id)
+    ['notice-search', 'commute-destination', 'conversation-input', 'chat-home-input', 'chat-message-input', 'lookup-query', 'chat-title-input'].includes(focus?.id)
       ? { id: focus.id, start: focus.selectionStart, end: focus.selectionEnd }
       : null;
   let body;
@@ -506,7 +636,10 @@ function render() {
         ? '<button type="button" class="action secondary" data-action="restore">다시 연결</button>'
         : '',
     );
-  else if (route.key === 'home') body = homeView(state, historyList(true));
+  else if (route.key === 'home')
+    body = state.authPending ? emptyState('loader-circle', '세션을 확인하고 있습니다.') : homeView(state, chatHome.view());
+  else if (route.key === 'chat' || route.key === 'lookup')
+    body = state.authPending ? emptyState('loader-circle', '세션을 확인하고 있습니다.') : chatView.view(route.key);
   else if (route.key === 'search') body = searchPage.view();
   else if (route.key === 'profile') body = state.authPending ? emptyState('loader-circle', '계정을 확인하고 있습니다.') : profilePage.view();
   else if (route.key === 'privacy') body = state.authPending ? emptyState('loader-circle', '계정을 확인하고 있습니다.') : privacyPage.view();
@@ -543,6 +676,7 @@ function render() {
               null,
               state.tradeKind,
               route.section === 'comparison' ? conversationPanel.view() : '',
+              route.preset ?? null,
             )
           : emptyState('loader-circle', '예시 결과를 불러오고 있습니다.');
   else body = directoryView(state);
@@ -562,7 +696,7 @@ function render() {
   }
   root.innerHTML = shell(body, route);
   document.title =
-    (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? resultSections[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '홈', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
+    (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? resultSections[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
       route.key
     ] ?? '오늘의 청약') + ' | HomeCierge';
   if (searchFocus) {
@@ -671,10 +805,25 @@ async function loadReferenceConditions() {
 }
 async function readSample(route, version) {
   try {
-    if (route.saved) {
-      const d = await getFixture('comparison');
+    if (route.preset === 'saved') {
+      const [d, bundle] = await Promise.all([
+        getFixture('comparison'),
+        getEvidenceFixture().catch(() => null),
+      ]);
       if (version !== routeVersion) return;
       state.sample = d;
+      state.evidenceDetail = bundle?.savedEvidence ?? null;
+    } else if (route.preset === 'expanded' || route.preset === 'held') {
+      const bundle = await getEvidenceFixture();
+      if (version !== routeVersion) return;
+      const scenario = bundle?.scenarios?.[route.preset];
+      if (
+        scenario?.comparison?.dataOrigin !== 'synthetic' ||
+        scenario.comparison.contractVersion !== 'comparison/v1'
+      )
+        throw new Error('sample not found');
+      state.sample = scenario.comparison;
+      state.evidenceDetail = scenario.evidence ?? null;
     } else {
       const dir = await getFixture('directory');
       if (version !== routeVersion) return;
@@ -682,6 +831,7 @@ async function readSample(route, version) {
         m = n?.models.find((x) => x.modelNo === route.modelNo && x.analysisInput);
       if (!m) throw new Error('sample not found');
       state.sample = sampleHeld(n, m, dir.asOf);
+      state.evidenceDetail = null;
     }
   } catch (error) {
     if (version === routeVersion) state.sampleError = error;
@@ -698,7 +848,7 @@ async function readSample(route, version) {
         ownerId: null,
         analysisId: null,
         runId: null,
-        sampleKey: route.saved ? 'saved' : route.noticeNo + '/' + route.modelNo,
+        sampleKey: route.preset ?? route.noticeNo + '/' + route.modelNo,
         comparison: state.sample,
         originRun: null,
       });
@@ -711,7 +861,7 @@ function isReference(route) {
 }
 function loadReference(route, name, snapshotId) {
   const page = route.section === 'commute' ? commutePage : referencePage;
-  page.enter({ section: route.section, guest: route.key === 'sample', saved: route.saved,
+  page.enter({ section: route.section, guest: route.key === 'sample', saved: Boolean(route.preset),
     ownerId: state.session?.id, analysisId: route.analysisId, snapshotId, name });
 }
 function loadFunding(route, result, snapshotId) {
@@ -725,7 +875,7 @@ function routeChanged(focus = false) {
   const route = readRoute();
   const version = ++routeVersion;
   const key = route.key === 'run' ? route.analysisId + '/' + route.runId :
-    route.key === 'sample' ? 'sample/' + (route.saved ? 'saved' : route.noticeNo + '/' + route.modelNo) : null;
+    route.key === 'sample' ? 'sample/' + (route.preset ?? route.noticeNo + '/' + route.modelNo) : null;
   if (key !== analysisKey) {
     analysisKey = key;
     reportFundingChoice = null;
@@ -738,6 +888,8 @@ function routeChanged(focus = false) {
   const draft = route.key === 'profile' && state.session && profileDraft?.owner === state.session.id
     ? { message: profileDraft.message, analysisId: profileDraft.analysisId, runId: profileDraft.runId } : null;
   profileDraft = null;
+  chatHome.reset();
+  chatView.reset();
   profilePage.reset();
   privacyPage.reset();
   if (route.key !== 'privacy') signedOutReceipt = null;
@@ -749,6 +901,7 @@ function routeChanged(focus = false) {
   conversationPanel.reset();
   uploadSupplementPanel.reset();
   clearTimeout(pollTimer);
+  clearEvidenceState();
   closeDialog();
   state.run = null;
   state.conditionLookup = null;
@@ -756,7 +909,19 @@ function routeChanged(focus = false) {
   state.runError = null;
   state.sample = null;
   state.sampleError = null;
-  if (route.key === 'sample' && !state.session && !state.suspended && !state.authPending)
+  if (route.key !== 'chat') pendingChatLookup = null;
+  if (route.key === 'home' && !state.suspended && !state.authPending && !state.sessionProblem)
+    void chatHome.enter();
+  else if (route.key === 'chat' && !state.suspended && !state.authPending && !state.sessionProblem) {
+    const handoff =
+      pendingChatLookup && pendingChatLookup.owner === state.session?.id && pendingChatLookup.chatId === route.chatId
+        ? { lookup: pendingChatLookup.lookup, lookupError: pendingChatLookup.lookupError }
+        : null;
+    pendingChatLookup = null;
+    chatView.enter({ kind: 'chat', chatId: route.chatId, invalid: Boolean(route.invalid), initialLookup: handoff });
+  } else if (route.key === 'lookup' && !state.suspended && !state.authPending && !state.sessionProblem)
+    chatView.enter({ kind: 'lookup', mode: route.mode });
+  else if (route.key === 'sample' && !state.session && !state.suspended && !state.authPending)
     void readSample(route, version);
   else if (route.key === 'search' && !state.suspended && !state.authPending && !state.sessionProblem)
     void searchPage.enter();
@@ -787,6 +952,7 @@ function closeDialog() {
   profileReview.reset();
   if (dialog.open) dialog.close();
   dialogNotice = null;
+  dialogChatId = null;
   sendingStart = false;
 }
 function feedback(text, success = false) {
@@ -823,10 +989,55 @@ root.addEventListener('click', (event) => {
     }
     return;
   }
+  if (control.dataset.openComplex) {
+    const route = readRoute();
+    const data = route.key === 'sample' ? state.sample : route.key === 'run' ? state.comparison : null;
+    if (!data || state.suspended || state.sessionProblem || state.runError) return;
+    evidenceViewerSheet.close({ restoreFocus: false });
+    const runContext =
+      route.key === 'run' && state.session
+        ? { analysisId: route.analysisId, runId: route.runId, account: epoch }
+        : null;
+    void complexDetailSheet.open({
+      comparison: data,
+      complexId: control.dataset.openComplex,
+      role: control.dataset.complexRole === 'target' ? 'target' : 'comparable',
+      tradeKind: state.tradeKind,
+      evidenceDetail: state.evidenceDetail,
+      trigger: control,
+      runContext,
+    });
+    return;
+  }
+  if (control.dataset.openEvidence) {
+    const route = readRoute();
+    const data = route.key === 'sample' ? state.sample : route.key === 'run' ? state.comparison : null;
+    if (!data || state.suspended || state.sessionProblem || state.runError) return;
+    complexDetailSheet.close({ restoreFocus: false });
+    const items =
+      route.section === 'funding' ? fundingPage.getEvidenceItems() : comparisonEvidenceItems(data);
+    if (!items.length) return;
+    const runContext =
+      route.key === 'run' && state.session
+        ? { analysisId: route.analysisId, runId: route.runId, account: epoch }
+        : null;
+    void evidenceViewerSheet.open({
+      items,
+      activeId: control.dataset.openEvidence,
+      target: data.target ?? null,
+      dataOrigin: data.dataOrigin ?? (route.key === 'sample' ? 'synthetic' : 'collected'),
+      analysisId: route.key === 'run' ? route.analysisId : null,
+      evidenceDetail: state.evidenceDetail,
+      trigger: control,
+      runContext,
+    });
+    return;
+  }
   if (notice !== undefined) {
     const entry = state.directory?.notices[Number(notice)];
     if (!entry) return;
     dialogNotice = entry;
+    dialogChatId = null;
     openDialog(noticeDialog(entry, state.directory.dataOrigin === 'synthetic'));
     return;
   }
@@ -956,6 +1167,7 @@ dialog.addEventListener('change', (event) => {
 dialog.addEventListener('cancel', () => {
   profileReview.reset();
   dialogNotice = null;
+  dialogChatId = null;
   sendingStart = false;
 });
 dialog.addEventListener('click', async (event) => {
@@ -1012,6 +1224,7 @@ dialog.addEventListener('click', async (event) => {
   }
   if (action === 'start') {
     const n = dialogNotice,
+      linkedChatId = dialogChatId,
       m = n?.models?.find(
         (x) => x.modelNo === dialog.querySelector('input[name=model]:checked')?.value && x.analysisInput,
       );
@@ -1026,7 +1239,7 @@ dialog.addEventListener('click', async (event) => {
     button.disabled = true;
     feedback('분석을 접수하고 있습니다.', true);
     try {
-      const r = await api.startAnalysis(n, m);
+      const r = await api.startAnalysis(n, m, linkedChatId ? { chatId: linkedChatId } : {});
       if (account !== epoch) return;
       if (!uuid.test(r.analysisId) || !uuid.test(r.runId)) throw new Error('invalid run');
       void loadHistory();

@@ -110,6 +110,7 @@ function makeHandler(overrides: Partial<Backend> = {}) {
     prepareCommute: async () => ({}),
     prepareRegionalNews: async () => ({}),
     getComparison: async () => { throw new ApiError('comparison_not_available'); },
+    getComparisonEvidence: async () => { throw new ApiError('comparison_not_available'); },
     analysisConversation: async () => ({}),
     savedReport: async () => ({}),
     dataDeletion: async () => ({}),

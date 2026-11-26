@@ -3,7 +3,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { createClient, StorageApiError } from '@supabase/supabase-js';
 import type { Database } from '../db/database.types.js';
 import { ApiError } from './http-input.js';
-import { parseAnalysisRun, parseComparisonSnapshot } from './analysis-runs.js';
+import {
+  buildComparisonEvidenceDetail,
+  extractComparisonUploadIds,
+  parseAnalysisRun,
+  parseComparisonSnapshot,
+} from './analysis-runs.js';
 import { parseUploadSupplementContext, parseUploadSupplementRun } from './upload-supplement.js';
 import type { Backend, BackendConfig } from './handler.js';
 
@@ -48,6 +53,47 @@ export function createBackend(config: BackendConfig): Backend {
         .select('user_id,search_conditions,commute_destination,revision,updated_at')
         .eq('user_id', id).maybeSingle();
       if (error) throw new Error('database_unavailable');
+      return data;
+    },
+    async chatHome(op, signal) {
+      const rpc = op.action === 'list'
+        ? client.rpc('list_chats', { ...(op.before ? { p_before: op.before } : {}), p_limit: op.limit })
+        : op.action === 'create'
+          ? client.rpc('create_chat', { p_request_key: op.requestId, ...(op.title !== null ? { p_title: op.title } : {}) })
+          : op.action === 'detail'
+            ? client.rpc('read_chat_detail', { p_chat_id: op.chatId })
+            : op.action === 'rename'
+              ? client.rpc('rename_chat', { p_chat_id: op.chatId, p_title: op.title })
+              : op.action === 'message'
+                ? client.rpc('post_chat_message', {
+                    p_chat_id: op.chatId,
+                    p_request_key: op.requestId,
+                    p_message: op.message,
+                    p_action: op.replyAction,
+                    ...(op.query !== null ? { p_query: op.query } : {}),
+                    ...(op.mode !== null ? { p_mode: op.mode } : {}),
+                  })
+                : client.rpc('start_chat_notice_workspace', {
+                    p_chat_id: op.chatId,
+                    p_request_key: op.requestId,
+                    p_input: op.input,
+                  });
+      const { data, error } = await rpc.abortSignal(signal);
+      if (error) {
+        if (error.code === '42501') throw new ApiError('authentication_required');
+        if (error.code === 'PT404') throw new ApiError('chat_not_found');
+        if (error.code === 'PT403') throw new ApiError('notice_source_restricted');
+        if (error.code === 'PT429') throw new ApiError('run_rate_limited');
+        if (error.code === 'PT409') {
+          if (op.action === 'startAnalysis') {
+            const cause = noticeConflicts.find(code => code === error.message);
+            if (cause) throw new ApiError(cause);
+          }
+          throw new ApiError(op.action === 'startAnalysis' && error.message !== 'chat_request_conflict' ? 'run_conflict' : 'chat_conflict');
+        }
+        if (error.code === '22023') throw new ApiError(op.action === 'startAnalysis' ? 'invalid_run_input' : 'invalid_chat_input');
+        throw new Error('database_unavailable');
+      }
       return data;
     },
     async dataDeletion(op, signal) {
@@ -243,6 +289,42 @@ export function createBackend(config: BackendConfig): Backend {
       const snapshot = parseComparisonSnapshot(data, analysisId, runId);
       if (!snapshot) throw new Error('invalid_comparison_response');
       return snapshot;
+    },
+    async getComparisonEvidence(analysisId, runId, signal) {
+      // 소유권·완료 상태와 출처 표시 권한을 기존 비교 RPC로 먼저 검증한다.
+      const { data, error } = await client.rpc('get_analysis_comparison', {
+        p_analysis_id: analysisId, p_run_id: runId,
+      }).abortSignal(signal);
+      if (error?.code === 'PT403') throw new ApiError('comparison_source_restricted');
+      if (error?.code === 'PT404') throw new ApiError('run_not_found');
+      if (error?.code === 'PT409') throw new ApiError('comparison_not_available');
+      if (error) throw new Error('database_unavailable');
+      const snapshot = parseComparisonSnapshot(data, analysisId, runId);
+      if (!snapshot) throw new Error('invalid_comparison_response');
+
+      const { data: snapRow, error: snapError } = await client.from('analysis_input_snapshots')
+        .select('id,analysis_id,data_origin,result_snapshot')
+        .eq('id', snapshot.snapshotId)
+        .eq('analysis_id', analysisId)
+        .abortSignal(signal)
+        .maybeSingle();
+      if (snapError) throw new Error('database_unavailable');
+
+      const uploadIds = extractComparisonUploadIds(snapshot, snapRow?.result_snapshot ?? null);
+      let uploadRows: Array<{ id: string; status: string }> = [];
+      if (uploadIds.length > 0) {
+        const { data: rows, error: uploadError } = await client.from('analysis_uploads')
+          .select('id,status')
+          .eq('analysis_id', analysisId)
+          .in('id', uploadIds)
+          .abortSignal(signal);
+        if (uploadError) throw new Error('database_unavailable');
+        uploadRows = rows ?? [];
+      }
+
+      const detail = buildComparisonEvidenceDetail(snapshot, snapRow, uploadRows);
+      if (!detail) throw new Error('invalid_comparison_response');
+      return detail;
     },
     async analysisConversation(op, signal) {
       const target = { p_analysis_id: op.analysisId, p_run_id: op.runId };
