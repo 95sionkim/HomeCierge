@@ -943,7 +943,405 @@ begin
 end;
 $$;
 
--- 업로드 보완 실행이 기존 비교 근거가 등록된 스냅샷을 보완한 경우, 동일 공고·주소 대응이 확인되면 새 스냅샷에도 근거를 승계한다.
+-- 승인된 비교 조건 변경 검증이 근거 없는 업로드 보완(upload_supplement) 수집본에서도
+-- 공고 실행(notice)과 동일한 주택형·수집목록 변조 방지 규칙을 적용하도록 확장한다.
+create or replace function private.check_approved_condition_comparison(
+  p_job private.analysis_runs,
+  p_snapshot public.analysis_input_snapshots,
+  p_turn private.analysis_chat_turns,
+  p_comparison jsonb
+) returns void language plpgsql set search_path = '' as $$
+declare
+  base_run record;
+  eff jsonb := coalesce(p_turn.effective_conditions, '{}'::jsonb);
+  expected_start date;
+  expected_end date;
+  expected_period jsonb;
+  expected_months jsonb;
+  expected_kinds jsonb;
+  expected_tolerance text;
+  target_supply numeric;
+  expected_min numeric;
+  expected_max numeric;
+  expected_replacements jsonb;
+  demo_capture boolean;
+  orig_notice_run private.analysis_runs%rowtype;
+  expected_batch_count integer;
+begin
+  select r.*, c.result as comparison_result into base_run
+    from private.analysis_runs r
+    join private.comparison_results c on c.run_id = r.id and r.status = 'finished'
+    where (r.id, r.analysis_id, r.user_id) = (p_turn.base_run_id, p_job.analysis_id, p_job.user_id);
+
+  if not found
+    or p_turn.intent not in ('change_period', 'change_conditions')
+    or p_job.input->>'kind' is distinct from 'snapshot'
+    or p_snapshot.id is distinct from base_run.snapshot_id
+    or p_job.notice_id is not null or p_job.housing_type_id is not null
+    or p_snapshot.notice_id is not null or p_snapshot.housing_type_id is not null
+    or p_job.comparison_evidence_pinned is distinct from base_run.comparison_evidence_pinned
+    or (p_job.conditions_snapshot, p_job.rules_version, p_job.notice_id, p_job.housing_type_id)
+       is distinct from (p_snapshot.conditions_snapshot, p_snapshot.rules_version, p_snapshot.notice_id, p_snapshot.housing_type_id)
+    or (p_job.conditions_snapshot, p_job.rules_version, p_job.notice_id, p_job.housing_type_id)
+       is distinct from (base_run.conditions_snapshot, base_run.rules_version, base_run.notice_id, base_run.housing_type_id)
+    or p_snapshot.period_start is null or p_snapshot.period_end is null
+    or p_snapshot.result_snapshot#>>'{period,status}' is distinct from 'confirmed' then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 1) 기대 기간 계산
+  if p_turn.intent = 'change_period' then
+    expected_start := p_turn.proposed_start;
+    expected_end := p_turn.proposed_end;
+    if expected_start is null or expected_end is null or expected_start > expected_end
+      or expected_start < p_snapshot.period_start or expected_end > p_snapshot.period_end then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+    expected_period := private.expected_comparison_period(p_snapshot.as_of, expected_start, expected_end);
+  elsif eff ? 'period' then
+    expected_start := private.law_reference_iso_date(eff#>>'{period,start}');
+    expected_end := private.law_reference_iso_date(eff#>>'{period,end}');
+    if expected_start is null or expected_end is null or expected_start > expected_end
+      or expected_start < p_snapshot.period_start or expected_end > p_snapshot.period_end then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+    expected_period := private.expected_comparison_period(p_snapshot.as_of, expected_start, expected_end);
+  else
+    expected_period := base_run.comparison_result#>'{conditions,period}';
+    expected_start := private.law_reference_iso_date(expected_period->>'start');
+    expected_end := private.law_reference_iso_date(expected_period->>'end');
+    if expected_start is null or expected_end is null or expected_start > expected_end then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+  end if;
+  expected_months := expected_period->'months';
+
+  -- 2) 기대 거래 종류 계산
+  if eff ? 'tradeKinds' then
+    expected_kinds := private.normalize_trade_kinds(eff->'tradeKinds');
+  else
+    expected_kinds := private.normalize_trade_kinds(base_run.comparison_result#>'{conditions,tradeKinds}');
+  end if;
+  if expected_kinds is null then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 3) 공통 조건·대상 공고·호실 가격 고정 검증
+  if not coalesce(
+    p_comparison#>'{conditions,asOf}' = to_jsonb(to_char(p_snapshot.as_of, 'YYYY-MM-DD'))
+    and p_comparison#>'{conditions,period}' = expected_period
+    and p_comparison#>'{conditions,tradeKinds}' = expected_kinds
+    and p_comparison#>'{conditions,maxComparables}' is not distinct from base_run.comparison_result#>'{conditions,maxComparables}'
+    and p_comparison#>'{conditions,limitations}' is not distinct from base_run.comparison_result#>'{conditions,limitations}'
+    and ((p_comparison->'conditions') - array['asOf','period','area','tradeKinds','maxComparables','limitations']) = '{}'::jsonb
+    and jsonb_typeof(p_comparison->'target') = 'object'
+    and p_comparison->'target' @> jsonb_build_object(
+      'houseManageNo', p_snapshot.house_manage_no,
+      'noticeNo', p_snapshot.notice_no,
+      'edition', p_snapshot.edition
+    )
+    and p_comparison->'target' is not distinct from base_run.comparison_result->'target'
+    and p_comparison->'noticePrice' is not distinct from base_run.comparison_result->'noticePrice',
+    false
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 4) 공급면적 허용 범위와 정확한 경계값(반올림 금지, 양 끝 포함) 검증
+  if base_run.comparison_result#>>'{target,supplyArea,status}' = 'confirmed'
+    and base_run.comparison_result#>>'{conditions,area,basis}' = 'supply' then
+    if eff ? 'areaTolerancePercent' then
+      expected_tolerance := private.normalize_area_tolerance(eff->'areaTolerancePercent');
+    else
+      expected_tolerance := private.normalize_area_tolerance(base_run.comparison_result#>'{conditions,area,tolerancePercent}');
+    end if;
+    if expected_tolerance is null
+      or jsonb_typeof(p_comparison#>'{conditions,area}') <> 'object'
+      or p_comparison#>>'{conditions,area,basis}' is distinct from 'supply'
+      or (select count(*) from jsonb_object_keys(p_comparison#>'{conditions,area}')) <> 4
+      or p_comparison#>>'{conditions,area,tolerancePercent}' !~ '\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z'
+      or (p_comparison#>>'{conditions,area,tolerancePercent}')::numeric <> expected_tolerance::numeric
+      or p_comparison#>>'{target,supplyArea,m2}' !~ '\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z'
+      or p_comparison#>>'{conditions,area,minM2}' !~ '\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z'
+      or p_comparison#>>'{conditions,area,maxM2}' !~ '\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z' then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+    target_supply := (p_comparison#>>'{target,supplyArea,m2}')::numeric;
+    expected_min := target_supply - (target_supply * expected_tolerance::numeric * 0.01::numeric);
+    expected_max := target_supply + (target_supply * expected_tolerance::numeric * 0.01::numeric);
+    if (p_comparison#>>'{conditions,area,minM2}')::numeric <> expected_min
+      or (p_comparison#>>'{conditions,area,maxM2}')::numeric <> expected_max then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+  else
+    if p_comparison#>'{conditions,area}' is distinct from 'null'::jsonb then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+  end if;
+
+  -- 5) 수집 기록은 승인 기간의 계약월 및 승인 거래 종류와 정확히 일치해야 한다.
+  if exists (
+    select 1 from jsonb_array_elements(p_comparison->'collections') as c(value)
+    where not coalesce(
+      jsonb_typeof(c.value) = 'object'
+      and jsonb_typeof(c.value->'month') = 'string'
+      and c.value->>'month' ~ '\A[0-9]{4}-(0[1-9]|1[0-2])\Z'
+      and expected_months ? replace(c.value->>'month', '-', '')
+      and jsonb_typeof(c.value->'source') = 'string'
+      and (
+        (c.value->>'source' = 'apt_trade' and expected_kinds ? 'sale'
+          and c.value->'tradeKinds' = '["sale"]'::jsonb)
+        or (c.value->>'source' = 'apt_rights'
+          and private.normalize_trade_kinds(c.value->'tradeKinds') is not null
+          and (
+            select jsonb_agg(to_jsonb(k.kind) order by k.ord)
+            from (values ('presale_right', 1), ('occupancy_right', 2)) as k(kind, ord)
+            where expected_kinds ? k.kind
+          ) = c.value->'tradeKinds')
+      ),
+      false
+    )
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 6) tradeKinds 요약은 승인된 거래 종류만 포함해야 한다.
+  if exists (
+    select 1 from jsonb_object_keys(p_comparison->'tradeKinds') as tk(kind)
+    where not (expected_kinds ? tk.kind)
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+  if p_comparison->>'appliedScope' in ('priority','expansion')
+    and (select count(*) from jsonb_object_keys(p_comparison->'tradeKinds')) <> jsonb_array_length(expected_kinds) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 7) 포함된 모든 주변 단지·자체 거래는 승인 기간·거래 종류·면적 경계(양 끝 포함)를 만족해야 한다.
+  if exists (
+    select 1
+    from (
+      select value from jsonb_array_elements(p_comparison->'comparables')
+      union all
+      select value from jsonb_array_elements(p_comparison->'targetReferences')
+    ) as item(entry)
+    where jsonb_typeof(item.entry) <> 'object'
+      or jsonb_typeof(item.entry->'complexId') <> 'string'
+      or btrim(item.entry->>'complexId') = ''
+      or (expected_min is not null and (
+        jsonb_typeof(item.entry->'supplyAreaM2') <> 'string'
+        or item.entry->>'supplyAreaM2' !~ '\A(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z'
+        or (item.entry->>'supplyAreaM2')::numeric < expected_min
+        or (item.entry->>'supplyAreaM2')::numeric > expected_max
+      ))
+      or jsonb_typeof(item.entry->'tradeStats') <> 'object'
+      or item.entry->'tradeStats' = '{}'::jsonb
+      or exists (
+        select 1 from jsonb_each(item.entry->'tradeStats') as ts(kind, stat)
+        where not (expected_kinds ? ts.kind)
+          or jsonb_typeof(ts.stat) <> 'object'
+          or jsonb_typeof(ts.stat->'observations') <> 'array'
+          or jsonb_array_length(ts.stat->'observations') = 0
+          or ts.stat->'count' is distinct from to_jsonb(jsonb_array_length(ts.stat->'observations'))
+          or exists (
+            select 1 from jsonb_array_elements(ts.stat->'observations') as o(obs)
+            where jsonb_typeof(o.obs) <> 'object'
+              or jsonb_typeof(o.obs->'contractDate') <> 'string'
+              or private.law_reference_iso_date(o.obs->>'contractDate') is null
+              or private.law_reference_iso_date(o.obs->>'contractDate') < expected_start
+              or private.law_reference_iso_date(o.obs->>'contractDate') > expected_end
+          )
+      )
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 8) 고유 주변 단지 5개 이하·대상 단지 제외·직접 교체(manual_replacement) 승인 일치 검증
+  if (
+    select count(distinct c.val->>'complexId') from jsonb_array_elements(p_comparison->'comparables') as c(val)
+  ) <> jsonb_array_length(p_comparison->'comparables') then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+  if p_comparison#>>'{target,complexId}' is not null and exists (
+    select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+    where c.val->>'complexId' = p_comparison#>>'{target,complexId}'
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  if eff ? 'replacements' then
+    expected_replacements := private.normalize_replacements(eff->'replacements');
+    if expected_replacements is null then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+  else
+    expected_replacements := private.extract_run_replacements(base_run.comparison_result);
+  end if;
+
+  -- 승인되지 않은 manual_replacement 선정 이유나 교체 대상 불일치를 거부한다.
+  if exists (
+    select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+    where (
+      c.val->>'selectionReason' = 'manual_replacement'
+      and not exists (
+        select 1 from jsonb_array_elements(expected_replacements) as r(pair)
+        where r.pair->>'complexId' = c.val->>'complexId'
+          and r.pair->>'replaceComplexId' = c.val->>'replacesComplexId'
+      )
+    ) or (
+      c.val->>'selectionReason' is distinct from 'manual_replacement'
+      and c.val ? 'replacesComplexId'
+    )
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 교체로 빠진 기존 단지가 비교표에 동시에 남아 있으면 거부한다.
+  if exists (
+    select 1 from jsonb_array_elements(p_comparison->'comparables') as m(val)
+    where m.val->>'selectionReason' = 'manual_replacement'
+      and exists (
+        select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+        where c.val->>'complexId' = m.val->>'replacesComplexId'
+      )
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  if p_comparison->>'appliedScope' in ('priority','expansion')
+    and exists (
+      select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+      where jsonb_typeof(c.val->'localityCode') <> 'string'
+        or btrim(c.val->>'localityCode') = ''
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 우선 지역(동·읍·면) 적용 시 교체 단지도 같은 우선 지역 소속이어야 한다.
+  if p_comparison->>'appliedScope' = 'priority'
+    and jsonb_typeof(p_comparison#>'{regionDecision,priority,code}') = 'string'
+    and exists (
+      select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+      where c.val->>'localityCode' is distinct from p_comparison#>>'{regionDecision,priority,code}'
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 확대 지역(구·시·군) 적용 시 등록 근거가 있으면 모든 비교 단지가 같은 확대 지역 소속이어야 한다.
+  if p_comparison->>'appliedScope' = 'expansion'
+    and p_job.comparison_evidence_pinned
+    and jsonb_typeof(p_comparison#>'{regionDecision,expansion,code}') = 'string'
+    and p_comparison#>>'{regionDecision,expansion,kind}' in ('district','municipality')
+    and exists (
+      select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+      where not exists (
+        select 1
+        from private.comparison_evidence e,
+             jsonb_array_elements(coalesce(e.evidence->'regions', '[]'::jsonb)) as reg(val)
+        where e.snapshot_id = p_snapshot.id
+          and reg.val->>'localityCode' = c.val->>'localityCode'
+          and (
+            (p_comparison#>>'{regionDecision,expansion,kind}' = 'district'
+              and reg.val->>'districtCode' = p_comparison#>>'{regionDecision,expansion,code}')
+            or (p_comparison#>>'{regionDecision,expansion,kind}' = 'municipality'
+              and reg.val->>'municipalityCode' = p_comparison#>>'{regionDecision,expansion,code}')
+          )
+      )
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 승인된 모든 교체 요청은 comparables에 manual_replacement로 반영되었거나 holds에 사유가 기록되어야 한다.
+  if p_comparison->>'appliedScope' in ('priority','expansion')
+    and jsonb_array_length(expected_replacements) > 0
+    and exists (
+      select 1 from jsonb_array_elements(expected_replacements) as r(pair)
+      where not exists (
+        select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+        where c.val->>'selectionReason' = 'manual_replacement'
+          and c.val->>'complexId' = r.pair->>'complexId'
+          and c.val->>'replacesComplexId' = r.pair->>'replaceComplexId'
+      )
+      and not exists (
+        select 1 from jsonb_array_elements(p_comparison->'holds') as h(val)
+        where jsonb_typeof(h.val) = 'object'
+          and h.val->>'reasonCode' in (
+            'replacement_target_required',
+            'replacement_candidate_ineligible',
+            'replacement_request_conflict'
+          )
+          and h.val->>'complexId' = r.pair->>'complexId'
+          and h.val->>'replaceComplexId' = r.pair->>'replaceComplexId'
+      )
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 9) 근거 없는 실행에서의 권한 상승(허위 후보·완료 승격) 차단
+  demo_capture := private.is_demo_snapshot(p_snapshot);
+  if not demo_capture and not p_job.comparison_evidence_pinned then
+    if not coalesce(
+      p_comparison->>'completeness' <> 'complete'
+      and p_comparison->'appliedScope' = 'null'::jsonb
+      and p_comparison->'rankingComplete' = 'false'::jsonb
+      and p_comparison->'comparables' = '[]'::jsonb
+      and p_comparison->'targetReferences' = '[]'::jsonb
+      and coalesce(p_comparison->'candidatePool', '[]'::jsonb) = '[]'::jsonb
+      and p_comparison->'tradeKinds' = '{}'::jsonb
+      and p_comparison->'exclusions' = '[]'::jsonb
+      and p_comparison#>'{regionDecision,priority}' = 'null'::jsonb
+      and p_comparison#>'{regionDecision,expansion}' = 'null'::jsonb,
+      false
+    ) then
+      raise exception 'invalid_comparison_result' using errcode = '22023';
+    end if;
+
+    select * into orig_notice_run from private.analysis_runs r
+      where (r.id, r.analysis_id, r.user_id) = (p_snapshot.capture_key, p_job.analysis_id, p_job.user_id)
+        and r.input->>'kind' in ('notice', 'upload_supplement');
+    if found then
+      select count(*)::integer into expected_batch_count
+        from jsonb_array_elements(p_snapshot.result_snapshot->'tradeBatches') as b(batch)
+        where expected_months ? replace(b.batch#>>'{record,month}', '-', '')
+          and (
+            (b.batch#>>'{record,source}' = 'apt_trade' and expected_kinds ? 'sale')
+            or (b.batch#>>'{record,source}' = 'apt_rights'
+              and (expected_kinds ? 'presale_right' or expected_kinds ? 'occupancy_right'))
+          );
+
+      if not coalesce(
+        p_comparison#>'{target,modelNo}' = orig_notice_run.input->'modelNo'
+        and jsonb_typeof(p_comparison#>'{target,houseType}') = 'string'
+        and private.notice_run_house_type(p_comparison#>>'{target,houseType}') = orig_notice_run.notice_house_type,
+        false
+      )
+        or jsonb_array_length(p_comparison->'collections') <> expected_batch_count
+        or exists (
+          select 1 from jsonb_array_elements(p_snapshot.result_snapshot->'tradeBatches') as b(batch)
+          cross join lateral (select b.batch->'record' as record) as capture
+          where expected_months ? replace(capture.record->>'month', '-', '')
+            and (
+              (capture.record->>'source' = 'apt_trade' and expected_kinds ? 'sale')
+              or (capture.record->>'source' = 'apt_rights'
+                and (expected_kinds ? 'presale_right' or expected_kinds ? 'occupancy_right'))
+            )
+            and not exists (
+              select 1 from jsonb_array_elements(p_comparison->'collections') as c(value)
+              where (c.value->'source', c.value->'requestRegionCode', c.value->'month')
+                = (capture.record->'source', capture.record->'requestRegionCode', capture.record->'month')
+                and (c.value->'status' = capture.record->'status'
+                  or (c.value->>'status' = 'partial' and capture.record->>'status' in ('complete','empty')))
+            )
+        ) then
+        raise exception 'invalid_comparison_result' using errcode = '22023';
+      end if;
+    end if;
+  end if;
+end;
+$$;
+
+-- 승인된 비교 조건 변경 검증(candidatePool 허용·check_approved_condition_comparison)과
+-- 업로드 보완 실행의 기존 비교 근거 승계(동일 공고·회차·주소 대응 재확인)를 함께 수행한다.
 create or replace function public.finish_analysis_comparison(
   p_run_id uuid, p_generation integer, p_lease_token uuid, p_input jsonb, p_result jsonb, p_comparison jsonb
 ) returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -972,6 +1370,7 @@ begin
     and jsonb_typeof(p_comparison->'collections') = 'array'
     and jsonb_typeof(p_comparison->'comparables') = 'array'
     and jsonb_typeof(p_comparison->'targetReferences') = 'array'
+    and (not (p_comparison ? 'candidatePool') or jsonb_typeof(p_comparison->'candidatePool') = 'array')
     and jsonb_typeof(p_comparison->'holds') = 'array'
     and jsonb_typeof(p_comparison->'exclusions') = 'array'
     and jsonb_typeof(p_comparison->'rankingComplete') = 'boolean'
@@ -994,7 +1393,7 @@ begin
     where (t.result_run_id, t.analysis_id, t.user_id) = (job.id, job.analysis_id, job.user_id)
       and t.proposal_status = 'approved';
   if found then
-    perform private.check_approved_period_comparison(job, snapshot, approved_turn, p_comparison);
+    perform private.check_approved_condition_comparison(job, snapshot, approved_turn, p_comparison);
   end if;
 
   -- 업로드 보완 실행은 기준 수집본에 등록된 비교 근거를 같은 공고·회차·주소 대응을 다시 확인한 뒤에만 승계한다.
@@ -1076,6 +1475,7 @@ begin
         new.result->>'completeness' <> 'complete'
         and new.result->'appliedScope' = 'null'::jsonb and new.result->'rankingComplete' = 'false'::jsonb
         and new.result->'comparables' = '[]'::jsonb and new.result->'targetReferences' = '[]'::jsonb
+        and coalesce(new.result->'candidatePool', '[]'::jsonb) = '[]'::jsonb
         and new.result->'tradeKinds' = '{}'::jsonb and new.result->'exclusions' = '[]'::jsonb
         and new.result#>'{regionDecision,priority}' = 'null'::jsonb
         and new.result#>'{regionDecision,expansion}' = 'null'::jsonb
@@ -2784,7 +3184,8 @@ revoke all on function
   public.read_upload_supplement_work(uuid, integer, uuid),
   public.lookup_official_notice_document_index(uuid, integer, uuid, text),
   private.record_official_notice_documents(),
-  private.unambiguous_official_index(text, text)
+  private.unambiguous_official_index(text, text),
+  private.check_approved_condition_comparison(private.analysis_runs, public.analysis_input_snapshots, private.analysis_chat_turns, jsonb)
 from public, anon, authenticated, service_role;
 
 grant execute on function

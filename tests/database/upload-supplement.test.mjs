@@ -392,7 +392,11 @@ test('upload-supplement private tables keep RLS and zero direct grants while RPC
 
   // 공식 색인은 수집본 트리거만 쓴다. 사용자·작업자가 직접 부를 등록 RPC는 없다.
   assert.equal((await one("select to_regprocedure('public.register_official_notice_document_index(jsonb)') as fn")).fn, null);
-  for (const sig of ['private.record_official_notice_documents()', 'private.unambiguous_official_index(text,text)']) {
+  for (const sig of [
+    'private.record_official_notice_documents()',
+    'private.unambiguous_official_index(text,text)',
+    'private.check_approved_condition_comparison(private.analysis_runs,public.analysis_input_snapshots,private.analysis_chat_turns,jsonb)',
+  ]) {
     for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
       assert.equal((await one('select has_function_privilege($1, $2, $3) as ok', [role, sig, 'EXECUTE'])).ok, false, `${role} ${sig}`);
     }
@@ -731,4 +735,172 @@ test('A-56 single upload deletion previews and removes all derived runs, snapsho
   assert.notEqual(analysisRow.latest_run_id, done1.runId);
   assert.notEqual(analysisRow.latest_run_id, pendingRun3.runId);
   assert.equal(analysisRow.latest_run_id, unrelatedRun4.runId);
+});
+
+function runWorkerPrepare(selection, work) {
+  const python = `
+import json, sys
+sys.path.insert(0, 'scripts')
+from run_analysis_worker import prepare_comparison
+
+selection, work = json.load(sys.stdin)
+inputs, capture, comparison = prepare_comparison(selection, work)
+print(json.dumps({'input': inputs, 'result': capture, 'comparison': comparison}, ensure_ascii=False))
+`;
+  return JSON.parse(
+    execFileSync('python3', ['-B', '-c', python], {
+      cwd: root,
+      encoding: 'utf8',
+      input: JSON.stringify([selection, work]),
+    }),
+  );
+}
+
+test('approved condition changes on upload-supplement snapshots accept matching results, reject mismatches and cascade on upload deletion', async () => {
+  // 1) 비교 근거가 승계된 업로드 보완 수집본에서 면적 허용 범위(±7%)와 거래 종류(매매만) 변경을 승인해 재계산한다.
+  const owner = await createUser();
+  const { analysisId } = await createNoticeWorkspace(owner);
+  const baseRun = await finishBaseNoticeRun(owner, analysisId, { withEvidence: true });
+  const upload = await registerUpload(owner, analysisId);
+  const uploadHash = createHash('sha256').update('synthetic-condition-change-supplement-pdf').digest('hex');
+
+  await as('authenticated', owner);
+  const queued = await rpc('enqueue_upload_supplement_run', analysisId, baseRun.runId, upload.id, randomUUID());
+  await as('service_role');
+  const job1 = await rpc('claim_analysis_run', 300, queued.runId);
+  const cap1 = buildCollectedCapture({ docMode: 'upload', uploadId: upload.id, uploadHash, withEvidence: true });
+  const done1 = await rpc(
+    'finish_notice_with_funding',
+    job1.runId, job1.generation, job1.leaseToken,
+    json(cap1.request), json(cap1.result), json(cap1.comparison), json(cap1.schedules),
+  );
+  assert.equal(done1.status, 'finished');
+
+  await as('authenticated', owner);
+  const conv1 = await rpc('read_analysis_conversation', analysisId, done1.runId);
+  assert.equal(conv1.conditionBounds.editable, true);
+  assert.equal(conv1.conditionBounds.areaEditable, true);
+  assert.equal(conv1.conditionBounds.replacementsEditable, true);
+
+  const submitted = await rpc(
+    'submit_analysis_condition_turn',
+    analysisId, done1.runId, randomUUID(),
+    '공급면적 ±7%로 넓히고 매매만 비교해줘',
+    json({ areaTolerancePercent: '7', tradeKinds: ['sale'] }),
+  );
+  const turn = submitted.turns.at(-1);
+  assert.equal(turn.intent, 'change_conditions');
+  assert.equal(turn.proposal.status, 'pending');
+  assert.deepEqual(turn.proposal.effective, { areaTolerancePercent: '7', tradeKinds: ['sale'] });
+
+  const approved = await rpc('decide_analysis_chat_turn', analysisId, done1.runId, turn.id, 'approve');
+  const r2 = approved.turns.find(t => t.id === turn.id).proposal.resultRunId;
+  assert.ok(r2);
+
+  await as('service_role');
+  const job2 = await rpc('claim_analysis_run', 300, r2);
+  const work2 = await rpc('read_comparison_work', job2.runId, job2.generation, job2.leaseToken);
+  assert.deepEqual(work2.comparisonConditions, { areaTolerancePercent: '7', tradeKinds: ['sale'] });
+  assert.ok(work2.evidence !== null);
+
+  const prepared2 = runWorkerPrepare(job2.input, work2).comparison;
+  assert.equal(prepared2.conditions.area.tolerancePercent, '7');
+  assert.deepEqual(prepared2.conditions.tradeKinds, ['sale']);
+  assert.equal(Array.isArray(prepared2.candidatePool), true);
+  assert.equal(prepared2.target.supplyArea.evidence[0].document, `upload:${upload.id}`);
+
+  // 승인 조건과 다르거나 candidatePool 형식이 잘못된 결과는 저장을 거부한다.
+  for (const badComparison of [
+    cap1.comparison,
+    { ...prepared2, conditions: { ...prepared2.conditions, area: { ...prepared2.conditions.area, tolerancePercent: '8' } } },
+    { ...prepared2, conditions: { ...prepared2.conditions, tradeKinds: ['sale', 'presale_right', 'occupancy_right'] } },
+    { ...prepared2, candidatePool: { invalid: true } },
+  ]) {
+    await assert.rejects(
+      rpc('finish_analysis_comparison', job2.runId, job2.generation, job2.leaseToken, null, null, json(badComparison)),
+      { code: '22023' },
+    );
+  }
+
+  const done2 = await rpc(
+    'finish_analysis_comparison',
+    job2.runId, job2.generation, job2.leaseToken,
+    null, null, json(prepared2),
+  );
+  assert.equal(done2.status, 'finished');
+  assert.equal(done2.snapshotId, done1.snapshotId);
+
+  await as('authenticated', owner);
+  const comp2 = await rpc('get_analysis_comparison', analysisId, r2);
+  assert.equal(comp2.result.conditions.area.tolerancePercent, '7');
+  assert.deepEqual(comp2.result.conditions.tradeKinds, ['sale']);
+  assert.equal(Array.isArray(comp2.result.candidatePool), true);
+  assert.equal(comp2.result.target.supplyArea.evidence[0].document, `upload:${upload.id}`);
+  assert.equal((await rpc('read_analysis_conversation', analysisId, r2)).previousRunId, done1.runId);
+
+  // 업로드 1건 삭제 시 보완 실행(done1)과 조건 변경 재계산 실행(r2)이 함께 미리보기·삭제된다.
+  const impact = await rpc('read_deletion_impact', 'upload', upload.id);
+  assert.equal(impact.counts.runs, 2);
+  assert.equal(impact.counts.turns, 1);
+  await rpc('delete_personal_data', 'upload', randomUUID(), upload.id);
+  await assert.rejects(rpc('get_analysis_run', analysisId, done1.runId), missing);
+  await assert.rejects(rpc('get_analysis_run', analysisId, r2), missing);
+
+  // 2) 비교 근거가 없는 업로드 보완 수집본의 조건 변경 재계산에서도 비근거 권한 상승·수집목록 변조를 차단한다.
+  const unpinnedOwner = await createUser();
+  const { analysisId: unpinnedAnalysisId } = await createNoticeWorkspace(unpinnedOwner);
+  const unpinnedBase = await finishBaseNoticeRun(unpinnedOwner, unpinnedAnalysisId, { withEvidence: false });
+  const unpinnedUpload = await registerUpload(unpinnedOwner, unpinnedAnalysisId);
+  const unpinnedHash = createHash('sha256').update('synthetic-unpinned-supplement-pdf').digest('hex');
+
+  await as('authenticated', unpinnedOwner);
+  const uQueued = await rpc('enqueue_upload_supplement_run', unpinnedAnalysisId, unpinnedBase.runId, unpinnedUpload.id, randomUUID());
+  await as('service_role');
+  const uJob1 = await rpc('claim_analysis_run', 300, uQueued.runId);
+  const uCap1 = buildCollectedCapture({ docMode: 'upload', uploadId: unpinnedUpload.id, uploadHash: unpinnedHash, withEvidence: false });
+  const uDone1 = await rpc(
+    'finish_notice_with_funding',
+    uJob1.runId, uJob1.generation, uJob1.leaseToken,
+    json(uCap1.request), json(uCap1.result), json(uCap1.comparison), json(uCap1.schedules),
+  );
+  assert.equal(uDone1.status, 'finished');
+
+  await as('authenticated', unpinnedOwner);
+  assert.equal((await rpc('read_analysis_conversation', unpinnedAnalysisId, uDone1.runId)).conditionBounds.replacementsEditable, false);
+  const uSubmitted = await rpc(
+    'submit_analysis_condition_turn',
+    unpinnedAnalysisId, uDone1.runId, randomUUID(),
+    '매매만 비교해줘',
+    json({ tradeKinds: ['sale'] }),
+  );
+  const uTurnId = uSubmitted.turns.at(-1).id;
+  const uR2 = (await rpc('decide_analysis_chat_turn', unpinnedAnalysisId, uDone1.runId, uTurnId, 'approve'))
+    .turns.find(t => t.id === uTurnId).proposal.resultRunId;
+
+  await as('service_role');
+  const uJob2 = await rpc('claim_analysis_run', 300, uR2);
+  const uWork2 = await rpc('read_comparison_work', uJob2.runId, uJob2.generation, uJob2.leaseToken);
+  assert.equal(uWork2.evidence, null);
+  assert.deepEqual(uWork2.comparisonConditions, { tradeKinds: ['sale'] });
+  const uPrepared2 = runWorkerPrepare(uJob2.input, uWork2).comparison;
+  assert.equal(uPrepared2.collections.length > 0, true);
+
+  // 비근거 업로드 보완 수집본에서 candidatePool 끼워넣기·수집목록 누락·거래 종류 불일치는 모두 거부한다.
+  for (const badUnpinned of [
+    { ...uPrepared2, candidatePool: [{ complexId: 'forged-complex' }] },
+    { ...uPrepared2, collections: [] },
+    { ...uPrepared2, conditions: { ...uPrepared2.conditions, tradeKinds: ['sale', 'presale_right', 'occupancy_right'] } },
+  ]) {
+    await assert.rejects(
+      rpc('finish_analysis_comparison', uJob2.runId, uJob2.generation, uJob2.leaseToken, null, null, json(badUnpinned)),
+      { code: '22023' },
+    );
+  }
+
+  const uDone2 = await rpc(
+    'finish_analysis_comparison',
+    uJob2.runId, uJob2.generation, uJob2.leaseToken,
+    null, null, json(uPrepared2),
+  );
+  assert.equal(uDone2.status, 'finished');
 });

@@ -52,6 +52,7 @@ const errorStatuses = {
   comparison_not_available: 409,
   invalid_conversation_input: 400,
   conversation_period_unavailable: 409,
+  conversation_condition_unavailable: 409,
   conversation_conflict: 409,
   invalid_upload_supplement_input: 400,
   upload_not_found: 404,
