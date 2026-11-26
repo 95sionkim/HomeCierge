@@ -51,7 +51,7 @@ SYSTEM_PROMPT = """당신은 HomeCierge의 비교 결과 설명 및 조건 제�
 - intent가 'change_period'일 때만 proposal.kind='period'와 proposal.period를 채우고 나머지는 null로 두세요.
 - intent가 'change_conditions'일 때만 proposal.kind='conditions'와 변경할 필드(period, areaTolerancePercent, tradeKinds, replacements 중 1개 이상)를 채우세요.
 - 그 밖의 intent에서는 proposal을 반드시 null로 두세요.
-- areaTolerancePercent는 0 초과 50 이하의 양수 십진 문자열(예: "7", "4.5")입니다."""
+- areaTolerancePercent는 0 초과 5 이하의 양수 십진 문자열(예: "3", "4.5")입니다(Q-41: 기본 ±5%보다 넓히는 변경 불가)."""
 
 
 AGENT_TURN_OUTPUT_SCHEMA = {

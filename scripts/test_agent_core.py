@@ -262,7 +262,7 @@ class AgentOrchestratorAndValidationTests(unittest.TestCase):
             'editable': True,
             'period': {'start': '2026-10-10', 'end': '2026-10-31', 'asOf': '2026-11-10'},
             'tradeKinds': ['sale', 'presale_right', 'occupancy_right'],
-            'areaToleranceMax': '50',
+            'areaToleranceMax': '5',
             'areaEditable': True,
             'replacementsEditable': True,
         }
@@ -288,7 +288,7 @@ class AgentOrchestratorAndValidationTests(unittest.TestCase):
                 'name': 'propose_condition_change',
                 'arguments': json.dumps({
                     'period': None,
-                    'areaTolerancePercent': '7',
+                    'areaTolerancePercent': '3',
                     'tradeKinds': ['sale'],
                     'replacements': [{'complexId': 'comparison-c', 'replaceComplexId': 'comparison-a'}],
                 }),
@@ -300,21 +300,21 @@ class AgentOrchestratorAndValidationTests(unittest.TestCase):
             'proposal': {
                 'kind': 'conditions',
                 'period': None,
-                'areaTolerancePercent': '7',
+                'areaTolerancePercent': '3',
                 'tradeKinds': ['sale'],
                 'replacements': [{'complexId': 'comparison-c', 'replaceComplexId': 'comparison-a'}],
             },
-            'answer': '공급면적 허용 범위를 ±7%로, 거래 종류를 매매로, 합성 비교 A를 합성 비교 C로 교체하는 변경을 제안합니다. 승인하시면 같은 수집본으로 다시 계산하며 공유 프로필은 바뀌지 않습니다.',
-            'citations': [{'kind': 'condition', 'reference': 'areaTolerancePercent', 'label': '공급면적 ±7%'}],
+            'answer': '공급면적 허용 범위를 ±3%로, 거래 종류를 매매로, 합성 비교 A를 합성 비교 C로 교체하는 변경을 제안합니다. 승인하시면 같은 수집본으로 다시 계산하며 공유 프로필은 바뀌지 않습니다.',
+            'citations': [{'kind': 'condition', 'reference': 'areaTolerancePercent', 'label': '공급면적 ±3%'}],
         }
         scripted = agent_llm.StubProvider(model='gpt-6.1-terra', scripted=[tool_turn, final_turn])
-        out = agent_orchestrator.run_turn('공급면적 ±7%에 매매만 비교하고 A를 C로 바꿔줘', self.context, scripted)
+        out = agent_orchestrator.run_turn('공급면적 ±3%에 매매만 비교하고 A를 C로 바꿔줘', self.context, scripted)
         self.assertEqual(out['status'], 'answered')
         self.assertEqual(out['toolCalls'], [{'name': 'propose_condition_change', 'ok': True}])
         self.assertEqual(out['proposal'], {
             'kind': 'conditions',
             'conditions': {
-                'areaTolerancePercent': '7',
+                'areaTolerancePercent': '3',
                 'tradeKinds': ['sale'],
                 'replacements': [{'complexId': 'comparison-c', 'replaceComplexId': 'comparison-a'}],
             },
@@ -415,20 +415,20 @@ class AgentOrchestratorAndValidationTests(unittest.TestCase):
         self.assertEqual(res['status'], 'rejected')
         self.assertIn('invalid_intent', res['validation']['reasons'])
 
-        # 범위 밖 공급면적 허용치(±60%) 제안 거부
+        # Q-41 상한(±5%)을 넘는 공급면적 허용치(±7%) 제안 거부
         bad_area = agent_llm.StubProvider(scripted=[{
             'intent': 'change_conditions',
             'proposal': {
                 'kind': 'conditions',
                 'period': None,
-                'areaTolerancePercent': '60',
+                'areaTolerancePercent': '7',
                 'tradeKinds': None,
                 'replacements': None,
             },
             'answer': '공급면적 허용 범위를 변경하는 제안을 준비했습니다.',
             'citations': [],
         }])
-        res2 = agent_orchestrator.run_turn('공급면적 ±60%로 바꿔줘', self.context, bad_area)
+        res2 = agent_orchestrator.run_turn('공급면적 ±7%로 넓혀줘', self.context, bad_area)
         self.assertEqual(res2['status'], 'rejected')
         self.assertIn('invalid_proposal_area_tolerance', res2['validation']['reasons'])
 

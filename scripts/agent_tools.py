@@ -9,7 +9,7 @@ from decimal import Decimal
 
 
 ALLOWED_TRADE_KINDS = ('sale', 'presale_right', 'occupancy_right')
-MAX_AREA_TOLERANCE = Decimal('50')
+MAX_AREA_TOLERANCE = Decimal('5')
 MAX_COMPARABLES = 5
 MAX_COMPLEX_ID_LENGTH = 120
 ALWAYS_LLM_DENIED_SOURCES = frozenset({'naver_news', 'user_upload', 'upload'})
