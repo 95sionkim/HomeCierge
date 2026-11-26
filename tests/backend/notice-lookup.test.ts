@@ -115,6 +115,7 @@ function makeBackend(overrides: Partial<Backend> = {}): Backend {
     prepareCommute: async () => { throw new Error('unexpected'); },
     prepareRegionalNews: async () => { throw new Error('unexpected'); },
     getComparison: async () => { throw new Error('unexpected'); },
+    getComparisonEvidence: async () => { throw new Error('unexpected'); },
     analysisConversation: async () => { throw new Error('unexpected'); },
     savedReport: async () => { throw new Error('unexpected'); },
     dataDeletion: async () => { throw new Error('unexpected'); },
