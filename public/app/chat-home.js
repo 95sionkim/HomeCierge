@@ -246,7 +246,7 @@ function signedInView(s) {
 
     <form id="chat-home-form" class="chat-composer-card" novalidate>
       <label class="sr-only" for="chat-home-input">공고명 또는 공고번호 입력</label>
-      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="공고명이나 10자리 공고번호를 입력하세요. 예: 강변역 센트럴 아이파크 또는 2026930040" ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
+      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="공고명(단지명 일부)이나 10자리 공고번호를 입력하세요." ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
       <div class="chat-composer-foot">
         <span class="small muted">${profile ? `확인된 프로필 v${profile.revision}${profile.pending ? ` · 변경안 ${profile.pending}건 대기` : ''}` : '공고명 또는 공고번호를 입력하면 새 채팅에서 공고 찾기를 실행합니다.'}</span>
         <button type="submit" class="action primary compact" ${s.busy ? 'disabled' : ''}>${icon('send')}${s.busy ? '시작 중' : '채팅 시작'}</button>

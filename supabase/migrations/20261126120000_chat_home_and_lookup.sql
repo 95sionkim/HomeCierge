@@ -399,6 +399,8 @@ declare
   match_count integer := 0;
   same_title_groups integer := 0;
   query_label text;
+  coverage_complete boolean := false;
+  scope_label text;
   user_ts timestamptz;
   assistant_ts timestamptz;
 begin
@@ -490,6 +492,9 @@ begin
       window_end := replace(published#>>'{publicationWindow,end}', '-', '.');
       observed_kst := to_char((published->>'observedAt')::timestamptz at time zone 'Asia/Seoul', 'YYYY.MM.DD HH24:MI') || ' KST';
       query_label := case when p_mode = 'number' then '공고번호 ' || clean_query else '‘' || clean_query || '’' end;
+      -- 부분 수집·조회 불가 색인에서는 0건이나 건수를 확정값처럼 기록하지 않는다.
+      coverage_complete := published#>>'{coverage,status}' = 'complete';
+      scope_label := '모집공고일 ' || window_start || '–' || window_end || ', 관측 시각 ' || observed_kst;
 
       if p_mode = 'number' then
         with matched as (
@@ -529,17 +534,23 @@ begin
           from matched;
       end if;
 
-      if match_count = 0 then
-        assistant_text := '조회 범위(모집공고일 ' || window_start || '–' || window_end || ', 관측 시각 ' || observed_kst || ') 안에서 '
+      if match_count = 0 and not coverage_complete then
+        assistant_text := '공유 색인(' || scope_label || ')의 공고 수집이 완전하지 않아 ' || query_label
+          || '에 해당하는 공고가 없다고 확정할 수 없습니다. 누락된 회차가 있을 수 있으니 오늘의 청약에서 수집 상태를 확인하거나 잠시 후 다시 찾아 주세요.';
+      elsif match_count = 0 then
+        assistant_text := '조회 범위(' || scope_label || ') 안에서 '
           || query_label || '에 해당하는 공고를 찾지 못했습니다. 이 기간 밖의 회차는 현재 조회 범위 밖입니다.';
       elsif same_title_groups > 0 then
         assistant_text := query_label || ' 검색 결과 총 ' || match_count
-          || '건을 찾았습니다. 같은 이름의 다른 회차가 포함되어 있어 합치지 않았습니다. 공고일·공고번호·주택관리번호·유형·접수 상태를 확인해 회차를 고르세요. (조회 범위: 모집공고일 '
-          || window_start || '–' || window_end || ', 관측 시각 ' || observed_kst || ')';
+          || '건을 찾았습니다. 같은 이름의 다른 회차가 포함되어 있어 합치지 않았습니다. 공고일·공고번호·주택관리번호·유형·접수 상태를 확인해 회차를 고르세요. (조회 범위: '
+          || scope_label || ')';
       else
         assistant_text := query_label || ' 검색 결과 ' || match_count
-          || '건을 찾았습니다. 공고일·공고번호·유형을 확인해 검토할 회차를 고른 뒤 주택형을 선택하세요. (조회 범위: 모집공고일 '
-          || window_start || '–' || window_end || ', 관측 시각 ' || observed_kst || ')';
+          || '건을 찾았습니다. 공고일·공고번호·유형을 확인해 검토할 회차를 고른 뒤 주택형을 선택하세요. (조회 범위: '
+          || scope_label || ')';
+      end if;
+      if match_count > 0 and not coverage_complete then
+        assistant_text := assistant_text || ' 공유 색인의 공고 수집이 완전하지 않아 누락된 회차가 있을 수 있습니다.';
       end if;
     end if;
   end if;

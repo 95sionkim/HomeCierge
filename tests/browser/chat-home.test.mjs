@@ -569,3 +569,71 @@ test('another account cannot list or directly open foreign chats and switching a
     await ctxB.close();
   }
 });
+
+test('a zero-match lookup from a partially collected index is held instead of shown as a confirmed zero', async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await attachAuthAdapter(context, OWNER_A);
+  await context.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname !== '/api/v1/notices/lookup') return route.continue();
+    // 합성 색인 응답의 수집 상태만 부분 수집으로 바꿔 0건 보류 표시를 확인한다.
+    const response = await route.fetch();
+    const body = await response.json();
+    body.coverage = {
+      status: 'partial',
+      sources: [
+        { source: 'applyhome_apt', status: 'complete' },
+        { source: 'applyhome_remainder', status: 'partial' },
+      ],
+    };
+    body.scopeIssues = ['coverage_incomplete'];
+    return route.fulfill({ response, json: body });
+  });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(origin + '/#lookup/number');
+    await page.locator('#lookup-query').waitFor();
+    await page.locator('#lookup-query').fill('2020000001');
+    await page.locator('#notice-lookup-form button[type="submit"]').click();
+    await page.getByRole('heading', { name: '수집이 완전하지 않아 0건으로 확정하지 않습니다.' }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: '조회 범위 안에서 일치하는 공고를 찾지 못했습니다.' }).count(), 0);
+    assert.ok((await page.locator('.lookup-scope-box').innerText()).includes('부분 수집'));
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('reloading a signed-in chat or lookup address restores that screen after the session check', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
+  await attachAuthAdapter(context, OWNER_A);
+  await context.route('**/*', (r) => (new URL(r.request().url()).origin === origin ? r.continue() : r.abort()));
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(origin + '/#home');
+    await page.locator('[data-chat-home="new-chat"]').first().click();
+    await page.waitForFunction(() => location.hash.startsWith('#chat/'));
+    await page.locator('[data-chat-view="start-rename"]').click();
+    await page.locator('#chat-title-input').fill('새로고침 합성 채팅');
+    await page.locator('#chat-rename-form button[type="submit"]').click();
+    await page.locator('#page-heading').getByText('새로고침 합성 채팅').waitFor();
+
+    await page.reload();
+    await page.locator('#page-heading').getByText('새로고침 합성 채팅').waitFor();
+
+    await page.goto(origin + '/#lookup/number');
+    await page.reload();
+    await page.locator('#lookup-query').waitFor();
+    assert.equal(await page.locator('[data-lookup-mode="number"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});

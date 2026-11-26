@@ -35,6 +35,7 @@
 
 - **미병합 원칙**: 공고명이 같은 여러 회차를 하나로 합치지 않는다. 각 항목마다 `edition`(모집공고일), `noticeNo`(공고번호), `houseManageNo`(주택관리번호), `kind`(`new_sale` 신규분양·`unranked` 무순위·`remaining` 잔여세대·`resupply` 재공급·`unknown` 유형 확인 필요), `applicationStatus`(접수 상태), `regionName`, `models`와 `sameTitleCount`를 함께 반환한다.
 - **조회 범위·관측 시각**: 응답의 `publicationWindow`, `observedAt`, `coverage`, `scopeIssues`, `outOfScopeNotice`를 화면에 표시한다. 일치하는 항목이 없으면 해당 모집공고일 구간과 관측 시각 안에서 찾지 못했으며 그 밖의 회차는 **조회 범위 밖**임을 안내한다.
+- **부분 수집 보류**: 색인의 `coverage.status`가 `complete`가 아니면 0건을 정상 0건으로 확정하지 않는다. 화면은 "수집이 완전하지 않아 0건으로 확정하지 않습니다"로 보류하고, 서버 함수가 기록하는 assistant 응답도 0건 확정 문구 대신 누락 가능성을 안내하며 찾은 건수에도 같은 단서를 붙인다.
 - **S-03 및 채팅 연결**: 사용자가 회차를 고르면 기존 주택형 선택 다이얼로그(`models[].analysisInput`·`selectionBlockers`)로 이어진다. 채팅 화면에서 분석을 시작하면 `start_chat_notice_workspace(p_chat_id, p_request_key, p_input)`가 새 분석을 해당 채팅에 연결하고 `enqueue_analysis_run`을 같은 트랜잭션에서 실행한다.
 
 ## 4. DB 영속 구조와 삭제 범위 연동을 확인한다

@@ -323,6 +323,27 @@ test('post_chat_message saves user and server-generated assistant replies with s
   );
 });
 
+test('post_chat_message never records a confirmed zero or unqualified count from a partially collected index', async () => {
+  const userA = await createUser();
+  await publishIndex();
+  // 합성 색인의 수집 상태만 부분 수집으로 바꿔 공유 검색 색인 대체 경로의 부분 수집을 재현한다.
+  await db.exec(`reset role;
+    update private.notice_directory_publication
+      set index_value = jsonb_set(index_value, '{coverage,status}', '"partial"');`);
+
+  await as('authenticated', userA);
+  const chat = (await rpc('create_chat', randomUUID(), '부분 수집 합성 채팅')).chat;
+
+  const zero = await rpc('post_chat_message', chat.chatId, randomUUID(), '합성 없는 단지', 'lookup', '합성 없는 단지', 'name');
+  assert.match(zero.assistantMessage.content, /수집이 완전하지 않아/);
+  assert.match(zero.assistantMessage.content, /확정할 수 없습니다/);
+  assert.doesNotMatch(zero.assistantMessage.content, /찾지 못했습니다/);
+
+  const found = await rpc('post_chat_message', chat.chatId, randomUUID(), '합성 가람 아파트', 'lookup', '합성 가람 아파트', 'name');
+  assert.match(found.assistantMessage.content, /1건을 찾았습니다/);
+  assert.match(found.assistantMessage.content, /누락된 회차가 있을 수 있습니다/);
+});
+
 test('start_chat_notice_workspace attaches analyses to the chosen chat, prevents orphans, and integrates with deletion', async () => {
   const userA = await createUser();
   const userB = await createUser();

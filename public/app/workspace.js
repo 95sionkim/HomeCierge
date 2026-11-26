@@ -626,7 +626,7 @@ function render() {
   else if (route.key === 'home')
     body = state.authPending ? emptyState('loader-circle', '세션을 확인하고 있습니다.') : homeView(state, chatHome.view());
   else if (route.key === 'chat' || route.key === 'lookup')
-    body = state.authPending ? emptyState('loader-circle', '세션을 확인하고 있습니다.') : chatView.view();
+    body = state.authPending ? emptyState('loader-circle', '세션을 확인하고 있습니다.') : chatView.view(route.key);
   else if (route.key === 'search') body = searchPage.view();
   else if (route.key === 'profile') body = state.authPending ? emptyState('loader-circle', '계정을 확인하고 있습니다.') : profilePage.view();
   else if (route.key === 'privacy') body = state.authPending ? emptyState('loader-circle', '계정을 확인하고 있습니다.') : privacyPage.view();
