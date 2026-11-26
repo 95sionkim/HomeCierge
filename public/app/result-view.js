@@ -104,7 +104,7 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
       ${[['공고 번호', notice || '미확인'], ['주택형', model], ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')], ['계약 기간', period], ['공급면적', areaBase], ['면적 허용 범위', tol || '미확인'], ['거래 유형', kinds || '미확인'], ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '자동 선정']].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}
     </dl></details>`;
   if (!canEdit) return bar;
-  return `<div class="condition-bar-wrap">${bar}<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}조건 변경</button></div>`;
+  return `<div class="condition-bar-wrap">${bar}<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button></div>`;
 }
 
 function priceView(data) {

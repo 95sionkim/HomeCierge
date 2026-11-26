@@ -315,6 +315,7 @@ type ReplacementResolution =
   | { status: 'ambiguous_target' }
   | { status: 'outgoing_not_found'; outgoing: string }
   | { status: 'already_selected'; name: string }
+  | { status: 'base_slot_elsewhere'; name: string }
   | { status: 'ineligible'; name: string; reasonCode: string | null }
   | { status: 'incoming_unverified'; incoming: string };
 
@@ -351,9 +352,17 @@ function resolveReplacementIntent(plain: string, result: Result): ReplacementRes
       return { status: 'ineligible', name: candidate.name || candidate.complexId, reasonCode: candidate.reasonCode };
     }
     const slotId = complexIdValid(out.replacesComplexId) ? out.replacesComplexId : out.complexId;
+    const baseSlots = new Set(comparables.map(c => (complexIdValid(c.replacesComplexId) ? c.replacesComplexId : c.complexId)));
     const base = currentReplacements(result).filter(
       r => r.replaceComplexId !== slotId && r.complexId !== candidate.complexId,
     );
+    if (candidate.complexId === slotId) {
+      if (sameReplacements(base, currentReplacements(result))) return { status: 'unchanged' };
+      return { status: 'replace', replacements: base };
+    }
+    if (baseSlots.has(candidate.complexId)) {
+      return { status: 'base_slot_elsewhere', name: candidate.name || candidate.complexId };
+    }
     const merged = normalizeReplacements([...base, { complexId: candidate.complexId, replaceComplexId: slotId }]);
     if (!merged) return { status: 'incoming_unverified', incoming: pair.incoming };
     if (sameReplacements(merged, currentReplacements(result))) return { status: 'unchanged' };
@@ -403,7 +412,7 @@ export function interpretChat(message: string, result: Result): InterpretResult 
 
   // 2) 거래 종류 변경
   const mentionsTradeKindChange = (
-    changeWords.test(plain) || /만\s*(?:비교|볼래|보여|계산|분석|해\s*줘|해주세요)|빼고|제외하고|제외해|포함해서|포함해|전체\s*거래/u.test(plain)
+    changeWords.test(plain) || /만\s*(?:비교|볼래|보여|보고|계산|분석|해\s*줘|해주세요)|빼고|제외하고|제외해|포함해서|포함해|추가해서|추가해|전체\s*거래/u.test(plain)
   ) && /(?:매매|분양권|입주권|분양\s*·?\s*입주권|거래\s*(?:종류|유형))/u.test(plain)
     && !/^(?:왜|어째서|무슨|어떤)/u.test(plain) && !/왜\s|몇\s*(?:건|개)|\?$/u.test(plain);
   if (mentionsTradeKindChange) {
@@ -424,6 +433,11 @@ export function interpretChat(message: string, result: Result): InterpretResult 
       if (mentioned.length > 0) {
         if (/(?:빼고|제외하고|제외해|없이)/u.test(plain)) {
           nextKinds = current.filter(k => !mentioned.includes(k));
+        } else if (
+          !/(?:만\b|만\s)/u.test(plain)
+          && /(?:도\s*(?:포함|비교|넣어|추가|같이|함께)|(?:함께|같이)\s*(?:포함|비교|넣어|추가)|(?:포함|추가)(?:해서|해|하고))/u.test(plain)
+        ) {
+          nextKinds = normalizeTradeKinds([...new Set([...current, ...mentioned])]);
         } else {
           nextKinds = normalizeTradeKinds(mentioned);
         }
@@ -650,7 +664,10 @@ function describeConditionDiff(proposal: ConditionProposal, result: Result): str
     parts.push(`거래 종류 ${fromText} → ${toText}`);
   }
   if (proposal.proposed.replacements && proposal.previous.replacements) {
-    parts.push(`비교 단지 ${describeReplacements(proposal.previous.replacements, result)} → ${describeReplacements(proposal.proposed.replacements, result)}`);
+    const next = proposal.proposed.replacements, before = proposal.previous.replacements;
+    parts.push(next.length
+      ? '비교 단지 교체 ' + describeReplacements(next, result) + (before.length ? '(기존 교체 ' + describeReplacements(before, result) + ')' : '')
+      : '비교 단지 직접 교체 해제(' + describeReplacements(before, result) + ' → 자동 선정)');
   }
   return parts.join(', ');
 }
@@ -681,6 +698,9 @@ function explainConditionGuidance(message: string, result: Result): string | nul
   }
   if (rep.status === 'already_selected') {
     return `${rep.name}은(는) 이미 현재 비교표에 포함되어 있습니다.`;
+  }
+  if (rep.status === 'base_slot_elsewhere') {
+    return `${rep.name}은(는) 자동 선정 단지입니다. 원래 자리의 직접 교체를 해제해 복원해 주세요.`;
   }
   if (rep.status === 'ineligible') {
     return `${rep.name}은(는) ${candidateReasonSentence(rep.reasonCode)} 비교표에 넣을 수 없습니다. 현재 적용 지역과 비교 기준을 통과한 후보만 기존 단지와 교체할 수 있습니다.`;
@@ -955,6 +975,7 @@ function validateStructuredConditions(conditions: ConditionPatch, result: Result
       const poolById = new Map(pool.map(e => [e.complexId, e]));
       for (const pair of conditions.replacements) {
         if (!baseSlots.has(pair.replaceComplexId)) throw new ApiError('conversation_condition_unavailable');
+        if (baseSlots.has(pair.complexId)) throw new ApiError('conversation_condition_unavailable');
         const cand = poolById.get(pair.complexId);
         if (!cand || !cand.eligible) throw new ApiError('conversation_condition_unavailable');
         if (displayedIds.has(pair.complexId) && existingBySlot.get(pair.replaceComplexId) !== pair.complexId) {

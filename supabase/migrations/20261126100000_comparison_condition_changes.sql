@@ -480,7 +480,8 @@ begin
     end if;
 
     base_area := private.normalize_area_tolerance(base_run.comparison_result#>'{conditions,area,tolerancePercent}');
-    if base_area is not null and base_area::numeric <> 5 then
+    if base_area is not null
+      and (base_area::numeric <> 5 or (base_run.conditions_snapshot#>'{comparison,areaTolerancePercent}') is not null) then
       carried := carried || jsonb_build_object('areaTolerancePercent', base_area);
     end if;
     base_kinds := private.normalize_trade_kinds(base_run.comparison_result#>'{conditions,tradeKinds}');
@@ -489,7 +490,8 @@ begin
       carried := carried || jsonb_build_object('tradeKinds', base_kinds);
     end if;
     base_replacements := private.extract_run_replacements(base_run.comparison_result);
-    if jsonb_array_length(base_replacements) > 0 then
+    if jsonb_array_length(base_replacements) > 0
+      or (base_run.conditions_snapshot#>'{comparison,replacements}') is not null then
       carried := carried || jsonb_build_object('replacements', base_replacements);
     end if;
     if carried <> '{}'::jsonb then
@@ -726,7 +728,8 @@ begin
     end if;
     norm_previous := norm_previous || jsonb_build_object('areaTolerancePercent', base_area);
     norm_effective := norm_effective || jsonb_build_object('areaTolerancePercent', prop_area);
-  elsif base_area is not null and base_area::numeric <> 5 then
+  elsif base_area is not null
+    and (base_area::numeric <> 5 or (base_run.conditions_snapshot#>'{comparison,areaTolerancePercent}') is not null) then
     norm_effective := norm_effective || jsonb_build_object('areaTolerancePercent', base_area);
   end if;
 
@@ -757,7 +760,8 @@ begin
     end if;
     norm_previous := norm_previous || jsonb_build_object('replacements', base_replacements);
     norm_effective := norm_effective || jsonb_build_object('replacements', prop_replacements);
-  elsif jsonb_array_length(base_replacements) > 0 then
+  elsif jsonb_array_length(base_replacements) > 0
+    or (base_run.conditions_snapshot#>'{comparison,replacements}') is not null then
     norm_effective := norm_effective || jsonb_build_object('replacements', base_replacements);
   end if;
 
@@ -1207,12 +1211,57 @@ begin
     raise exception 'invalid_comparison_result' using errcode = '22023';
   end if;
 
+  -- 교체로 빠진 기존 단지가 비교표에 동시에 남아 있으면 거부한다.
+  if exists (
+    select 1 from jsonb_array_elements(p_comparison->'comparables') as m(val)
+    where m.val->>'selectionReason' = 'manual_replacement'
+      and exists (
+        select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+        where c.val->>'complexId' = m.val->>'replacesComplexId'
+      )
+  ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  if p_comparison->>'appliedScope' in ('priority','expansion')
+    and exists (
+      select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+      where jsonb_typeof(c.val->'localityCode') <> 'string'
+        or btrim(c.val->>'localityCode') = ''
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
   -- 우선 지역(동·읍·면) 적용 시 교체 단지도 같은 우선 지역 소속이어야 한다.
   if p_comparison->>'appliedScope' = 'priority'
     and jsonb_typeof(p_comparison#>'{regionDecision,priority,code}') = 'string'
     and exists (
       select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
       where c.val->>'localityCode' is distinct from p_comparison#>>'{regionDecision,priority,code}'
+    ) then
+    raise exception 'invalid_comparison_result' using errcode = '22023';
+  end if;
+
+  -- 확대 지역(구·시·군) 적용 시 등록 근거가 있으면 모든 비교 단지가 같은 확대 지역 소속이어야 한다.
+  if p_comparison->>'appliedScope' = 'expansion'
+    and p_job.comparison_evidence_pinned
+    and jsonb_typeof(p_comparison#>'{regionDecision,expansion,code}') = 'string'
+    and p_comparison#>>'{regionDecision,expansion,kind}' in ('district','municipality')
+    and exists (
+      select 1 from jsonb_array_elements(p_comparison->'comparables') as c(val)
+      where not exists (
+        select 1
+        from private.comparison_evidence e,
+             jsonb_array_elements(coalesce(e.evidence->'regions', '[]'::jsonb)) as reg(val)
+        where e.snapshot_id = p_snapshot.id
+          and reg.val->>'localityCode' = c.val->>'localityCode'
+          and (
+            (p_comparison#>>'{regionDecision,expansion,kind}' = 'district'
+              and reg.val->>'districtCode' = p_comparison#>>'{regionDecision,expansion,code}')
+            or (p_comparison#>>'{regionDecision,expansion,kind}' = 'municipality'
+              and reg.val->>'municipalityCode' = p_comparison#>>'{regionDecision,expansion,code}')
+          )
+      )
     ) then
     raise exception 'invalid_comparison_result' using errcode = '22023';
   end if;

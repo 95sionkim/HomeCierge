@@ -978,213 +978,107 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(full_capture, before_capture)
         self.assertEqual(self.evidence, before_evidence)
 
-    def test_approved_condition_changes_area_boundaries_trade_kinds_and_manual_replacement(self):
-        # A-39: 100㎡ 기준에 94.99·95·105·105.01㎡ 후보가 있을 때 기본 ±5%는 95·105만 포함하고 표시 반올림으로 판정을 바꾸지 않는다.
-        capture = deepcopy(self.ingestion)
-        capture['tradeKinds'] = ['sale', 'presale_right', 'occupancy_right']
-        capture['catalog']['models'][0]['SUPLY_AR'] = '100.00'
-        capture['catalog']['documents'][0]['extracted'] = [
-            {'field': 'supply_area_m2', 'modelNo': '01', 'houseType': '084.0000A', 'value': '100.00', 'page': 4},
-        ]
-        evidence = deepcopy(self.evidence)
-        evidence['complexes'] = [c for c in evidence['complexes'] if c['complexId'] == 'target']
-        evidence['links'] = []
-        evidence['regions'].append({
-            'localityCode': '9999900200', 'localityName': '다른동', 'kind': 'dong',
-            'requestRegionCode': '99999', 'parentCode': '99999', 'parentName': '가람구', 'parentKind': 'gu',
-            'evidence': {'source': 'synthetic-region-register', 'reference': 'other-dong'},
-        })
+    def test_approved_conditions_keep_inclusive_area_bounds_kind_subsets_and_bounded_replacement(self):
+        # A-39: 100㎡ 기준에 94.99·95·105·105.01㎡ 후보가 있으면 기본 ±5%는 95·105만 포함한다(합성 자료).
+        self.sales_only()
+        self.area('100')
+        cases = [('low-out', '94.99'), ('low-in', '95'), ('high-in', '105'), ('high-out', '105.01'),
+                 ('near-a', '100.5'), ('near-b', '101'), ('near-c', '102'), ('near-d', '103'),
+                 ('unlinked', None), ('out-region', '100')]
+        self.region()
+        self.rows(SALE, [self.sale_row(name, **({'umdCd': '00200', 'umdNm': '별빛동'} if name == 'out-region' else {}))
+                         for name, _ in cases])
+        for name, _ in cases:
+            # 95㎡와 105㎡는 면적 차이가 같으므로 직선거리로만 순서를 정한다(동률 미정값 D-03을 피한다).
+            self.complex(name, OTHER_DONG if name == 'out-region' else PRIORITY, '37.503' if name == 'high-in' else '37.501')
+        ingestion = replay(self.bundle)
+        self.link_sales(ingestion, {(f'합성 {name}', '84.00'): (name, area) for name, area in cases if area})
+        before_capture, before_evidence = copy.deepcopy(ingestion), copy.deepcopy(self.evidence)
 
-        # 6개 후보 중 4개는 A-39 경계(94.99, 95, 105, 105.01), 5개 더 추가해 교체 후보(6번째)와 범위 밖·미확인 단지를 구성한다.
-        specs = [
-            ('cand-low-out', '합성 94.99단지', '9999900100', '94.99', 127.001, '510000000', 'sale'),
-            ('cand-low-in', '합성 95.00단지', '9999900100', '95.00', 127.002, '520000000', 'sale'),
-            ('cand-high-in', '합성 105.00단지', '9999900100', '105.00', 127.003, '530000000', 'sale'),
-            ('cand-high-out', '합성 105.01단지', '9999900100', '105.01', 127.004, '540000000', 'sale'),
-            ('cand-c3', '합성 100.50단지', '9999900100', '100.50', 127.005, '550000000', 'sale'),
-            ('cand-c4', '합성 101.00단지', '9999900100', '101.00', 127.006, '560000000', 'sale'),
-            ('cand-c5', '합성 102.00단지', '9999900100', '102.00', 127.007, '570000000', 'sale'),
-            ('cand-c6', '합성 103.00단지', '9999900100', '103.00', 127.008, '580000000', 'sale'),
-            ('cand-other-dong', '합성 타동단지', '9999900200', '100.00', 127.009, '590000000', 'sale'),
-            ('cand-unverified', '합성 미확인단지', '9999900100', None, 127.010, '600000000', 'sale'),
-        ]
-        sale_trades = []
-        for idx, (cid, name, loc, supply_m2, lon, won, _) in enumerate(specs, start=1):
-            evidence['complexes'].append({
-                'complexId': cid, 'name': name, 'localityCode': loc,
-                'identityEvidence': {'source': 'synthetic-complex-register', 'reference': cid},
-                'coordinate': {'lat': 37.5, 'lon': lon,
-                               'evidence': {'source': 'synthetic-coordinate-register', 'reference': cid}},
-            })
-            umd_nm = '가람동' if loc == '9999900100' else '다른동'
-            umd_cd = '00100' if loc == '9999900100' else '00200'
-            identifiers = {
-                'aptNm': name, 'aptSeq': f'99999-{idx:04d}', 'sggCd': '99999',
-                'umdNm': umd_nm, 'umdCd': umd_cd, 'jibun': str(idx),
-            }
-            sale_trades.append({
-                'source': 'apt_trade', 'tradeKind': 'sale', 'tradeKindBasis': {'state': 'source_service'},
-                'contractDate': {'status': 'parsed', 'date': '2026-10-20'},
-                'amountWon': {'status': 'parsed', 'won': won},
-                'exclusiveAreaM2': {'status': 'parsed', 'm2': '84.00'},
-                'cancellation': {'status': 'not_marked', 'cdealType': {'state': 'blank'}, 'cdealDay': {'state': 'blank'}},
-                'identifiers': identifiers, 'floor': '7', 'buildYear': '2020',
-                'location': {'recordId': 'col-apt_trade-99999-202610', 'page': 1, 'position': idx},
-            })
-            link = {
-                'recordId': 'col-apt_trade-99999-202610', 'source': 'apt_trade', 'page': 1, 'position': idx,
-                'complexId': cid, 'identifiers': identifiers,
-                'linkEvidence': {'source': 'synthetic-complex-register', 'reference': cid},
-                'areaEvidence': {'source': 'synthetic-area-register', 'reference': f'{cid}/84.00'},
-            }
-            if supply_m2 is not None:
-                link['supplyAreaM2'] = supply_m2
-            evidence['links'].append(link)
+        def run(conditions=None):
+            return compare_snapshot(ingestion, {}, self.evidence, comparison_conditions=conditions)
 
-        # 권리 배치에 분양권 1건·입주권 1건(cand-c3)을 추가해 거래 종류 부분집합을 검증한다.
-        rights_trades = []
-        for pos, (kind, basis_state, won) in enumerate([
-            ('presale_right', 'explicit_blank', '545000000'),
-            ('occupancy_right', 'occupancy_mark', '555000000'),
-        ], start=1):
-            r_ids = {'aptNm': '합성 100.50단지', 'sggCd': '99999', 'umdNm': '가람동', 'jibun': '5'}
-            rights_trades.append({
-                'source': 'apt_rights', 'tradeKind': kind, 'tradeKindBasis': {'state': basis_state},
-                'contractDate': {'status': 'parsed', 'date': '2026-10-22'},
-                'amountWon': {'status': 'parsed', 'won': won},
-                'exclusiveAreaM2': {'status': 'parsed', 'm2': '84.00'},
-                'cancellation': {'status': 'not_marked', 'cdealType': {'state': 'blank'}, 'cdealDay': {'state': 'blank'}},
-                'identifiers': r_ids, 'floor': '5', 'buildYear': None,
-                'location': {'recordId': 'col-apt_rights-99999-202610', 'page': 1, 'position': pos},
-            })
-            evidence['links'].append({
-                'recordId': 'col-apt_rights-99999-202610', 'source': 'apt_rights', 'page': 1, 'position': pos,
-                'complexId': 'cand-c3', 'supplyAreaM2': '100.50', 'identifiers': r_ids,
-                'linkEvidence': {'source': 'synthetic-complex-register', 'reference': 'cand-c3'},
-                'areaEvidence': {'source': 'synthetic-area-register', 'reference': 'cand-c3/84.00'},
-            })
-
-        capture['tradeBatches'] = [
-            {
-                'record': {
-                    'recordId': 'col-apt_trade-99999-202610', 'source': 'apt_trade', 'tradeKinds': ['sale'],
-                    'requestRegionCode': '99999', 'month': '2026-10', 'status': 'complete',
-                    'reportedTotalCount': len(sale_trades), 'rowsReceived': len(sale_trades), 'pagesExpected': 1,
-                    'totalCountChanged': False, 'missingPages': [], 'collectedAt': '2026-11-10T01:00:02Z', 'error': None,
-                },
-                'trades': sale_trades, 'reasons': [],
-            },
-            {
-                'record': {
-                    'recordId': 'col-apt_rights-99999-202610', 'source': 'apt_rights',
-                    'tradeKinds': ['presale_right', 'occupancy_right'],
-                    'requestRegionCode': '99999', 'month': '2026-10', 'status': 'complete',
-                    'reportedTotalCount': len(rights_trades), 'rowsReceived': len(rights_trades), 'pagesExpected': 1,
-                    'totalCountChanged': False, 'missingPages': [], 'collectedAt': '2026-11-10T01:00:01Z', 'error': None,
-                },
-                'trades': rights_trades, 'reasons': [],
-            },
-        ]
-        before_capture, before_evidence = deepcopy(capture), deepcopy(evidence)
-
-        # 1) 기본 ±5%: 95.00·105.00은 경계 포함으로 통과, 94.99·105.01은 제외, 미확인은 보류
-        base = compare_snapshot(capture, {'modelNo': '01'}, evidence)
+        base = run()
         self.assertEqual(base['conditions']['area'],
                          {'basis': 'supply', 'tolerancePercent': '5', 'minM2': '95', 'maxM2': '105'})
-        pool_by_id = {entry['complexId']: entry for entry in base['candidatePool']}
-        self.assertTrue(pool_by_id['cand-low-in']['eligible'])
-        self.assertTrue(pool_by_id['cand-high-in']['eligible'])
-        self.assertFalse(pool_by_id['cand-low-out']['eligible'])
-        self.assertEqual(pool_by_id['cand-low-out']['reasonCode'], 'outside_supply_area')
-        self.assertFalse(pool_by_id['cand-high-out']['eligible'])
-        self.assertEqual(pool_by_id['cand-high-out']['reasonCode'], 'outside_supply_area')
-        self.assertFalse(pool_by_id['cand-other-dong']['eligible'])
-        self.assertEqual(pool_by_id['cand-other-dong']['reasonCode'], 'outside_applied_region')
-        self.assertFalse(pool_by_id['cand-unverified']['eligible'])
-        self.assertEqual(pool_by_id['cand-unverified']['reasonCode'], 'trade_supply_area_unverified')
-        self.assertEqual(len(base['comparables']), 5)
-        self.assertEqual([c['complexId'] for c in base['comparables']],
-                         ['cand-c3', 'cand-c4', 'cand-c5', 'cand-c6', 'cand-low-in'])
+        displayed = [row['complexId'] for row in base['comparables']]
+        self.assertEqual(displayed, ['near-a', 'near-b', 'near-c', 'near-d', 'low-in'])
+        pool = {entry['complexId']: entry for entry in base['candidatePool']}
+        self.assertTrue(pool['low-in']['eligible'] and pool['high-in']['eligible'])
+        self.assertFalse(pool['high-in']['selected'])
+        for name in ('low-out', 'high-out'):
+            self.assertEqual((pool[name]['eligible'], pool[name]['reasonCode']), (False, 'outside_supply_area'))
+        self.assertEqual((pool['out-region']['eligible'], pool['out-region']['reasonCode']),
+                         (False, 'outside_applied_region'))
+        self.assertFalse(pool['unlinked']['eligible'])
+        self.assertNotIn('target', pool)
 
-        # 2) 공급면적 허용 범위 확대(±5.01%) 및 축소(±4.99%)의 정확한 경계 판정
-        widened = compare_snapshot(capture, {'modelNo': '01'}, evidence,
-                                   comparison_conditions={'areaTolerancePercent': '5.01'})
+        # 승인된 허용 범위는 확인 플래그 없이 적용되고 경계는 양 끝 포함이다.
+        widened = run({'areaTolerancePercent': '5.01'})
         self.assertEqual(widened['conditions']['area'],
                          {'basis': 'supply', 'tolerancePercent': '5.01', 'minM2': '94.99', 'maxM2': '105.01'})
         widened_pool = {entry['complexId']: entry for entry in widened['candidatePool']}
-        self.assertTrue(widened_pool['cand-low-out']['eligible'])
-        self.assertTrue(widened_pool['cand-high-out']['eligible'])
-        self.assertFalse(widened_pool['cand-unverified']['eligible'])
-
-        narrowed = compare_snapshot(capture, {'modelNo': '01'}, evidence,
-                                    comparison_conditions={'areaTolerancePercent': '4.99'})
-        self.assertEqual(narrowed['conditions']['area'],
-                         {'basis': 'supply', 'tolerancePercent': '4.99', 'minM2': '95.01', 'maxM2': '104.99'})
+        self.assertTrue(widened_pool['low-out']['eligible'] and widened_pool['high-out']['eligible'])
+        self.assertNotIn('area_change_confirmation_required', {row['reasonCode'] for row in widened['holds']})
+        narrowed = run({'areaTolerancePercent': '4.99'})
+        self.assertEqual((narrowed['conditions']['area']['minM2'], narrowed['conditions']['area']['maxM2']),
+                         ('95.01', '104.99'))
         narrowed_pool = {entry['complexId']: entry for entry in narrowed['candidatePool']}
-        self.assertFalse(narrowed_pool['cand-low-in']['eligible'])
-        self.assertFalse(narrowed_pool['cand-high-in']['eligible'])
+        self.assertFalse(narrowed_pool['low-in']['eligible'] or narrowed_pool['high-in']['eligible'])
 
-        # 3) 거래 종류 부분집합: 분양권만 선택해도 apt_rights 배치는 완전(complete)으로 유지된다.
-        presale_only = compare_snapshot(capture, {'modelNo': '01'}, evidence,
-                                        comparison_conditions={'tradeKinds': ['presale_right']})
-        self.assertEqual(presale_only['conditions']['tradeKinds'], ['presale_right'])
-        self.assertEqual([c['source'] for c in presale_only['collections']], ['apt_rights'])
-        self.assertEqual(presale_only['collections'][0]['status'], 'complete')
-        self.assertEqual(presale_only['collections'][0]['tradeKinds'], ['presale_right'])
-        self.assertEqual([c['complexId'] for c in presale_only['comparables']], ['cand-c3'])
-        self.assertEqual(list(presale_only['comparables'][0]['tradeStats']), ['presale_right'])
+        # A-54: 적격 후보만 기존 단지와 교체해 고유 5개 이하를 유지하고 선정 이유를 남긴다.
+        replaced = run({'replacements': [{'complexId': 'high-in', 'replaceComplexId': 'low-in'}]})
+        self.assertEqual([row['complexId'] for row in replaced['comparables']],
+                         ['near-a', 'near-b', 'near-c', 'near-d', 'high-in'])
+        self.assertEqual((replaced['comparables'][4]['selectionReason'], replaced['comparables'][4]['replacesComplexId']),
+                         ('manual_replacement', 'low-in'))
+        self.assertEqual(run({'replacements': []})['comparables'], base['comparables'])
+        for identifier, cause in [('low-out', 'outside_supply_area'), ('out-region', 'outside_applied_region'),
+                                  ('unknown', 'candidate_unverified'), ('near-a', 'already_selected')]:
+            failure = run({'replacements': [{'complexId': identifier, 'replaceComplexId': 'low-in'}]})
+            self.assertEqual([row['complexId'] for row in failure['comparables']], displayed)
+            holds = [row for row in failure['holds'] if row['reasonCode'] == 'replacement_candidate_ineligible']
+            self.assertEqual([(row['complexId'], row['replaceComplexId'], row['candidateReason']) for row in holds],
+                             [(identifier, 'low-in', cause)])
+        missing = run({'replacements': [{'complexId': 'high-in', 'replaceComplexId': 'not-displayed'}]})
+        self.assertEqual([row['complexId'] for row in missing['comparables']], displayed)
+        self.assertIn('replacement_target_required', {row['reasonCode'] for row in missing['holds']})
 
-        # 4) A-54 단지 직접 교체: 적격 후보(cand-high-in)로 기존 cand-low-in 교체 -> 고유 5개 유지, manual_replacement 기록
-        replaced = compare_snapshot(
-            capture, {'modelNo': '01'}, evidence,
-            comparison_conditions={'replacements': [{'complexId': 'cand-high-in', 'replaceComplexId': 'cand-low-in'}]},
-        )
-        self.assertEqual(len(replaced['comparables']), 5)
-        self.assertEqual(len({c['complexId'] for c in replaced['comparables']}), 5)
-        self.assertEqual(replaced['comparables'][4]['complexId'], 'cand-high-in')
-        self.assertEqual(replaced['comparables'][4]['selectionReason'], 'manual_replacement')
-        self.assertEqual(replaced['comparables'][4]['replacesComplexId'], 'cand-low-in')
+        # 승인 조건 형식 오류와 수집하지 않은 거래 종류는 결과를 만들지 않는다.
+        for bad in [{}, {'areaTolerancePercent': '0'}, {'areaTolerancePercent': '-5'}, {'areaTolerancePercent': '50.0001'},
+                    {'areaTolerancePercent': '5.12345'}, {'areaTolerancePercent': 7}, {'tradeKinds': []},
+                    {'tradeKinds': ['sale', 'sale']}, {'tradeKinds': ['presale_right']},
+                    {'replacements': [{'complexId': 'near-a', 'replaceComplexId': 'near-a'}]},
+                    {'replacements': [{'complexId': 'high-in', 'replaceComplexId': 'near-a'},
+                                      {'complexId': 'near-a', 'replaceComplexId': 'near-b'}]},
+                    {'replacements': [{'complexId': 'near-a'}]}, {'unknownKey': True}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run(bad)
+        self.assertEqual(ingestion, before_capture)
+        self.assertEqual(self.evidence, before_evidence)
 
-        # A-54: 적용 지역 밖·면적 범위 밖·미확인 단지는 사유를 기록하고 비교표에 넣지 않는다.
-        for bad_id, expected_reason in [
-            ('cand-other-dong', 'outside_applied_region'),
-            ('cand-low-out', 'outside_supply_area'),
-            ('cand-unverified', 'candidate_unverified'),
-            ('unknown-complex', 'outside_applied_region'),
-        ]:
-            rejected = compare_snapshot(
-                capture, {'modelNo': '01'}, evidence,
-                comparison_conditions={'replacements': [{'complexId': bad_id, 'replaceComplexId': 'cand-low-in'}]},
-            )
-            self.assertNotIn(bad_id, [c['complexId'] for c in rejected['comparables']])
-            rep_holds = [h for h in rejected['holds'] if h['reasonCode'] == 'replacement_candidate_ineligible']
-            self.assertEqual(len(rep_holds), 1)
-            self.assertEqual(rep_holds[0]['candidateReason'], expected_reason)
-
-        # 잘못된 승인 조건(0·음수·50 초과·미수집 거래 종류·자기 교체)은 예외로 거부한다.
-        for bad_cond in [
-            {},
-            {'areaTolerancePercent': '0'},
-            {'areaTolerancePercent': '-5'},
-            {'areaTolerancePercent': '50.0001'},
-            {'areaTolerancePercent': '5.12345'},
-            {'tradeKinds': []},
-            {'tradeKinds': ['sale', 'sale']},
-            {'replacements': [{'complexId': 'cand-c3', 'replaceComplexId': 'cand-c3'}]},
-            {'unknownKey': True},
-        ]:
-            with self.assertRaises(ValueError):
-                compare_snapshot(capture, {'modelNo': '01'}, evidence, comparison_conditions=bad_cond)
-
-        sale_only_capture = deepcopy(capture)
-        sale_only_capture['tradeKinds'] = ['sale']
+    def test_approved_trade_kind_subset_keeps_collection_completeness_without_mutation(self):
+        ingestion = replay(self.bundle)
+        before = copy.deepcopy(ingestion)
+        base = compare_snapshot(ingestion, {}, self.evidence)
+        rights_only = compare_snapshot(ingestion, {}, self.evidence, comparison_conditions={'tradeKinds': ['presale_right']})
+        self.assertEqual(rights_only['conditions']['tradeKinds'], ['presale_right'])
+        self.assertEqual(set(rights_only['tradeKinds']), {'presale_right'})
+        self.assertEqual({row['source'] for row in rights_only['collections']}, {RIGHTS})
+        self.assertTrue(all(row['tradeKinds'] == ['presale_right'] for row in rights_only['collections']))
+        self.assertEqual([row['status'] for row in rights_only['collections']],
+                         [row['status'] for row in base['collections'] if row['source'] == RIGHTS])
+        self.assertEqual([row['complexId'] for row in rights_only['comparables']], ['comparison-b'])
+        self.assertEqual(list(rights_only['comparables'][0]['tradeStats']), ['presale_right'])
+        sale_only = compare_snapshot(ingestion, {}, self.evidence, comparison_conditions={'tradeKinds': ['sale']})
+        self.assertEqual({row['source'] for row in sale_only['collections']}, {SALE})
+        self.assertEqual([row['complexId'] for row in sale_only['comparables']], ['comparison-a'])
+        self.assertEqual(sale_only['completeness'], base['completeness'])
+        # 승인 기간과 함께 전달된 조건의 기간이 다르면 거부한다.
         with self.assertRaises(ValueError):
-            compare_snapshot(sale_only_capture, {'modelNo': '01'}, evidence,
-                             comparison_conditions={'tradeKinds': ['sale', 'presale_right']})
-
-        self.assertEqual(capture, before_capture)
-        self.assertEqual(evidence, before_evidence)
-
+            compare_snapshot(ingestion, {}, self.evidence, comparison_period={'start': '2026-10-15', 'end': '2026-10-25'},
+                             comparison_conditions={'period': {'start': '2026-10-14', 'end': '2026-10-25'}})
+        self.assertEqual(ingestion, before)
 
 if __name__ == '__main__':
     unittest.main()

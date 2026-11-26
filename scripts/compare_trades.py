@@ -363,6 +363,8 @@ def _comparison_conditions(ingestion, comparison_period, comparison_conditions):
             seen_in.add(incoming)
             seen_out.add(outgoing)
             normalized.append({'complexId': incoming, 'replaceComplexId': outgoing})
+        if seen_in & seen_out:
+            raise ValueError('승인된 단지 교체 항목이 서로 충돌합니다.')
         normalized.sort(key=lambda pair: (pair['replaceComplexId'], pair['complexId']))
         replacements = normalized
     return {

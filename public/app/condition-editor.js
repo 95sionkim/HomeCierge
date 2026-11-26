@@ -184,6 +184,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
     return {
       comparison,
       bounds: effectiveBounds,
+      hasServerBounds: Boolean(bounds),
       guest: Boolean(guest),
       submitting: false,
       submitError: '',
@@ -365,7 +366,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
       wasManual: c.selectionReason === 'manual_replacement',
       autoName: complexName(comparison, c.replacesComplexId || c.complexId),
     }));
-    const unmodifiedIds = new Set(baseSlots.filter((s) => !draft.slotOverrides.has(s.slotId)).map((s) => s.slotId));
+    const baseSlotIds = new Set(baseSlots.map((s) => s.slotId));
     const chosenElsewhere = (thisSlotId) => {
       const taken = new Set();
       for (const [slotId, incoming] of draft.slotOverrides.entries()) {
@@ -374,19 +375,14 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
       return taken;
     };
 
-    const availableExtraCount = eligiblePool.filter(
-      (p) => !baseSlots.some((s) => s.slotId === p.complexId),
-    ).length;
+    const availableExtraCount = eligiblePool.filter((p) => !baseSlotIds.has(p.complexId)).length;
 
     const slotRows = baseSlots
       .map((slot, idx) => {
         const selectedVal = draft.slotOverrides.get(slot.slotId) ?? '';
         const taken = chosenElsewhere(slot.slotId);
         const options = eligiblePool.filter(
-          (p) =>
-            p.complexId !== slot.slotId &&
-            !taken.has(p.complexId) &&
-            (!unmodifiedIds.has(p.complexId) || p.complexId === selectedVal),
+          (p) => !baseSlotIds.has(p.complexId) && !taken.has(p.complexId),
         );
         const defaultLabel = slot.wasManual
           ? `자동 선정으로 복원 (${slot.autoName})`
@@ -749,9 +745,20 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
     }
   });
 
+  function syncBounds(nextBounds) {
+    if (!state || state.guest || !nextBounds || !dialog?.open) return;
+    if (state.hasServerBounds && evaluateDraft().hasChanges) return;
+    const hadChanges = evaluateDraft().hasChanges;
+    state.bounds = nextBounds;
+    state.hasServerBounds = true;
+    if (!hadChanges) renderDialog();
+    else syncLiveFeedback();
+  }
+
   return {
     open,
     close,
+    syncBounds,
     isOpen: () => Boolean(dialog?.open),
   };
 }

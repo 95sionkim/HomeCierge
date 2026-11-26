@@ -118,6 +118,9 @@ const conversationPanel = createConversationPanel({
         analysisId !== route.analysisId || runId !== route.runId) return;
     profileReview.begin({ message, analysisId, runId });
   },
+  onConditionBounds(nextBounds) {
+    conditionEditor.syncBounds(nextBounds);
+  },
   onApprovedRun({ analysisId, resultRunId, fromRunId }) {
     originRun = { analysisId, fromRunId, toRunId: resultRunId };
     void loadHistory();

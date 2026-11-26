@@ -90,10 +90,19 @@ def _approved_comparison_conditions(selection, work, comparison_period):
         replacements = conditions['replacements']
         if not isinstance(replacements, list) or len(replacements) > MAX_COMPARABLES:
             raise ValueError('승인된 단지 교체 목록 형식이 올바르지 않습니다.')
+        seen_in, seen_out = set(), set()
         for pair in replacements:
             if (not isinstance(pair, dict) or set(pair) != {'complexId', 'replaceComplexId'}
                     or not isinstance(pair['complexId'], str) or not isinstance(pair['replaceComplexId'], str)):
                 raise ValueError('승인된 단지 교체 항목 형식이 올바르지 않습니다.')
+            incoming, outgoing = pair['complexId'], pair['replaceComplexId']
+            if (not incoming or not outgoing or incoming == outgoing
+                    or incoming in seen_in or outgoing in seen_out):
+                raise ValueError('승인된 단지 교체 항목이 중복되었거나 올바르지 않습니다.')
+            seen_in.add(incoming)
+            seen_out.add(outgoing)
+        if seen_in & seen_out:
+            raise ValueError('승인된 단지 교체 항목이 서로 충돌합니다.')
     return conditions
 
 
