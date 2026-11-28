@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 from urllib.request import HTTPHandler, build_opener
 from urllib.response import addinfourl
 
-from build_notice_search_index import SEOUL, build_notice_search_index, main, publish_index, read_region_codes
+from build_notice_search_index import (SEOUL, address_region, address_tokens, build_notice_search_index, main,
+                                      publish_index, read_region_codes)
 from ingestion_pages import ReplayTransport
 from notice_pdf_fields import inspect_extracted_pages
 from test_notice_pdf_fields import synthetic_pages
@@ -140,7 +141,8 @@ class NoticeSearchIndexTests(unittest.TestCase):
             '경기도 합성시 합성택지지구 1': None,
             '인천 합성신도시 1': None,
             '경기도 합성시 합성구 가람동 1': '41991',
-            '경기도 합성시 가람동 1': None,
+            # 일반구를 생략해도 그 시의 한 일반구에만 있는 현존 법정동이면 그 일반구로 확인한다.
+            '경기도 합성시 가람동 1': '41991',
             '경기도 합성시 합성구역 1': None,
             '서울 경계구 가람동 1': None,
             '서울 보류구 가람동 1': None,
@@ -154,6 +156,58 @@ class NoticeSearchIndexTests(unittest.TestCase):
             for address, expected in cases.items():
                 with self.subTest(address=address):
                     self.assertEqual(regions.resolve(address), expected)
+
+    def test_general_district_membership_uses_only_unique_active_subdivision_rows(self):
+        # 합성 법정동 자료: 일반구가 둘인 시에서 일반구를 생략한 주소(2026년 화성시 4개 일반구 출범 뒤의 청약홈 주소 형태).
+        tsv = REGION_TSV + """4188900000\t경기도 분할시\t존재
+4189100000\t경기도 분할시 첫째구\t존재
+4189200000\t경기도 분할시 둘째구\t존재
+4189110100\t경기도 분할시 첫째구 유일동\t존재
+4189110200\t경기도 분할시 첫째구 중복동\t존재
+4189210200\t경기도 분할시 둘째구 중복동\t존재
+4189225000\t경기도 분할시 둘째구 실험읍\t존재
+4189225021\t경기도 분할시 둘째구 실험읍 가리\t존재
+4189210300\t경기도 분할시 둘째구 폐지동\t폐지
+"""
+        self.region_file.write_bytes(tsv.encode('cp949'))
+        regions = read_region_codes(self.region_file)
+        cases = {
+            '경기도 분할시 유일동 12-3번지 일원': ('41891', '41889'),
+            '경기 분할시 실험읍 가리 100': ('41892', '41889'),
+            '경기도 분할시 첫째구 중복동 1': ('41891', '41889'),
+            '경기도 분할시 중복동 1': (None, None),
+            '경기도 분할시 가리 1': (None, None),
+            '경기도 분할시 폐지동 1': (None, None),
+            '경기도 분할시 분할대로 100': (None, None),
+            '경기도 분할시 분할2택지개발지구 A1블록': (None, None),
+            '경기도 분할시': (None, None),
+        }
+        for address, expected in cases.items():
+            with self.subTest(address=address):
+                self.assertEqual(regions.match(address_tokens(address)), expected)
+
+    def test_address_region_is_display_only_for_unverified_notices(self):
+        verified = endpoint_row()
+        unverified = endpoint_row(PBLANC_NO='9900000043', HSSPLY_ADRES='경기도 합성시 다른동 1번지 일원')
+        unknown = endpoint_row(PBLANC_NO='9900000044', HSSPLY_ADRES='합성 사업지 1')
+        county = endpoint_row(PBLANC_NO='9900000045', HSSPLY_ADRES='경기 합성군 신축지구 1')
+        result, _ = self.build([page(APT, [verified, unverified, unknown, county]), page(REMAINDER, [])])
+        by_no = {notice['noticeNo']: notice for notice in result['notices']}
+        self.assertEqual(by_no[NOTICE]['regionCode'], '11991')
+        self.assertNotIn('addressRegion', by_no[NOTICE])
+        self.assertIsNone(by_no['9900000043']['regionCode'])
+        self.assertIn('region_unverified', by_no['9900000043']['reasonCodes'])
+        self.assertEqual(by_no['9900000043']['addressRegion'], '경기도 합성시')
+        self.assertNotIn('addressRegion', by_no['9900000044'])
+        self.assertEqual(by_no['9900000045']['addressRegion'], '경기도 합성군')
+        self.assertNotIn('다른동', json.dumps(result, ensure_ascii=False))
+        regions = self.regions
+        self.assertEqual(address_region(address_tokens('서울 합성구 가람동 1'), regions), '서울특별시 합성구')
+        self.assertEqual(address_region(address_tokens('경기도 합성시 합성구 가람동 1'), regions), '경기도 합성시 합성구')
+        self.assertEqual(address_region(address_tokens('경기도 합성시 합성택지지구 1'), regions), '경기도 합성시')
+        self.assertEqual(address_region(address_tokens('세종 예시동 1'), regions), '세종특별자치시')
+        self.assertEqual(address_region(address_tokens('인천 합성신도시 1'), regions), '인천광역시')
+        self.assertIsNone(address_region(address_tokens('합성구 가람동 1'), regions))
 
     def test_empty_requires_normal_zero_from_both_official_list_scopes(self):
         index, fetch = self.build([page(s, []) for s in (APT, REMAINDER)])

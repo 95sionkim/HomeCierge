@@ -176,6 +176,12 @@ export function exclusiveAreaClass(value) {
   return Number.isSafeInteger(whole) && whole >= 1 ? whole : null;
 }
 
+// Q-53: 주택형 표기(바깥 공백 무시)의 주거전용면적 문자열. '059.9314B' -> '59.9314'. 평형을 정할 수 없으면 null.
+export function exclusiveAreaM2(value) {
+  if (exclusiveAreaClass(value) === null) return null;
+  return value.match(HOUSE_TYPE_AREA_RE)[1];
+}
+
 export function areaClassLabel(areaClass) {
   return Number.isSafeInteger(areaClass) && areaClass >= 1 ? `${areaClass}㎡형` : '평형 미확인';
 }

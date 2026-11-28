@@ -19,7 +19,7 @@ type FixtureModel = {
 };
 type FixtureNotice = {
   houseManageNo: string; noticeNo: string; edition: string; title: string | null; kind: string;
-  regionCode: string | null; parentRegionCode?: string | null; application: typeof application | null;
+  regionCode: string | null; parentRegionCode?: string | null; addressRegion?: string; application: typeof application | null;
   applicationSegments?: { start: string; end: string }[]; moveIn: { start: string; end: string } | null;
   inventoryComplete: boolean; models: FixtureModel[]; sourceIds: string[]; reasonCodes: string[];
 };
@@ -53,11 +53,13 @@ function search(notices: FixtureNotice[], input: unknown = minimal) {
   return evaluateNoticeSearch(index(notices), conditions, asOf);
 }
 
-test('accepts required conditions alone and preserves provided optional units and precision', () => {
+test('accepts required conditions alone and an exclusive area class range in whole ㎡형 (Q-53)', () => {
   assert.deepEqual(parseNoticeSearchConditions(minimal), { ...minimal, includeClosed: false });
-  const full = { ...minimal, supplyArea: { min: '1.0000000000000000000000', max: '1.00', unit: 'pyeong' },
+  const full = { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 84 },
     moveIn: { start: '2026-02', end: '2026-02' }, includeClosed: true };
   assert.deepEqual(parseNoticeSearchConditions(full), full);
+  const single = { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 1, max: 999 } };
+  assert.deepEqual(parseNoticeSearchConditions(single), { ...single, includeClosed: false });
   assert.ok(parseNoticeSearchConditions({ ...minimal, budgetMaxWon: '0' }));
 });
 
@@ -69,11 +71,17 @@ test('rejects missing, ambiguous, extra and oversized HTTP body fields', () => {
     { ...minimal, regionCodes: Array.from({ length: 51 }, (_, i) => String(i + 11_000)) },
     ...[900000000, null, '-1', '0900', '9e8', '900.0', '900\n', '9'.repeat(21)].map(budgetMaxWon => ({ ...minimal, budgetMaxWon })),
     ...[null, undefined, 'true', 0].map(includeClosed => ({ ...minimal, includeClosed })),
-    { ...minimal, supplyArea: { min: '1', max: '2' } },
-    { ...minimal, supplyArea: { min: '1', max: '2', unit: '㎡' } },
-    { ...minimal, supplyArea: { min: '1.000000000000000000001', max: '1', unit: 'm2' } },
-    { ...minimal, supplyArea: { min: '0.0', max: '2', unit: 'm2' } },
-    { ...minimal, supplyArea: { min: '1', max: '2', unit: 'm2', basis: 'exclusive' } },
+    // 이전 공급면적 범위는 새 요청에서 받지 않고 평 입력도 없다(Q-53).
+    { ...minimal, supplyArea: { min: '84', max: '114', unit: 'm2' } },
+    { ...minimal, supplyArea: { min: '25', max: '35', unit: 'pyeong' } },
+    { ...minimal, exclusiveArea: { min: 59, max: 84 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive', min: 59, max: 84 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 59 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: '59', max: '84' } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 59.5, max: 84 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 0, max: 84 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 1000 } },
+    { ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 84, unit: 'm2' } },
     { ...minimal, moveIn: { start: '2026-00', end: '2026-01' } },
     { ...minimal, moveIn: { start: '2026-12', end: '2026-01' } },
     { ...minimal, moveIn: { start: '2027-02-01', end: '2027-02-28' } },
@@ -223,32 +231,41 @@ test('uses an exact budget subtotal and preserves independent official evidence 
   assert.deepEqual(result.priceBasis, { subtotal: 'sale_price_plus_required_options', taxes: 'unverified', financingCosts: 'unverified' });
 });
 
-test('never combines affordable rooms with another model that meets the area range', () => {
+const classRange = (min: number, max: number) => ({ ...minimal, exclusiveArea: { basis: 'exclusive_area_class', min, max } });
+
+test('never combines affordable rooms with another model that meets the area class range', () => {
   const notice = candidate(1);
   const affordable = notice.models[0];
-  affordable.supplyAreaM2 = '99.9999';
+  affordable.houseType = '059.9314A';
   const smallUnknownPrice = { room: '101동 102호', subtotalWon: null, priceEvidence: [] };
   affordable.rooms.push(smallUnknownPrice);
-  notice.models.push({ ...affordable, modelNo: '02', houseType: '084B', supplyAreaM2: '100.00',
+  notice.models.push({ ...affordable, modelNo: '02', houseType: '084.9800B', supplyAreaM2: '112.40',
     rooms: [{ ...affordable.rooms[0], room: '102동 101호', subtotalWon: '900000001' }] });
-  const result = search([notice], { ...minimal, supplyArea: { min: '100', max: '110', unit: 'm2' } });
+  const result = search([notice], classRange(84, 84));
   assert.deepEqual(result.counts, { matched: 0, needsReview: 0, excluded: 1 });
   assert.equal(result.zeroStatus, 'confirmed_zero');
 });
 
-test('compares m² and pyeong exactly before display rounding', () => {
-  const notices = [candidate(1), candidate(2), candidate(3)];
-  notices[0].models[0].supplyAreaM2 = '400.0000';
-  notices[1].models[0].supplyAreaM2 = '399.99999999999999999999';
-  notices[2].models[0].supplyAreaM2 = '400.00000000000000000001';
-  for (const [unit, boundary] of [['pyeong', '121'], ['m2', '400']]) {
-    const result = search(notices, { ...minimal, supplyArea: { min: boundary, max: boundary, unit } });
-    assert.deepEqual(result.counts, { matched: 1, needsReview: 0, excluded: 2 });
-    assert.equal(result.matched[0].models[0].supplyAreaM2, '400.0000');
-    assert.equal(result.matched[0].models[0].supplyAreaPyeong, '121.00');
-    assert.equal(result.appliedConditions.supplyArea?.unit, unit);
-    assert.deepEqual(result.areaConversion, { pyeongToM2: { numerator: 400, denominator: 121 }, displayPyeongDecimals: 2 });
-  }
+test('judges the area class from the house type integer part with inclusive ends, never from supply area', () => {
+  const notices = [candidate(1), candidate(2), candidate(3), candidate(4), candidate(5)];
+  // 59.9999 -> 59, 85.0000 -> 85. 공급면적이 범위 안이어도 평형으로만 판정한다(게시 색인의 표기는 바깥 공백을 정리한다).
+  notices[0].models[0].houseType = '059.9999A';
+  notices[1].models[0].houseType = '085.0000B';
+  notices[2].models[0].houseType = '058.9999';
+  notices[2].models[0].supplyAreaM2 = '84.0000';
+  notices[3].models[0].houseType = '086.0000C';
+  notices[4].models[0].houseType = '084.9800A';
+  const result = search(notices, classRange(59, 85));
+  assert.deepEqual(result.counts, { matched: 3, needsReview: 0, excluded: 2 });
+  const shown = result.matched.map(notice => notice.models[0]);
+  assert.deepEqual(shown.map(model => [model.houseType, model.areaClass, model.exclusiveAreaM2]),
+    [['059.9999A', 59, '59.9999'], ['085.0000B', 85, '85.0000'], ['084.9800A', 84, '84.9800']]);
+  assert.deepEqual(result.appliedConditions.exclusiveArea, { basis: 'exclusive_area_class', min: 59, max: 85 });
+  assert.deepEqual(result.areaBasis, { filter: 'exclusive_area_class', supplyArea: 'display_only' });
+  assert.equal(Object.hasOwn(result, 'areaConversion'), false);
+  assert.equal(Object.hasOwn(shown[0], 'supplyAreaPyeong'), false);
+  // 경계 바로 바깥 평형은 제외한다.
+  assert.equal(search(notices, classRange(60, 84)).counts.matched, 1);
 });
 
 test('ignores unapplied optional conditions and preserves inclusive move-in month overlap', () => {
@@ -259,14 +276,33 @@ test('ignores unapplied optional conditions and preserves inclusive move-in mont
   const candidates = [unknown, candidate(2, { moveIn: { start: '2028-02', end: '2028-04' } }),
     candidate(3, { moveIn: { start: '2027-09', end: '2027-12' } }),
     candidate(4, { moveIn: { start: '2028-03', end: '2028-04' }, regionCode: null })];
-  const input = { ...minimal, moveIn: { start: '2027-12', end: '2028-02' }, supplyArea: { min: '100', max: '120', unit: 'm2' } };
+  unknown.models[0].houseType = '타입A';
+  const input = { ...classRange(80, 90), moveIn: { start: '2027-12', end: '2028-02' } };
   const result = search(candidates, input);
   assert.deepEqual(result.counts, { matched: 2, needsReview: 1, excluded: 1 });
   assert.deepEqual(result.matched.map(notice => notice.moveIn), [candidates[1].moveIn, candidates[2].moveIn]);
   const [review] = result.needsReview;
   assert.ok(review.reasonCodes.includes('move_in_unverified'));
-  assert.ok(review.models[0].needsReviewRooms[0].reasonCodes.includes('supply_area_unverified'));
-  assert.equal(review.models[0].supplyAreaPyeong, null);
+  // 평형을 확인하지 못한 주택형은 제외하지 않고 '확인 필요'로 분리한다.
+  assert.ok(review.models[0].needsReviewRooms[0].reasonCodes.includes('area_class_unverified'));
+  assert.equal(review.models[0].areaClass, null);
+  assert.equal(review.models[0].exclusiveAreaM2, null);
+  // 공급면적이 없는 주택형도 평형이 확인되면 판정한다(공급면적은 부가 정보).
+  assert.equal(result.matched[0].models[0].supplyAreaM2, '112.400');
+  const noSupply = candidate(5);
+  noSupply.models[0].supplyAreaM2 = null;
+  noSupply.models[0].areaEvidence = [];
+  assert.equal(search([noSupply], classRange(84, 84)).counts.matched, 1);
+});
+
+test('keeps the address region display value only for notices without a verified region code', () => {
+  const unverified = candidate(1, { regionCode: null, addressRegion: '경기도 합성시', reasonCodes: ['region_unverified'] });
+  const result = search([unverified, candidate(2)]);
+  assert.equal(result.needsReview[0].addressRegion, '경기도 합성시');
+  assert.equal(Object.hasOwn(result.matched[0], 'addressRegion'), false);
+  assert.throws(() => search([candidate(3, { addressRegion: '경기도 합성시' })]), /invalid_notice_search_index/);
+  assert.throws(() => search([candidate(4, { regionCode: null, addressRegion: 'https://example.invalid' })]),
+    /invalid_notice_search_index/);
 });
 
 test('needs complete room inventory to exclude a candidate on budget', () => {

@@ -55,6 +55,7 @@ OTHER_HOUSING = {
 }
 OTHER_HOUSING_LABELS = {'도시형/오피스텔', '도시형/오피스텔/생활숙박시설/민간임대',
                         '오피스텔/도시형/민간임대/생활숙박시설'}
+PROVINCES = frozenset(PROVINCE_ALIASES.values())
 
 
 def address_tokens(value):
@@ -67,7 +68,7 @@ def address_tokens(value):
 
 
 class RegionCodes:
-    def __init__(self, codes):
+    def __init__(self, codes, subdivisions=None):
         self.codes = codes
         self.parents = {name[:length] for name in codes for length in range(1, len(name))}
         self.municipal_names = {name[-1] for name in codes}
@@ -75,6 +76,8 @@ class RegionCodes:
         self.active_codes = sorted({code for matches in codes.values() for code in matches})
         if len(self.active_codes) > MAX_REGION_CODES:
             raise ValueError('현존 시·군·구 코드 수가 게시 가능한 상한을 넘었습니다.')
+        # 일반구가 있는 시의 현존 읍·면·동 행: (시 경로, 읍·면·동 이름) -> 그 읍·면·동이 속한 일반구 코드.
+        self.subdivisions = {key: frozenset(value) for key, value in (subdivisions or {}).items()}
 
     def resolve(self, address):
         return self.match(address_tokens(address))[0]
@@ -89,14 +92,32 @@ class RegionCodes:
                     raise ValueError('한 시·군·구 코드에 서로 다른 공식 명칭이 있습니다.')
         return {code: names[code] for code in self.active_codes}
 
+    def general_district(self, city, following):
+        """일반구 없이 적힌 주소를 같은 법정동 전체자료의 읍·면·동 소속으로만 일반구에 연결한다."""
+        district_codes = self.subdivisions.get((city, following), frozenset())
+        city_codes = self.codes.get(city, ())
+        if len(district_codes) != 1 or len(city_codes) != 1 or not city[-1].endswith('시'):
+            return None, None
+        code = next(iter(district_codes))
+        paths = [path for path, matches in self.codes.items()
+                 if len(path) == len(city) + 1 and path[:-1] == city and path[-1].endswith('구') and code in matches]
+        if len(paths) != 1 or self.codes[paths[0]] != {code} or code in city_codes:
+            return None, None
+        return code, next(iter(city_codes))
+
     def match(self, tokens):
         # 일반구의 상위 시 또는 명칭이 겹치는 행에서 다른 범위로 내려가지 않는다.
+        # 일반구를 생략한 주소는 다음 토큰이 그 시의 한 일반구에만 있는 현존 읍·면·동일 때만 그 일반구로 본다.
         for length in range(min(len(tokens), self.max_depth), 0, -1):
             prefix = tokens[:length]
             if prefix not in self.codes:
                 continue
             codes = self.codes[prefix]
             following = tokens[length] if length < len(tokens) else ''
+            if prefix in self.parents and following:
+                district = self.general_district(prefix, following)
+                if district[0] is not None:
+                    return district
             # 시·군·구 이름과 겹치지 않는 사업지구 표기는 이미 확인된 지역 안의 지점이다.
             next_is_municipality = (re.fullmatch(r'[가-힣]+[시군구]', following)
                                     and (not following.endswith('지구') or following in self.municipal_names))
@@ -128,6 +149,7 @@ def read_region_codes_bytes(data):
     if next(rows, None) != ['법정동코드', '법정동명', '폐지여부']:
         raise ValueError('법정동코드 전체자료의 TSV 머리글을 확인하세요.')
     codes = defaultdict(set)
+    subdivisions = defaultdict(set)
     for row in rows:
         if not row:
             continue
@@ -136,9 +158,14 @@ def read_region_codes_bytes(data):
         code, name, status = row
         if status == '존재' and code[2:5] != '000' and code[5:] == '00000' and name.strip().endswith(('시', '군', '구')):
             codes[address_tokens(name)].add(code[:5])
+        elif status == '존재' and code[2:5] != '000' and code[5:8] != '000' and code[8:] == '00':
+            tokens = address_tokens(name)
+            # 시·일반구·읍면동 경로의 읍·면·동만 일반구 소속 확인에 사용한다(리 행은 쓰지 않는다).
+            if len(tokens) >= 4 and tokens[-2].endswith('구') and tokens[-3].endswith('시'):
+                subdivisions[(tokens[:-2], tokens[-1])].add(code[:5])
     if not codes:
         raise ValueError('법정동코드 전체자료에 현존 시·군·구가 없습니다.')
-    return RegionCodes(codes)
+    return RegionCodes(codes, subdivisions)
 
 
 def iso_date(value):
@@ -257,6 +284,24 @@ def household_count(value):
     return int(number) if number is not None else None
 
 
+def address_region(tokens, regions):
+    """공고 주소의 시·도와 시·군·구(+일반구) 부분. 지역 판정에는 쓰지 않는 표시 전용 값이다."""
+    if not tokens or tokens[0] not in PROVINCES:
+        return None
+    known = regions.municipal_names
+    parts = [tokens[0]]
+    first = tokens[1] if len(tokens) > 1 else ''
+    suffixes = ('시', '군') if tokens[0].endswith('도') else ('구', '군')
+    if (re.fullmatch(r'[가-힣]{1,10}', first) and first.endswith(suffixes)
+            and not first.endswith(('신도시', '지구')) and (not known or first in known)):
+        parts.append(first)
+        second = tokens[2] if len(tokens) > 2 else ''
+        if (first.endswith('시') and re.fullmatch(r'[가-힣]{1,10}구', second) and not second.endswith('지구')
+                and (not known or second in known)):
+            parts.append(second)
+    return public_text(' '.join(parts), 120)
+
+
 def listing_facts(source, row, regions):
     address = address_tokens(row.get('HSSPLY_ADRES'))
     region, parent = regions.match(address)
@@ -272,7 +317,8 @@ def listing_facts(source, row, regions):
     return {
         'title': public_text(row.get('HOUSE_NM'), 200), 'kind': kind, 'regionCode': region,
         'parentRegionCode': parent, 'application': application, 'applicationSegments': segments,
-        'moveIn': move, 'address': address, 'publication': publication,
+        'moveIn': move, 'address': address, 'addressRegion': address_region(address, regions),
+        'publication': publication,
         'link': row.get('PBLANC_URL'), 'total': household_count(row.get('TOT_SUPLY_HSHLDCO')),
         'reasons': reasons,
     }
@@ -296,6 +342,10 @@ def merge_facts(records, candidate):
     candidate.pop('parentRegionCode', None)
     if candidate['regionCode'] is not None and 'parentRegionCode' not in conflicts and facts['parentRegionCode']:
         candidate['parentRegionCode'] = facts['parentRegionCode']
+    # 지역 코드를 확인하지 못한 공고에만 주소의 시·도·시·군·구 부분을 '주소 기준' 표시용으로 싣는다.
+    candidate.pop('addressRegion', None)
+    if candidate['regionCode'] is None and 'address' not in conflicts and facts['addressRegion']:
+        candidate['addressRegion'] = facts['addressRegion']
     candidate.pop('applicationSegments', None)
     if candidate['application'] is not None:
         if 'applicationSegments' in conflicts:
