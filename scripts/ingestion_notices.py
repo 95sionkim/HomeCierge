@@ -301,8 +301,14 @@ REASON_CODE = re.compile(r'[a-z][a-z0-9_]{0,79}')
 FORBIDDEN_TEXT = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 
 
-def price_components_problem(item, components):
-    """구성 금액 형식이 맞지 않으면 True. 이름 목록 밖의 기준·항목, 비정상 금액·이름은 받지 않는다."""
+def price_components_problem(item, components, won):
+    """구성 금액 형식·합계가 맞지 않으면 True. 이름 목록 밖의 기준·항목, 비정상 금액·이름은 받지 않는다.
+
+    재공급(resupply_base_plus_resale): 대지비+건축비(+부가세) = 공급금액(A), A + 재분양비(B) = 금액.
+    그 밖의 분양가 서식은 대지비·건축비를 포함한 항목 합 = 금액, 옵션은 항목 합 = 금액(카탈로그 DB 검증과 같다).
+    """
+    if not (isinstance(won, str) and len(won) <= WON_LENGTH and WON.fullmatch(won)):
+        return True
     if not (isinstance(components, dict) and set(components) == {'basis', 'items'}
             and components['basis'] in PRICE_COMPONENT_BASES.get(item, ())
             and isinstance(components['items'], list) and 0 < len(components['items']) <= MAX_COMPONENT_ITEMS):
@@ -317,7 +323,17 @@ def price_components_problem(item, components):
         if item == 'required_options' and not (isinstance(label, str) and label.strip() == label and 0 < len(label)
                                                <= COMPONENT_LABEL_MAX and not FORBIDDEN_TEXT.search(label)):
             return True
-    return False
+    amounts = [(entry['key'], int(entry['won'])) for entry in components['items']]
+    if item == 'required_options':
+        return sum(amount for _, amount in amounts) != int(won)
+    values = dict(amounts)
+    if len(values) != len(amounts) or not {'land', 'building'} <= set(values):
+        return True
+    if components['basis'] == 'resupply_base_plus_resale':
+        return ('base_price' not in values or 'resale_cost' not in values
+                or values['land'] + values['building'] + values.get('vat', 0) != values['base_price']
+                or values['base_price'] + values['resale_cost'] != int(won))
+    return 'base_price' in values or sum(values.values()) != int(won)
 
 
 def _record_problem(record):
@@ -353,7 +369,7 @@ def _record_problem(record):
     if record.get('raw') is not None and not isinstance(record.get('raw'), str):
         return 'raw'
     if 'components' in record and (item == 'supply_area' or record.get('check') != 'confirmed'
-                                   or price_components_problem(item, record['components'])):
+                                   or price_components_problem(item, record['components'], record.get('won'))):
         return 'components'
     reasons = record.get('reasons')
     if reasons is not None and not (isinstance(reasons, list) and 0 < len(reasons) <= 20 and all(

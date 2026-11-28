@@ -351,6 +351,8 @@ class CatalogComponentTests(unittest.TestCase):
         for record in bad:
             with self.subTest(record=record.get('components') or record.get('reasons')):
                 self.assertIsNotNone(_record_problem(record))
+        self.assertIsNotNone(_record_problem(dict(row, components={'basis': 'resupply_base_plus_resale', 'items': [
+            dict(item, won='1') if item['key'] == 'resale_cost' else item for item in row['components']['items']]})))
         option = next(r for r in result['evidence'] if r['item'] == 'required_options')
         self.assertIsNotNone(_record_problem(dict(option, components={'basis': 'succession_required', 'items': [
             {'key': 'selected_item', 'label': '줄\n바꿈', 'won': '1'}]})))
@@ -361,7 +363,8 @@ class CatalogComponentTests(unittest.TestCase):
         rows = [r for r in result['evidence'] if r.get('room') in (None, '101동 101호')]
         other = copy.deepcopy(next(r for r in rows if r['item'] == 'sale_price'))
         other['page'] = 9
-        other['components']['items'][0]['won'] = '300000001'
+        other['components']['items'][0]['won'] = '300000001'  # 합계는 그대로인 다른 구성(대지비+1, 건축비-1)
+        other['components']['items'][1]['won'] = '399999999'
         merged = normalize_catalog(notice, models, target=target, evidence=rows + [other])
         sale = _room(merged, '101동 101호')['salePrice']
         self.assertEqual((sale['status'], 'components' in sale), ('confirmed', False))
