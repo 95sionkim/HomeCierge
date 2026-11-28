@@ -56,6 +56,38 @@ def _combine_payment_schedules(reviews):
     return schedules
 
 
+def _complex_signature(info):
+    return (tuple((f['key'], f['label'], f['value']) for f in info['fields']),
+            tuple((e['key'], e['label'], e['value'], e['date']) for e in info['schedule']),
+            None if info['inquiry'] is None else (info['inquiry']['label'], info['inquiry']['value']))
+
+
+def combine_complex_info(reviews):
+    """판본별 '단지 주요정보'를 합친다(Q-54). 읽지 못한 판본이 있으면 내보내지 않고, 판본 간 다른 항목은 빼고 partial로 둔다.
+
+    반환값이 None이면 확인한 판본이 없거나 판본 묶음을 다 읽지 못한 것이다. not_found는 판본을 읽었지만 상자가 없는 경우다.
+    """
+    if not reviews or any('complexInfo' not in review for review in reviews):
+        return None
+    infos = [review['complexInfo'] for review in reviews]
+    if any(info is None for info in infos):
+        return None
+    found = [info for info in infos if info['status'] != 'not_found']
+    if not found:
+        return dict(infos[0])
+    first = found[0]
+    if len(found) == len(infos) and len({_complex_signature(info) for info in found}) == 1:
+        return dict(first)
+    if len(found) != len(infos):
+        return None  # 일부 판본(예: 정정공고문)에 상자가 없으면 어느 판본 값이 적용되는지 단정하지 않는다
+    shared = lambda key: [entry for entry in first[key] if all(entry in info[key] for info in found[1:])]
+    fields, schedule = shared('fields'), shared('schedule')
+    inquiry = first['inquiry'] if all(info['inquiry'] == first['inquiry'] for info in found[1:]) else None
+    if not fields and not schedule:
+        return None
+    return dict(first, status='partial', fields=fields, schedule=schedule, inquiry=inquiry)
+
+
 def combine_reviews(reviews):
     """적용 우선순위를 모르는 복수 판본은 같은 항목끼리 대조한다.
 
@@ -63,7 +95,7 @@ def combine_reviews(reviews):
     실제로 읽은 페이지만 인용하며, 읽지 못한 문서의 페이지를 만들어 넣지 않는다.
     """
     if not reviews:
-        return {'evidence': [], 'issues': [], 'paymentSchedules': []}
+        return {'evidence': [], 'issues': [], 'paymentSchedules': [], 'complexInfo': None}
     issues = [issue for review in reviews for issue in review['issues']]
     keys_per_version = [{item_key(row) for row in review['evidence']} for review in reviews]
     shared = set.intersection(*keys_per_version)
@@ -86,11 +118,13 @@ def combine_reviews(reviews):
             amount = 'm2' if row['item'] == 'supply_area' else 'won'
             row = dict(row, check='unverified', **{amount: None})
             row.pop('raw', None)
+            row.pop('components', None)
         evidence.append(row)
     for model, kind, room, item in sorted(incomplete, key=lambda k: (k[0], k[1], k[2] or '', k[3])):
         issues.append({'code': 'document_revision_item_unverified', 'decisionId': 'D-04',
                        'modelNo': model, 'houseType': kind, 'room': room, 'item': item})
-    return {'evidence': evidence, 'issues': issues, 'paymentSchedules': _combine_payment_schedules(reviews)}
+    return {'evidence': evidence, 'issues': issues, 'paymentSchedules': _combine_payment_schedules(reviews),
+            'complexInfo': combine_complex_info(reviews)}
 
 
 def review_catalog_documents(target, catalog, *, official_index=None, prior_revisions=None, read_upload=None,
@@ -149,7 +183,8 @@ def review_catalog_documents(target, catalog, *, official_index=None, prior_revi
                 next_actions.update(actions)
                 issues = [dict(issue, stage='document_inspection', nextActions=actions) for issue in issues]
             reviews.append({'evidence': parsed['evidence'], 'issues': issues,
-                            'paymentSchedules': parsed.get('paymentSchedules', [])})
+                            'paymentSchedules': parsed.get('paymentSchedules', []),
+                            'complexInfo': parsed.get('complexInfo')})
         # 근거 행이 없는 파일도 판본 식별자가 파생 자료다. 저장 시 같은 출처·삭제 조건을 적용한다.
         version_rows.append(dict(metadata, status=status, records=0,
                                  reasons=list(dict.fromkeys(reasons)) or ['no_checked_document_fields']))

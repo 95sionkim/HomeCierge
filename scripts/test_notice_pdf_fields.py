@@ -253,8 +253,10 @@ class SyntheticLayoutTests(unittest.TestCase):
             'status': 'confirmed', 'won': '710000000', 'basis': 'sale_price_plus_required_options', 'reasons': [],
             'documents': [{'id': 'synthetic-notice-pdf', 'version': 'synthetic-v1'}]})
         held = _room(merged, '101동 102호')
+        # 원문 점검 사유(옵션 금액 누락)가 분류 사유 뒤에 붙어 화면이 실제 원인을 말한다(Q-54).
         self.assertEqual((held['status'], held['salePrice']['won'], held['subtotal']['reasons']),
-                         ('held', '720000000', ['required_options_unverified']))
+                         ('held', '720000000', ['required_options_unverified', 'option_amount_missing']))
+        self.assertEqual(held['requiredOptions']['reasons'], ['option_amount_missing'])
         self.assertEqual(merged['housingTypes'][0]['checkedSupplyArea']['status'], 'confirmed')
 
     def test_result_matches_the_fixture_evidence_outcome(self):

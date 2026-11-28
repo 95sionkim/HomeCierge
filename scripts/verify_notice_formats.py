@@ -91,6 +91,7 @@ def verify_sample(notice_dir):
             'correction': {'detected': False, 'fullReplacementDeclared': False, 'affectedScopes': []},
             'pages': {'total': 0, 'scanned': 0, 'incomplete': 0},
             'elapsedSec': 0.0,
+            'complexInfo': None,
             'reasons': ['attachment_not_found'],
             'baseline': baseline,
         }
@@ -132,16 +133,32 @@ def verify_sample(notice_dir):
             'incomplete': incomplete_count,
         },
         'elapsedSec': elapsed_sec,
+        'complexInfo': _complex_info_summary(result.get('complexInfo')),
         'reasons': reasons,
         'baseline': baseline,
     }
 
 
+def _complex_info_summary(info):
+    """단지 주요정보의 상태·항목 수·근거 쪽만 남긴다(원문 값은 출력하지 않는다)."""
+    if not isinstance(info, dict):
+        return None
+    return {
+        'status': info.get('status'),
+        'fields': len(info.get('fields') or ()),
+        'schedule': len(info.get('schedule') or ()),
+        'datedSchedule': sum(1 for entry in info.get('schedule') or () if entry.get('date')),
+        'inquiry': info.get('inquiry') is not None,
+        'page': (info.get('evidence') or {}).get('page'),
+    }
+
+
 def _format_table(rows):
     header = (
-        '| 공고 | 유형 | 상태 | 식별 | 공급면적(확/보/충) | 분양가(확/보/충) | 필수옵션(확/보/충) | 단위 | 납부일정(확/보/충) | 스캔(쪽) | 시간(초) | 사유 코드 |'
+        '| 공고 | 유형 | 상태 | 식별 | 공급면적(확/보/충) | 분양가(확/보/충) | 필수옵션(확/보/충) | 단위 | 납부일정(확/보/충) '
+        '| 단지 주요정보(항목/일정/문의) | 스캔(쪽) | 시간(초) | 사유 코드 |'
     )
-    sep = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+    sep = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     lines = [header, sep]
     for row in rows:
         by = row['byItem']
@@ -153,10 +170,13 @@ def _format_table(rows):
         scan_text = f"{pages.get('scanned', 0)}/{pages.get('total', 0)}" if pages.get('total') else '-'
         elapsed_text = f"{row.get('elapsedSec', 0.0):.3f}"
         reasons_text = ', '.join(row['reasons']) or '-'
+        info = row.get('complexInfo')
+        info_text = (f"{info['status']} ({info['fields']}/{info['schedule']}/{'O' if info['inquiry'] else 'X'})"
+                     if info else '-')
         lines.append(
             f"| {row['noticeNo']} | {row['kind']} | {row['status']} | {row['identityStatus'] or '-'} "
             f"| {fmt('supply_area')} | {fmt('sale_price')} | {fmt('required_options')} "
-            f"| {units_text} | {ps_text} | {scan_text} | {elapsed_text} | {reasons_text} |"
+            f"| {units_text} | {ps_text} | {info_text} | {scan_text} | {elapsed_text} | {reasons_text} |"
         )
     return '\n'.join(lines)
 

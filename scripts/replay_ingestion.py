@@ -53,6 +53,8 @@ def collect_notice_catalog(notice_source, target, fetch, *, page_size, evidence=
                 catalog['documents'].append(doc)
                 referenced.add(key)
         catalog['issues'].extend(checked['issues'])
+        if checked.get('complexInfo') is not None:
+            catalog['complexInfo'] = checked['complexInfo']  # 공고 첫머리 단지 주요정보(Q-54)
         receipt = checked.get('review')
     collections = [
         {key: collection[key] for key in ('source', 'scope', *COVERAGE_FIELDS, 'reasons')}

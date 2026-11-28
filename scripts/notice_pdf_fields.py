@@ -31,7 +31,7 @@ STATUSES = ('parser_unavailable', 'unreadable', 'encrypted', 'too_large', 'ocr_r
             'unsupported_layout', 'checked')
 # 표 머리말 조합으로 후보 쪽을 고른다. 일반 본문에도 자주 나오는 '주택형'·'품목'·'동호' 단독 일치를 피해
 # 전체 쪽 스캔 비용을 줄이되 면적·가격·옵션·납부·일정·정정 표 쪽은 빠뜨리지 않는다.
-PRICE_DIRECT_TRIGGERS = ('대지비', '재분양비')
+PRICE_DIRECT_TRIGGERS = ('대지비', '재분양비', '분양가총액')
 PRICE_TITLE_HINTS = ('분양가', '공급금액', '공급가격')
 OPTION_ITEM_CONTEXT = ('동호수', '동호', '동·호', '유상', '무상', '계약금', '잔금', '발코니확장', '확장금액', '옵션금액', '공급금액')
 CORRECTION_TRIGGERS = ('정정내용', '정정사항', '정정내역', '변경내역', '변경전', '정정전')
@@ -127,7 +127,9 @@ AREA_UNITS = {'㎡': 'm2', 'm²': 'm2', 'm2': 'm2', '평': 'pyeong'}
 # 옵션 표 바로 위·아래 문장에서만 찾는 승계(필수) 명시 문구와, 같은 근처에 있으면 적용을 단정하지 않는 부정·선택 문구.
 REQUIRED_OPTION_PHRASES = (
     '선택및변경이불가', '선택이불가', '선택불가', '변경취소이불가', '변경취소가불가', '변경및취소가불가',
+    '추가선택및변경이불가', '추가선택및변경을할수없', '추가선택및변경은불가', '옵션추가및변경은불가', '옵션추가및변경이불가',
     '기존계약을승계', '기존옵션계약을승계', '기존계약조건을승계', '기존내용을승계', '승계하는조건',
+    '승계거부시계약불가', '승계거부시계약이불가', '승계거부시계약할수없',
     '유상옵션을승계', '추가선택품목을승계', '승계하여야하며', '발코니확장형으로만공급',
     '비확장을별도로신청할수없',
 )
@@ -135,8 +137,10 @@ REQUIRED_OPTION_PHRASES = (
 # 이 목록은 문장 자체로 옵션·기존계약 승계나 강제 확장을 가리키므로 같은 문장에 발코니·옵션 단어가 없어도 차단한다.
 MANDATORY_SUCCESSION_PHRASES = (
     '기존계약을승계', '기존옵션계약을승계', '기존계약조건을승계', '기존내용을승계', '기존계약승계', '옵션계약승계',
+    '승계거부시계약불가', '승계거부시계약이불가', '승계거부시계약할수없',
     '유상옵션을승계', '추가선택품목을승계', '발코니확장형으로만공급',
     '비확장을별도로신청할수없', '선택및변경이불가하며기존', '별도로선택이불가하며기존',
+    '추가선택및변경이불가', '추가선택및변경을할수없', '추가선택및변경은불가', '옵션추가및변경은불가', '옵션추가및변경이불가',
     '유상옵션의변경취소이불가', '유상옵션의변경및취소가불가',
     '전세대발코니확장', '전세대확장형', '발코니확장이필수', '발코니확장은필수',
     '확장형으로만시공', '비확장선택불가', '비확장형선택불가',
@@ -187,6 +191,52 @@ OPTIONAL_SEPARATE_PATTERNS = (
     ),
 )
 OPTION_TABLE_HEADINGS = ('발코니확장', '추가선택품목', '유상옵션', '시스템에어컨', '가전옵션', '플러스옵션')
+# 동·호당 한 행에 발코니확장비(A)·선택품목(B)·계(A+B)를 가로 열로 둔 재공급 옵션표(Q-54). 품목 열은 영문 한 글자 꼬리표가
+# 있고, 합계 열 머리말의 꼬리표 조합과 정확히 같아야 가로 옵션표로 본다(세로 품목표의 '옵션 금액' 열과 구분한다).
+WIDE_OPTION_COL_KEYWORDS = ('발코니확장', '확장비', '확장금액', '선택품목', '추가선택품목', '유상옵션', '옵션금액', '옵션비',
+                            '시스템에어컨', '가전옵션', '플러스옵션')
+COLUMN_TAG = re.compile(r'\(([A-Z])\)$')
+AB_TOTAL_HEADER = re.compile(r'^(?:합?계|총계|총합계|분양가|분양가격|공급금액|공급가격)\(([A-Z](?:\+[A-Z])+)\)$')
+OPTION_COMPONENT_KEYS = (('발코니', 'balcony_extension'), ('확장', 'balcony_extension'), ('선택품목', 'selected_item'),
+                         ('옵션', 'selected_item'), ('에어컨', 'selected_item'), ('가전', 'selected_item'))
+COMPONENT_LABEL_MAX = 80
+# 재분양비 산정자료표의 '분양가 총액' 행(재공급, Q-54). 소계(분양가+필수 옵션) 교차 확인에만 쓴다.
+NOTICE_GRAND_TOTAL_ROWS = ('분양가총액',)
+# 공고 첫머리의 '단지 주요정보' 상자(Q-54). 항목명 행과 값 행이 번갈아 나오는 표와 '구분/일정' 일정표, '(분양문의)' 번호.
+COMPLEX_INFO_MAX_PAGE = 3
+COMPLEX_INFO_LABEL_MAX = 80
+COMPLEX_INFO_VALUE_MAX = 400
+COMPLEX_INFO_INQUIRY_VALUE_MAX = 40
+COMPLEX_INFO_MAX_FIELDS = 40
+COMPLEX_INFO_MAX_SCHEDULE = 24
+COMPLEX_INFO_FIELD_KEYS = {
+    '주택유형': 'housing_kind',
+    '규제지역여부': 'regulated_area', '규제지역': 'regulated_area',
+    '거주요건': 'residence_requirement', '거주지역': 'residence_requirement', '해당지역': 'residence_requirement',
+    '기타경기': 'residence_requirement', '기타지역': 'residence_requirement',
+    '자격요건': 'eligibility', '무순위(사후)자격요건': 'eligibility', '무순위자격요건': 'eligibility',
+    '재당첨제한': 'rewin_restriction', '재당첨제한기간': 'rewin_restriction',
+    '전매제한': 'resale_restriction', '전매제한기간': 'resale_restriction',
+    '거주의무기간': 'residence_obligation', '거주의무': 'residence_obligation',
+    '분양가상한제': 'price_cap', '분양가상한제적용여부': 'price_cap',
+    '택지유형': 'land_type', '택지구분': 'land_type',
+}
+# 일정 머리말 → 키. 위에서부터 처음 맞는 규칙을 쓴다(예: '서류접수 및 계약체결'은 contract).
+COMPLEX_SCHEDULE_RULES = (
+    (('최초', '모집공고일'), 'first_notice_date'),
+    (('모집공고일',), 'notice_date'),
+    (('계약',), 'contract'),
+    (('서류',), 'document_submission'),
+    (('당첨자',), 'winner_announcement'),
+    (('특별공급',), 'special_supply'),
+    (('1순위',), 'first_priority'),
+    (('2순위',), 'second_priority'),
+    (('일반공급',), 'general_supply'),
+    (('접수',), 'application'),
+)
+COMPLEX_INFO_INQUIRY = re.compile(r'분양문의\)?[:：]?(0\d{1,2}-\d{3,4}-\d{4}|1\d{3}-\d{4})(?![0-9])')
+COMPLEX_INFO_DATE = re.compile(r'(\d{4})\.(\d{1,2})\.(\d{1,2})\.?(?:\(([월화수목금토일])\))?')
+COMPLEX_INFO_FORBIDDEN = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 # PDF 본문 정정 표지(A-59a). 공고문 일반 유의사항의 '정정공고할 수 있습니다' 같은 상투 문구는 제외한다.
 IN_PDF_CORRECTION_TITLE = re.compile(
     r'(?:^|[■□◆◇▣\s\[(<【])'
@@ -263,6 +313,12 @@ def _needs_table_scan(key):
     return False
 
 
+def _complex_info_trigger(page_number, key):
+    """공고 첫머리(COMPLEX_INFO_MAX_PAGE쪽 이내)의 '단지 주요정보' 상자 쪽인지 판정한다."""
+    return page_number <= COMPLEX_INFO_MAX_PAGE and bool(key) and (
+        '단지주요정보' in key or ('주택유형' in key and '재당첨' in key))
+
+
 def _table_shape(table, entry, tables):
     grid = _grid(table, entry.get('words'), entry.get('hlines'), tables)
     if not grid:
@@ -325,7 +381,9 @@ def _read_pdf(raw):
 
             for entry in pages:
                 key = compact(entry['text'])
-                if _needs_table_scan(key):
+                if _complex_info_trigger(entry['page'], key) and not _needs_table_scan(key):
+                    scan(entry['page'])
+                elif _needs_table_scan(key):
                     if scan(entry['page']):
                         # 쪽 끝의 가격·구간 가격·옵션 표는 다음 여러 쪽에 머리말 없이 이어질 수 있어
                         # 같은 열 수의 머리말 없는 표가 이어지는 동안 계속 다음 쪽을 스캔한다.
@@ -633,6 +691,7 @@ PRICE_RULES = dict(COMMON_RULES, **ROOM_RULES, **PAYMENT_RULE, **{
     'building': lambda p: _last(p) == '건축비',
     'vat': lambda p: _last(p) in ('부가세', '부가가치세'),
     'extraCost': lambda p: _last(p) in ('재분양비',),
+    'grandTotal': lambda p: AB_TOTAL_HEADER.fullmatch(p[-1]) is not None,
     'total': lambda p: ((len(p) > 1 and any(w in p[0] for w in ('분양가', '공급금액', '공급가격'))
                          and _last(p) in ('합계', '계', '소계', '총분양가', '분양가', '공급금액'))
                         or (len(p) == 1 and _last(p).endswith(('분양가', '공급금액', '공급가격')))),
@@ -650,12 +709,102 @@ def _is_option_heading(heading_text):
     return bool(key) and any(word in key for word in OPTION_TABLE_HEADINGS)
 
 
-def _classify(labels, grid=None, *, option_heading=False):
+def _column_tag(parts):
+    """머리말 마지막 조각의 영문 한 글자 꼬리표(예: '재분양비(B)' → 'B')."""
+    match = COLUMN_TAG.search(parts[-1]) if parts else None
+    return match[1] if match else None
+
+
+def _total_tags(parts):
+    match = AB_TOTAL_HEADER.fullmatch(parts[-1]) if parts else None
+    return match[1].split('+') if match else None
+
+
+def _resupply_price_columns(labels, price):
+    """재공급 공급금액표: 공급금액(A)[대지비·건축비·합계] + 재분양비(B) = 계(A+B). 해석할 수 없으면 모호로 남긴다."""
+    if 'grandTotal' not in price:
+        # 꼬리표 없이 '공급금액/합계' 다음에 재분양비와 단독 '계' 열이 하나씩 이어지는 변형만 받는다.
+        if len(labels[price['extraCost']]) == 1 and len(labels[price['total']]) > 1:
+            after = [c for c, parts in enumerate(labels)
+                     if c > price['extraCost'] and len(parts) == 1 and _last(parts) in ('계', '합계', '총계', '총합계')]
+            if len(after) == 1:
+                price['baseSubtotal'], price['total'] = price['total'], after[0]
+            elif after:
+                price.setdefault('_ambiguous', []).append('total')
+        return price
+    grand = price.pop('grandTotal')
+    tags = _total_tags(labels[grand])
+    base_tag = _column_tag(labels[price['total']][:1]) if labels[price['total']] else None
+    extra_tag = _column_tag(labels[price['extraCost']])
+    if sorted(tags) != sorted(t for t in (base_tag, extra_tag) if t) or len(tags) != 2:
+        price.setdefault('_ambiguous', []).append('total')
+        return price
+    price['baseSubtotal'], price['total'] = price['total'], grand
+    return price
+
+
+def _wide_option_columns(labels, option, grid=None, header_count=None):
+    """동·호당 한 행에 발코니확장비(A)·선택품목(B)·계(A+B)가 가로 열로 배치된 옵션 표를 판별한다.
+
+    품목 열마다 꼬리표가 있고 합계 열 꼬리표 조합(A+B)과 정확히 같을 때만 받는다. 세로 품목표('품목명'·'옵션 금액')는 해당하지 않는다.
+    """
+    if 'charge' in option or 'subtotal' in option:
+        return None
+    reserved = {option[k] for k in ('label', 'houseType', 'room', 'dong', 'ho') if k in option}
+    reserved.update(option.get('payments') or ())
+    totals = [c for c, parts in enumerate(labels) if c not in reserved and _total_tags(parts)]
+    if len(totals) != 1:
+        return None
+    tags = _total_tags(labels[totals[0]])
+    tagged = {}
+    for c, parts in enumerate(labels):
+        if c in reserved or c == totals[0] or not parts:
+            continue
+        tag = _column_tag(parts)
+        joined = _clean_header(''.join(parts))
+        if tag is None or not any(word in joined for word in WIDE_OPTION_COL_KEYWORDS):
+            if any(word in joined for word in ('품목', '금액', '옵션')):
+                return None  # 꼬리표 없는 품목·금액 열이 섞이면 가로 옵션표로 단정하지 않는다
+            continue
+        if tag in tagged:
+            return None
+        tagged[tag] = c
+    if sorted(tagged) != sorted(tags):
+        return None
+    opt_cols = [tagged[t] for t in tags]
+    # 가로형 옵션 표의 각 품목 열 데이터 셀은 금액 또는 빈칸·대시여야 한다(행별 품목명 텍스트 열과 구분).
+    if grid is not None and header_count is not None and header_count < len(grid):
+        for c in opt_cols:
+            values = [_text(row[c]) for row in grid[header_count:] if c < len(row) and not _blank(row[c])]
+            if values and not all(AMOUNT.fullmatch(v) for v in values):
+                return None
+    wide = {k: v for k, v in option.items() if k not in ('_ambiguous', 'item', 'itemCols', 'amount', 'subtotal')}
+    ambiguous = [role for role in option.get('_ambiguous', ()) if role not in ('item', 'amount')]
+    wide.update(optionCols=opt_cols, amount=totals[0], wide=True)
+    if ambiguous:
+        wide['_ambiguous'] = ambiguous
+    return wide
+
+
+def _classify(labels, grid=None, *, option_heading=False, header_count=None):
     area, price, option, supply = (
         _columns(labels, rules, grid) for rules in (AREA_RULES, PRICE_RULES, OPTION_RULES, SUPPLY_TABLE_RULES)
     )
     if all(k in area for k in ('model', 'houseType', 'exclusive', 'common', 'supply')) and 'landlords' not in area:
         return 'area', area
+    if 'extraCost' in price and 'total' in price:
+        price = _resupply_price_columns(labels, price)
+    price.pop('grandTotal', None)
+    if price.get('_ambiguous') and 'extraCost' not in price:
+        # 재분양비 열이 없는 표의 '계(A+B)' 중복은 가격 열 해석과 무관하다(예: 가로 옵션표).
+        price['_ambiguous'] = [role for role in price['_ambiguous'] if role != 'grandTotal']
+        if not price['_ambiguous']:
+            del price['_ambiguous']
+    if (('room' in option or ('dong' in option and 'ho' in option))
+            and not any(k in price for k in ('land', 'building', 'extraCost'))):
+        wide = _wide_option_columns(labels, option, grid, header_count)
+        if wide is not None:
+            return 'options', wide
     if ('room' in option or ('dong' in option and 'ho' in option)) and all(k in option for k in ('item', 'amount')):
         return 'options', option
     if not option_heading and ('room' in price or ('dong' in price and 'ho' in price)) and 'item' not in price and 'total' in price:
@@ -690,11 +839,11 @@ def _table_heading(page, table, tables):
 
 def _kind(table, page=None, tables=None):
     grid = _grid(table, (page or {}).get('words'), (page or {}).get('hlines'), tables)
-    header = _header(grid)[1] if grid else None
+    count, header = _header(grid) if grid else (None, None)
     if not header:
         return None
     opt_heading = _is_option_heading(_table_heading(page, table, tables or [table])) if page else False
-    return _classify(header, grid, option_heading=opt_heading)[0]
+    return _classify(header, grid, option_heading=opt_heading, header_count=count)[0]
 
 
 def _schedule_values(grid, words, headers=SCHEDULE_HEADERS, *, alongside=()):
@@ -836,9 +985,19 @@ def _has_option_negation(key):
     return any(word in key for word in OPTION_NEGATIONS) or OPTIONAL_MATTER_NEGATION.search(key) is not None
 
 
+def _is_optional_statement(key):
+    """발코니 확장·추가선택품목이 계약자 선택 또는 공급금액 미포함·별도 계약으로 안내된 문장인지(Q-51)."""
+    return (any(topic in key for topic in OPTIONAL_OPTION_TOPICS)
+            and (any(phrase in key for phrase in OPTIONAL_OPTION_PHRASES)
+                 or any(pattern.search(key) for pattern in OPTIONAL_SEPARATE_PATTERNS)))
+
+
 def _option_scope(page, table, tables):
-    """옵션 표에 묶인 문장만으로 승계(필수) 적용을 판정한다: required|ambiguous|unverified와 긍정·부정 문장 수."""
-    positive = negative = 0
+    """옵션 표에 묶인 문장만으로 승계(필수) 적용을 판정한다.
+
+    (required|ambiguous|unverified, 긍정·부정 문장 수, 선택·별도 계약 문장 수). 선택 문장 수는 승계 문구가 없을 때만 센다.
+    """
+    positive = negative = optional = 0
     for text in _near_blocks(page, table, tables):
         for sentence in SENTENCE_BREAK.split(text):
             key = compact(sentence)
@@ -847,8 +1006,10 @@ def _option_scope(page, table, tables):
                 positive += 1
             elif denies and any(word in key for word in OPTION_TOPICS):
                 negative += 1
+            elif _is_optional_statement(key):
+                optional += 1
     state = 'ambiguous' if positive and negative else 'required' if positive else 'unverified'
-    return state, positive, negative
+    return state, positive, negative, optional if not positive else 0
 
 
 def _doc_option_policy(pages):
@@ -1661,24 +1822,109 @@ def _payment_details(rows, entry, *reasons):
     return {'amounts': amounts, 'timings': entry['paymentTimings'], 'reasons': reasons + ((reason,) if reason else ())}
 
 
-def _component_sum(row, cols):
+def _component_values(row, cols, keys):
+    """구성 열의 금액. 열이 없으면 생략, 빈칸·대시는 0(합계 검산이 맞을 때만 의미가 있다), 판독 불가면 None."""
+    values = {}
+    for key in keys:
+        if key not in cols:
+            continue
+        cell = row[cols[key]]
+        values[key] = 0 if _blank(cell) else _amount(cell)
+    return values
+
+
+def _component_sum(row, cols, keys=('vat', 'extraCost')):
     """대지비 + 건축비 (+ 부가세/재분양비) 산술 합. 열이 있는데 읽을 수 없으면 (None, 'unreadable')을 돌려준다."""
     land = _amount(row[cols['land']]) if 'land' in cols else None
     building = _amount(row[cols['building']]) if 'building' in cols else None
     if land is None or building is None:
         return None, 'missing'
-    total = land + building
-    for extra_key in ('vat', 'extraCost'):
-        if extra_key not in cols:
-            continue
-        cell = row[cols[extra_key]]
-        if _blank(cell):
-            continue
-        val = _amount(cell)
-        if val is None:
-            return None, 'unreadable'
-        total += val
-    return total, 'ok'
+    extras = _component_values(row, cols, keys)
+    if None in extras.values():
+        return None, 'unreadable'
+    return land + building + sum(extras.values()), 'ok'
+
+
+PRICE_COMPONENT_KEYS = (('land', 'land'), ('building', 'building'), ('vat', 'vat'),
+                        ('baseSubtotal', 'base_price'), ('extraCost', 'resale_cost'))
+
+
+def _api_top_relation(won, top_won):
+    """API 최고금액(만원 단위 원문을 원으로 환산한 값)과 PDF 원 단위 금액의 관계.
+
+    만원 미만을 버리거나 반올림한 값이 최고금액과 같으면 단위 차이일 뿐이다. 둘 다 최고금액을 넘을 때만 초과로 본다.
+    """
+    top = top_won // 10000
+    floor, rounded = won // 10000, (won + 5000) // 10000
+    if floor == top:
+        return 'pass', 'equal_after_truncation' if won % 10000 else 'equal'
+    if rounded == top:
+        return 'pass', 'equal_after_rounding'
+    if floor < top:
+        return 'pass', 'below_top_amount'
+    return 'fail', 'exceeds_top_amount'
+
+
+def _check_sale_price(field, index, row, cols, multiplier, types, mapped):
+    """호실·구간 분양가의 구성 합계와 납부 합계를 검산하고 확인된 구성 금액을 보존한다.
+
+    재공급 서식(공급금액(A)[대지비·건축비·합계] + 재분양비(B) = 계(A+B))은 A 구성, A+B, 계약금+잔금을 각각 검산한다.
+    기존 서식은 대지비+건축비(+부가세·재분양비)=계와 납부 합계를 검산한다. 하나라도 어긋나면 보류한다.
+    """
+    total = _amount(row[cols['total']])
+    if not total:
+        field.hold('sale_price_unreadable')
+        return
+    crosschecked = False
+    if 'baseSubtotal' in cols:
+        base = _amount(row[cols['baseSubtotal']])
+        parts, parts_state = _component_sum(row, cols, keys=('vat',))
+        extra = _component_values(row, cols, ('extraCost',)).get('extraCost')
+        if base is None or parts_state != 'ok':
+            field.check('base_equals_land_plus_building', 'fail', 'sale_price_component_mismatch')
+        else:
+            field.check('base_equals_land_plus_building', 'pass' if parts == base else 'fail',
+                        'sale_price_component_mismatch')
+        if base is None or extra is None:
+            field.check('total_equals_base_plus_extra', 'fail', 'sale_price_component_mismatch')
+        else:
+            field.check('total_equals_base_plus_extra', 'pass' if base + extra == total else 'fail',
+                        'sale_price_component_mismatch')
+        crosschecked = (field.data['checks'].get('base_equals_land_plus_building') == 'pass'
+                        and field.data['checks'].get('total_equals_base_plus_extra') == 'pass')
+    else:
+        comp_sum, comp_state = _component_sum(row, cols)
+        if comp_state == 'ok':
+            field.check('total_equals_land_plus_building', 'pass' if comp_sum == total else 'fail',
+                        'sale_price_component_mismatch')
+            crosschecked = comp_sum == total
+        elif comp_state == 'unreadable':
+            field.check('total_equals_land_plus_building', 'fail', 'sale_price_component_mismatch')
+    paid = _payments([(index, row)], cols)
+    if paid is not None:
+        field.check('total_equals_payment_schedule', 'pass' if paid == total else 'fail', 'sale_price_payment_mismatch')
+        crosschecked = crosschecked or paid == total
+    if not crosschecked and not field.held:
+        field.hold('sale_price_uncrosschecked')
+    won = total * (multiplier or 1)
+    top = next((t['topWon'] for t in types if t['modelNo'] == mapped[0]), None)
+    if top is not None:
+        result, relation = _api_top_relation(won, top)
+        field.check('within_api_top_amount', result, 'sale_price_exceeds_api_top_amount')
+        field.data['checks']['api_top_amount_relation'] = relation
+    if len(str(won)) <= WON_LENGTH and WON.fullmatch(str(won)):
+        field.value = str(won)
+    if multiplier and 'land' in cols and 'building' in cols:
+        values = _component_values(row, cols, [k for k, _ in PRICE_COMPONENT_KEYS])
+        if None not in values.values():
+            basis = ('resupply_base_plus_resale' if 'baseSubtotal' in cols
+                     else 'land_building_resale' if 'extraCost' in cols
+                     else 'land_building_vat' if 'vat' in cols else 'land_building')
+            field.data['components'] = {
+                'basis': basis,
+                'items': [{'key': name, 'won': str(values[key] * multiplier)}
+                          for key, name in PRICE_COMPONENT_KEYS if key in values],
+            }
 
 
 def _price_fields(table, rows, cols, units, page, labels, types, document, *, heading_text=''):
@@ -1704,35 +1950,9 @@ def _price_fields(table, rows, cols, units, page, labels, types, document, *, he
             field.hold(mapped[2], 'conflict' if mapped[2] == 'house_type_mismatch' else 'unverified')
         total_cell = row[cols['total']]
         field.raw, field.data['cell'] = _text(total_cell) or None, total_cell['bbox'] if total_cell else None
-        total = _amount(total_cell)
         field.check('unit', 'pass' if multiplier else 'fail',
                     'amount_unit_ambiguous' if units[0] else 'amount_unit_unverified', 'unverified')
-        if not total:
-            field.hold('sale_price_unreadable')
-        else:
-            crosschecked = False
-            comp_sum, comp_state = _component_sum(row, cols)
-            if comp_state == 'ok':
-                field.check('total_equals_land_plus_building', 'pass' if comp_sum == total else 'fail',
-                            'sale_price_component_mismatch')
-                crosschecked = comp_sum == total
-            elif comp_state == 'unreadable':
-                field.check('total_equals_land_plus_building', 'fail', 'sale_price_component_mismatch')
-            paid = _payments([(index, row)], cols)
-            if paid is not None:
-                field.check('total_equals_payment_schedule', 'pass' if paid == total else 'fail',
-                            'sale_price_payment_mismatch')
-                crosschecked = crosschecked or paid == total
-            if not crosschecked and not field.held:
-                field.hold('sale_price_uncrosschecked')
-            won = total * (multiplier or 1)
-            top = next((t['topWon'] for t in types if t['modelNo'] == mapped[0]), None)
-            if top is not None:
-                # API 최고금액은 만원 단위다. 반올림 방식과 무관하게 넘을 수 없는 경우만 불일치로 본다.
-                field.check('within_api_top_amount', 'pass' if won // 10000 <= top // 10000 else 'fail',
-                            'sale_price_exceeds_api_top_amount')
-            if len(str(won)) <= WON_LENGTH and WON.fullmatch(str(won)):
-                field.value = str(won)
+        _check_sale_price(field, index, row, cols, multiplier, types, mapped)
         group = groups.setdefault(mapped[:2], {'fields': [], 'counts': {}})
         group['fields'].append(field)
         if count_col is not None and row[count_col]:
@@ -1956,34 +2176,9 @@ def _band_price_fields(stitched_entries, labels, types, supply_counts, document)
             field.hold('band_households_unreadable')
 
         field.raw, field.data['cell'] = _text(total_cell) or None, total_cell['bbox'] if total_cell else None
-        total = _amount(total_cell)
         field.check('unit', 'pass' if multiplier else 'fail',
                     'amount_unit_ambiguous' if units[0] else 'amount_unit_unverified', 'unverified')
-        if not total:
-            field.hold('sale_price_unreadable')
-        else:
-            crosschecked = False
-            comp_sum, comp_state = _component_sum(row, cols)
-            if comp_state == 'ok':
-                field.check('total_equals_land_plus_building', 'pass' if comp_sum == total else 'fail',
-                            'sale_price_component_mismatch')
-                crosschecked = comp_sum == total
-            elif comp_state == 'unreadable':
-                field.check('total_equals_land_plus_building', 'fail', 'sale_price_component_mismatch')
-            paid = _payments([(index, row)], cols)
-            if paid is not None:
-                field.check('total_equals_payment_schedule', 'pass' if paid == total else 'fail',
-                            'sale_price_payment_mismatch')
-                crosschecked = crosschecked or paid == total
-            if not crosschecked and not field.held:
-                field.hold('sale_price_uncrosschecked')
-            won = total * (multiplier or 1)
-            top = next((t['topWon'] for t in types if t['modelNo'] == mapped[0]), None)
-            if top is not None:
-                field.check('within_api_top_amount', 'pass' if won // 10000 <= top // 10000 else 'fail',
-                            'sale_price_exceeds_api_top_amount')
-            if len(str(won)) <= WON_LENGTH and WON.fullmatch(str(won)):
-                field.value = str(won)
+        _check_sale_price(field, index, row, cols, multiplier, types, mapped)
 
         group = model_groups.setdefault(mapped[:2], {
             'fields': [], 'sub_groups': {}, 'bad_households': False, 'bands': [],
@@ -2112,6 +2307,8 @@ def _option_groups(table, rows, cols, page, labels, types, *, heading_text=''):
     groups, unattributed = {}, False
     last_room = None
     for index, row in rows:
+        if cols.get('wide') and any(_text(cell) in SUMMARY_ROWS for cell in row[:4]):
+            continue  # 가로 옵션표의 합계 행은 호실 행이 아니다
         room = _room(row, cols)
         if room is None:
             if _is_option_summary_row(row, cols) and last_room is not None:
@@ -2154,6 +2351,8 @@ def _option_field(room, mapped, group, *, unit=None):
     field.data['checks']['required_statement'] = group['scope']
     if group['scope'] != 'required':
         field.hold('option_requirement_' + group['scope'])
+    if cols.get('wide'):
+        return _wide_option_values(field, group, multiplier)
 
     has_charge = 'charge' in cols
     paid_total, raws, partial, names = 0, [], False, []
@@ -2229,6 +2428,253 @@ def _option_field(room, mapped, group, *, unit=None):
     if not partial and len(str(won)) <= WON_LENGTH:
         field.value = str(won)
     return field
+
+
+def _option_component_key(label):
+    key = compact(label)
+    return next((name for word, name in OPTION_COMPONENT_KEYS if word in key), 'other_option')
+
+
+def _header_label(entry, column):
+    """표 머리말 열의 원문 이름(공백만 정리, 꼬리표 '(A)' 제외). 길이·제어문자 상한을 넘으면 None."""
+    seen, parts = set(), []
+    for row in entry['grid'][:entry['headerCount']]:
+        cell = row[column] if column < len(row) else None
+        if cell and cell['origin'] not in seen and _raw_text(cell):
+            seen.add(cell['origin'])
+            parts.append(_raw_text(cell))
+    label = re.sub(r'\s*\([A-Z]\)$', '', ' '.join(parts)).strip()
+    if not label or len(label) > COMPONENT_LABEL_MAX or COMPLEX_INFO_FORBIDDEN.search(label):
+        return None
+    return label
+
+
+def _wide_option_values(field, group, multiplier):
+    """동·호별 가로 옵션표(발코니확장비(A)·선택품목(B)·계(A+B)·계약금·잔금): A+B=계와 납부 합계=계를 검산한다."""
+    cols, rows = group['cols'], group['rows']
+    if len(rows) != 1:
+        field.hold('option_item_duplicated')  # 한 호실이 여러 행이면 어느 행이 적용되는지 단정하지 않는다
+        field.data['classification'] = 'partial'
+        return field
+    _, row = rows[0]
+    total_cell = row[cols['amount']]
+    field.raw = _text(total_cell) or None
+    amounts = [0 if _blank(row[c]) else _amount(row[c]) for c in cols['optionCols']]
+    total = None if _blank(total_cell) else _amount(total_cell)
+    if total is None or None in amounts:
+        field.hold('option_amount_missing')
+        field.data['classification'] = 'partial'
+        return field
+    field.check('options_equal_columns_total', 'pass' if sum(amounts) == total else 'fail', 'option_payment_mismatch')
+    paid = _payments(rows, cols)
+    if paid is not None:
+        field.check('options_equal_payment_schedule', 'pass' if paid == total else 'fail', 'option_payment_mismatch')
+    elif total and not cols.get('payments'):
+        field.data['checks']['options_equal_payment_schedule'] = 'not_applicable'
+    field.data['classification'] = 'explicit' if total else 'explicit_zero'
+    won = total * (multiplier or 1)
+    if len(str(won)) <= WON_LENGTH:
+        field.value = str(won)
+    labels = [_header_label(group['paymentTable'], c) for c in cols['optionCols']]
+    if multiplier and None not in labels:
+        field.data['components'] = {
+            'basis': 'succession_required' if group['scope'] == 'required' else 'option_table',
+            'items': [{'key': _option_component_key(label), 'label': label, 'won': str(amount * multiplier)}
+                      for label, amount in zip(labels, amounts)],
+        }
+    return field
+
+
+def _grand_totals(page, table, tables, grid):
+    """재분양비 산정자료표의 '분양가 총액' 행에서 호실 열별 금액을 읽는다. 해석할 수 없으면 빈 목록."""
+    rows = [r for r, line in enumerate(grid or []) if line and line[0] and _text(line[0]) in NOTICE_GRAND_TOTAL_ROWS]
+    if len(rows) != 1:
+        return []
+    r = rows[0]
+    rooms = {}
+    for rr in range(r):
+        for c, cell in enumerate(grid[rr]):
+            if cell is None or cell['origin'] != (rr, c):
+                continue
+            match = ROOM.fullmatch(_text(cell)) or ROOM_HYPHEN.fullmatch(_text(cell))
+            if match:
+                rooms.setdefault(c, '%s동 %s호' % (match[1], match[2]))
+    money = _units((), _unit_note(page, table, tables))[0]
+    multiplier = next(iter(money)) if len(money) == 1 else None
+    found = []
+    for c, room in sorted(rooms.items()):
+        cell = grid[r][c] if c < len(grid[r]) else None
+        amount = _amount(cell) if cell and cell['origin'] == (r, c) else None
+        found.append({'room': room, 'page': page['page'], 'table': table['id'],
+                      'won': amount * multiplier if amount is not None and multiplier else None})
+    return found
+
+
+def _check_grand_totals(fields, grand_totals):
+    """'분양가 총액'(재공급)이 있으면 같은 판본의 분양가+필수 옵션과 같은지 확인한다. 다르면 두 항목을 보류한다(Q-54)."""
+    by_room = {}
+    for entry in grand_totals:
+        by_room.setdefault(entry['room'], []).append(entry)
+    for room, entries in by_room.items():
+        sale = [f for f in fields if f.data['item'] == 'sale_price' and f.data['room'] == room]
+        options = [f for f in fields if f.data['item'] == 'required_options' and f.data['room'] == room]
+        if len(sale) != 1 or len(options) != 1 or sale[0].status != 'confirmed' or options[0].status != 'confirmed':
+            continue
+        values = {e['won'] for e in entries}
+        if None in values:
+            continue  # 판독하지 못한 총액은 비교 근거로 쓰지 않는다(값이 다르다는 근거도 아니다)
+        subtotal = int(sale[0].value) + int(options[0].value)
+        result = 'pass' if values == {subtotal} else 'fail'
+        for field in (sale[0], options[0]):
+            field.check('subtotal_equals_notice_grand_total', result, 'notice_grand_total_mismatch')
+            if result == 'pass':
+                # 총액 쪽은 값의 교차 근거로만 남긴다(납부 일정의 근거 쪽에는 넣지 않는다).
+                field.data['crosscheckPages'] = sorted({e['page'] for e in entries})
+
+
+# ---------------------------------------------------------------- 단지 주요정보 (Q-54)
+
+def _complex_text(cell):
+    """표 셀 원문의 줄바꿈·연속 공백만 정리한다. 해석·축약하지 않는다."""
+    return ' '.join((cell['text'] or '').split()) if cell else ''
+
+
+def _complex_value_ok(text, limit):
+    return bool(text) and len(text) <= limit and not COMPLEX_INFO_FORBIDDEN.search(text)
+
+
+def _origin_columns(line, origin):
+    return [c for c, cell in enumerate(line) if cell is not None and cell['origin'] == origin]
+
+
+def _complex_date(value):
+    """'2026. 11. 26. (목)'처럼 날짜 하나만 적힌 값이고 요일이 달력과 맞을 때만 ISO 날짜. 범위·두 자리 연도는 None."""
+    match = COMPLEX_INFO_DATE.fullmatch(compact(value))
+    if not match:
+        return None
+    dated = _dated(match.groups(), None, 'complex_schedule')
+    return dated['date'] if dated and dated['weekday'] != 'mismatch' else None
+
+
+def _complex_fields(grid):
+    """항목명 행과 값 행이 번갈아 나오는 표를 셀 위치로 짝짓는다. (항목 목록, 완전히 읽었는지)."""
+    fields, complete = [], True
+    r = 0
+    while r < len(grid):
+        line = grid[r]
+        labels = [(c, cell) for c, cell in enumerate(line) if cell is not None and cell['origin'] == (r, c)
+                  and _text(cell)]
+        if not any(_text(cell) in COMPLEX_INFO_FIELD_KEYS for _, cell in labels):
+            complete = False  # 항목명 행이 아니면 짝을 추정하지 않는다
+            break
+        if r + 1 >= len(grid):
+            complete = False
+            break
+        values = grid[r + 1]
+        for c, cell in labels:
+            columns = _origin_columns(line, cell['origin'])
+            below = {values[cc]['origin'] for cc in columns if cc < len(values) and values[cc] is not None}
+            label = _complex_text(cell)
+            if len(below) != 1:
+                complete = False
+                continue
+            origin = next(iter(below))
+            if origin[0] != r + 1 or not set(_origin_columns(values, origin)) <= set(columns):
+                complete = False
+                continue
+            value = _complex_text(values[origin[1]])
+            if not (_complex_value_ok(label, COMPLEX_INFO_LABEL_MAX) and _complex_value_ok(value, COMPLEX_INFO_VALUE_MAX)):
+                complete = False
+                continue
+            fields.append({'key': COMPLEX_INFO_FIELD_KEYS.get(_text(cell), 'other'), 'label': label, 'value': value})
+        r += 2
+    return fields, complete
+
+
+def _schedule_key(label):
+    key = compact(label)
+    return next((name for words, name in COMPLEX_SCHEDULE_RULES if all(word in key for word in words)), 'other')
+
+
+def _head_origins(grid, r, c):
+    """일정 행 위 머리말 행들에서 c열을 덮는 머리말 셀(첫 '구분' 열 제외)의 원래 위치 목록."""
+    heads = []
+    for rr in range(r):
+        head = grid[rr][c] if c < len(grid[rr]) else None
+        if head is not None and head['origin'][1] != 0 and _complex_text(head) and head['origin'] not in heads:
+            heads.append(head['origin'])
+    return heads
+
+
+def _complex_schedule(grid):
+    """'구분/일정' 일정표: 머리말 열(병합 상위 머리말 포함)과 '일정' 행의 값을 열 위치로 짝짓는다."""
+    rows = [r for r, line in enumerate(grid) if r and line and line[0] is not None and _text(line[0]) == '일정']
+    if len(rows) != 1:
+        return [], False
+    r = rows[0]
+    entries, complete, seen = [], True, set()
+    for c in range(1, len(grid[r])):
+        cell = grid[r][c]
+        heads = _head_origins(grid, r, c)
+        if cell is None or not heads:
+            complete = complete and cell is None and not heads
+            continue
+        if (tuple(heads), cell['origin']) in seen:
+            continue
+        seen.add((tuple(heads), cell['origin']))
+        if cell['origin'][0] != r or any(_head_origins(grid, r, cc) != heads
+                                         for cc in _origin_columns(grid[r], cell['origin'])):
+            complete = False  # 값 셀이 서로 다른 머리말 열에 걸치면 어느 일정인지 단정하지 않는다
+            continue
+        label = ' '.join(_complex_text(grid[o[0]][o[1]]) for o in heads)
+        value = _complex_text(cell)
+        if not (_complex_value_ok(label, COMPLEX_INFO_LABEL_MAX) and _complex_value_ok(value, COMPLEX_INFO_VALUE_MAX)):
+            complete = False
+            continue
+        entries.append({'key': _schedule_key(label), 'label': label, 'value': value, 'date': _complex_date(value)})
+    return entries, complete and bool(entries)
+
+
+def _complex_inquiry(page, tables):
+    """'(분양문의) 전화번호'. 단지 주요정보 쪽의 표 셀, 없으면 같은 쪽 본문에서 찾는다."""
+    texts = [compact(cell) for table in tables for row in (table.get('rows') or []) for cell in row
+             if isinstance(cell, str)]
+    texts.append(compact(page.get('text') or ''))
+    for text in texts:
+        match = COMPLEX_INFO_INQUIRY.search(text)
+        if match and len(match[1]) <= COMPLEX_INFO_INQUIRY_VALUE_MAX:
+            return {'label': '분양문의', 'value': match[1]}
+    return None
+
+
+def _complex_info(pages, document):
+    """공고 첫머리의 '단지 주요정보' 상자를 표 셀 위치로 읽는다(Q-54). 공고 식별을 확인한 판본에서만 부른다."""
+    result = {'status': 'not_found', 'evidence': None, 'fields': [], 'schedule': [], 'inquiry': None}
+    for page in pages[:COMPLEX_INFO_MAX_PAGE]:
+        tables = sorted(page.get('tables') or [], key=lambda t: t['bbox'][1])
+        words, hlines = page.get('words') or [], page.get('hlines') or []
+        fields = schedule = None
+        fields_complete = schedule_complete = False
+        for table in tables:
+            grid = _grid(table, words, hlines, tables)
+            if not grid or not grid[0] or grid[0][0] is None:
+                continue
+            head = _text(grid[0][0])
+            if fields is None and head == '주택유형':
+                fields, fields_complete = _complex_fields(grid)
+            elif schedule is None and head == '구분' and any(
+                    line and line[0] is not None and _text(line[0]) == '일정' for line in grid[1:]):
+                schedule, schedule_complete = _complex_schedule(grid)
+        if not fields and not schedule:
+            continue
+        fields, schedule = (fields or [])[:COMPLEX_INFO_MAX_FIELDS + 1], (schedule or [])[:COMPLEX_INFO_MAX_SCHEDULE + 1]
+        complete = (fields_complete and schedule_complete and len(fields) <= COMPLEX_INFO_MAX_FIELDS
+                    and len(schedule) <= COMPLEX_INFO_MAX_SCHEDULE)
+        result.update(status='confirmed' if complete else 'partial', evidence=_page_ref(document, page['page']),
+                      fields=fields[:COMPLEX_INFO_MAX_FIELDS], schedule=schedule[:COMPLEX_INFO_MAX_SCHEDULE],
+                      inquiry=_complex_inquiry(page, tables))
+        break
+    return result
 
 
 # ---------------------------------------------------------------- 식별·쪽 표기
@@ -2334,6 +2780,10 @@ def _evidence_row(meta, field, *, page=None):
         row.update(room=data['room'], won=field.value if status == 'confirmed' else None)
         if data.get('unit') is not None:
             row['unit'] = data['unit']
+        if status == 'confirmed' and data.get('components'):
+            row['components'] = data['components']
+    if status != 'confirmed' and data['reasons']:
+        row['reasons'] = list(data['reasons'])  # 보류 원인(예: 공급금액 구성 불일치)을 카탈로그 사유로 전달한다
     if field.raw is not None:
         row['raw'] = field.raw
     return row
@@ -2370,7 +2820,7 @@ def _new_result(document, digest, size):
     return {'contract': CONTRACT, 'status': None, 'document': {'id': document['id'], 'version': document['version']},
             'source': {'sha256': digest, 'bytes': size, 'pageCount': None}, 'extractor': None, 'identity': None,
             'correction': None, 'pages': None, 'tables': None, 'fields': [], 'summary': None, 'evidence': [],
-            'issues': [], 'paymentSchedules': []}
+            'issues': [], 'paymentSchedules': [], 'complexInfo': None}
 
 
 def _finish(result, document, status, *codes, **context):
@@ -2440,6 +2890,7 @@ def _inspect(pages, target, catalog, document, result):
     parsed, ignored, schedule, contract_dates = [], {}, [], []
     headerless_candidates = {}  # page_num -> {position: {'page', 'table', 'tables', 'grid', 'width', 'last'}}
     correction_tables = []
+    grand_totals = []
     mandatory_non_room_options = False
     for page in pages:
         tables = sorted(page.get('tables') or [], key=lambda t: t['bbox'][1])
@@ -2453,9 +2904,11 @@ def _inspect(pages, target, catalog, document, result):
                 correction_tables.append({'page': page, 'table': table, 'grid': grid})
                 recognized['ignored'].append(table['id'])
                 continue
+            grand_totals.extend(_grand_totals(page, table, tables, grid))
             count, header = _header(grid) if grid else (None, None)
             heading_text = _table_heading(page, table, tables)
-            kind, cols = _classify(header, grid, option_heading=_is_option_heading(heading_text)) if header else (None, None)
+            kind, cols = (_classify(header, grid, option_heading=_is_option_heading(heading_text), header_count=count)
+                          if header else (None, None))
             if kind == 'price_without_rooms':
                 # 특정 호실이나 동·호 라인×층 구간 교차 근거가 없는 가격은 쓰지 않는다.
                 recognized['unsupported'].append(table['id'])
@@ -2509,6 +2962,11 @@ def _inspect(pages, target, catalog, document, result):
         return _finish(result, document, 'rejected', *identity['reasons'])
     if identity['status'] != 'confirmed':
         return _finish(result, document, 'held', *identity['reasons'])
+    complex_info = _complex_info(pages, document)
+    if (complex_info['status'] != 'not_found' and correction['detected'] and not correction['fullReplacementDeclared']
+            and {'all', 'other'} & set(correction['affectedScopes'])):
+        complex_info = None  # 본문 정정이 일정·자격 등 비가격 항목에 걸치면 정정 전 값을 보여 주지 않는다
+    result['complexInfo'] = complex_info
     if not any(recognized[k] for k in ('area', 'price', 'band_price', 'options')):
         return _finish(result, document, 'unsupported_layout', 'pdf_tables_not_recognized')
     if incomplete:
@@ -2595,8 +3053,8 @@ def _inspect(pages, target, catalog, document, result):
                                                          ('option_table_continuation_unverified', continued),
                                                          ('table_scan_incomplete', bool(incomplete))) if flag}
             for room, group in groups.items():
-                group.update(cols=entry['cols'], units=entry['units'], scope=scope[0], tableReasons=table_reasons,
-                             paymentTable=entry)
+                group.update(cols=entry['cols'], units=entry['units'], scope=scope[0], optionalStatements=scope[3],
+                             tableReasons=table_reasons, paymentTable=entry)
                 option_groups.setdefault(room, []).append(group)
 
     mandatory_pages, optional_pages = _doc_option_policy(pages)
@@ -2618,6 +3076,19 @@ def _inspect(pages, target, catalog, document, result):
         mapped = rooms[room][0][:2] + (next((m[2] for m in rooms[room] if m[2]), None),)
         unit = room_units.get(room)
         groups = option_groups.get(room, [])
+        if (len(groups) == 1 and groups[0]['cols'].get('wide') and groups[0]['scope'] == 'unverified'
+                and groups[0]['optionalStatements'] and not mandatory_pages and not mandatory_non_room_options):
+            # 동·호별 옵션표에 승계 문구 없이 공급금액 미포함·별도 계약 안내만 있으면 선택 품목이다(Q-51·Q-54).
+            field = _Field('required_options', groups[0]['page'], groups[0]['table'], None,
+                           modelNo=mapped[0], houseType=mapped[1], room=room, unit=unit)
+            if mapped[2]:
+                field.hold(mapped[2], 'conflict' if mapped[2] == 'house_type_mismatch' else 'unverified')
+            field.data['checks']['optional_statement'] = 'pass'
+            field.data['classification'] = 'optional_only'
+            field.value, field.raw = '0', '0'
+            fields.append(field)
+            payments[field] = {'amounts': [], 'timings': [], 'reasons': ()}
+            continue
         if len(groups) == 1:
             group = groups[0]
             field = _option_field(room, mapped, group, unit=unit)
@@ -2656,6 +3127,7 @@ def _inspect(pages, target, catalog, document, result):
         issues.append(_issue(document, code, item='required_options', modelNo=mapped[0], room=room))
     for room in sorted(set(option_groups) - set(rooms)):
         issues.append(_issue(document, 'option_room_not_in_price_table', room=room))
+    _check_grand_totals(fields, grand_totals)
 
     # 본문 정정 표지가 있고 전량 대체 문장이 없으면 정정 대상 항목과 의존 납부 일정만 보류하고 독립 항목은 유지한다(A-59a).
     hold_scopes = set(correction['affectedScopes']) if (correction['detected'] and not correction['fullReplacementDeclared']) else set()
@@ -2679,6 +3151,8 @@ def _inspect(pages, target, catalog, document, result):
                                  page=entry['page']))
         if not {'pdf_model_not_in_catalog', 'pdf_model_ambiguous'} & set(field.data['reasons']):
             ev_pages = field.data.get('evidencePages') or [field.data['page']]
+            if field.status == 'confirmed':
+                ev_pages = sorted(set(ev_pages) | set(field.data.get('crosscheckPages') or ()))
             for ev_page in ev_pages:
                 result['evidence'].append(_evidence_row(meta, field, page=ev_page))
         if entry['item'] in ('sale_price', 'required_options'):
