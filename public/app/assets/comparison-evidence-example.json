@@ -8,6 +8,53 @@
     "snapshotId": "b0000000-0000-4000-8000-000000000002",
     "dataOrigin": "synthetic",
     "noticeLink": null,
+    "complexInfo": {
+      "status": "confirmed",
+      "evidence": { "document": "synthetic-notice-pdf", "version": "synthetic-v1", "page": 1 },
+      "fields": [
+        { "key": "housing_kind", "label": "주택유형", "value": "민영" },
+        { "key": "regulated_area", "label": "규제지역여부", "value": "합성 비규제지역" },
+        { "key": "residence_requirement", "label": "거주요건", "value": "합성시 거주자 우선" },
+        { "key": "rewin_restriction", "label": "재당첨제한", "value": "없음" },
+        { "key": "resale_restriction", "label": "전매제한", "value": "당첨자 발표일로부터 합성 기간" },
+        { "key": "residence_obligation", "label": "거주의무기간", "value": "없음" },
+        { "key": "price_cap", "label": "분양가상한제", "value": "미적용" },
+        { "key": "land_type", "label": "택지유형", "value": "민간택지" }
+      ],
+      "schedule": [
+        { "key": "notice_date", "label": "입주자모집공고일", "value": "2026.10.05.(월)", "date": "2026-10-05" },
+        { "key": "general_supply", "label": "일반공급 접수일", "value": "2026.10.13.(화)", "date": "2026-10-13" },
+        { "key": "winner_announcement", "label": "당첨자발표일", "value": "2026.10.20.(화)", "date": "2026-10-20" },
+        { "key": "document_submission", "label": "서류접수", "value": "2026.10.22.(목)~2026.10.23.(금)", "date": null },
+        { "key": "contract", "label": "계약체결", "value": "2026.10.26.(월)", "date": "2026-10-26" }
+      ],
+      "inquiry": { "label": "분양문의", "value": "02-0000-0000" }
+    },
+    "priceBreakdowns": [
+      {
+        "room": "101동 101호",
+        "salePrice": {
+          "won": "700000000",
+          "basis": "land_building_vat",
+          "items": [
+            { "key": "land", "label": null, "won": "300000000" },
+            { "key": "building", "label": null, "won": "390000000" },
+            { "key": "vat", "label": null, "won": "10000000" }
+          ],
+          "evidence": [{ "document": "synthetic-notice-pdf", "version": "synthetic-v1", "page": 7 }]
+        },
+        "requiredOptions": {
+          "won": "10000000",
+          "basis": "option_table",
+          "items": [
+            { "key": "balcony_extension", "label": "발코니 확장", "won": "9000000" },
+            { "key": "selected_item", "label": "선택품목-합성 쿡탑", "won": "1000000" }
+          ],
+          "evidence": [{ "document": "synthetic-notice-pdf", "version": "synthetic-v1", "page": 8 }]
+        },
+        "subtotalCrosscheck": null
+      }
+    ],
     "documents": [
       {
         "id": "synthetic-notice-pdf",
@@ -550,6 +597,8 @@
         "snapshotId": "b0000000-0000-4000-8000-000000000013",
         "dataOrigin": "synthetic",
         "noticeLink": null,
+        "complexInfo": null,
+        "priceBreakdowns": [],
         "documents": [
           {
             "id": "synthetic-notice-pdf-2",
@@ -966,6 +1015,8 @@
         "snapshotId": "b0000000-0000-4000-8000-000000000023",
         "dataOrigin": "synthetic",
         "noticeLink": null,
+        "complexInfo": null,
+        "priceBreakdowns": [],
         "documents": [
           {
             "id": "synthetic-notice-pdf-3",
