@@ -2358,3 +2358,16 @@ dialog::backdrop {
     border: 1px solid ButtonText;
   }
 }
+/* 상태 안내의 캐릭터(빈 상태·불러오는 중·오류·확인 필요). 낱말이 뜻을 전하고 캐릭터는 보조한다. */
+.empty-state > .state-mascot {
+  margin: 0 auto 8px;
+}
+.run-state-header {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 16px;
+}
+.run-state-header > div {
+  display: grid;
+  gap: 6px;
+}

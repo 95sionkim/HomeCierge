@@ -1,5 +1,6 @@
 import * as api from './client.js';
 import { esc, icon, badge, runLabels, errorText, won, houseTypeArea } from './display.js';
+import { mascot } from './mascot.js';
 
 const kstStamp = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -206,13 +207,13 @@ function latestAreaLine(analysis) {
 
 function recentChatsMarkup(s) {
   if (s.loading && !s.chats.length) {
-    return `<div class="empty-state">${icon('loader-circle')}<h3>최근 채팅을 불러오는 중입니다.</h3></div>`;
+    return `<div class="empty-state">${mascot('searching', { size: 60, className: 'state-mascot' })}<h3>최근 채팅을 불러오는 중입니다.</h3></div>`;
   }
   if (s.error && !s.chats.length) {
-    return `<div class="empty-state">${icon('triangle-alert')}<h3>채팅 목록을 불러오지 못했습니다.</h3><p>${esc(errorText(s.error))}</p><button type="button" class="action secondary" data-chat-home="reload">다시 조회</button></div>`;
+    return `<div class="empty-state">${mascot('retry', { size: 60, className: 'state-mascot' })}<h3>채팅 목록을 불러오지 못했습니다.</h3><p>${esc(errorText(s.error))}</p><button type="button" class="action secondary" data-chat-home="reload">다시 조회</button></div>`;
   }
   if (!s.chats.length) {
-    return `<div class="empty-state">${icon('message-square')}<h3>아직 저장된 채팅이 없습니다.</h3><p>새 채팅을 만들거나 위 입력창에 공고명·공고번호를 입력해 시작해 보세요.</p><div class="chat-empty-actions"><button type="button" class="action primary" data-chat-home="new-chat">${icon('message-square')}새 채팅 만들기</button><a class="action secondary" href="#notices">${icon('calendar-days')}오늘의 청약</a></div></div>`;
+    return `<div class="empty-state">${mascot('empty', { size: 60, className: 'state-mascot' })}<h3>아직 저장된 채팅이 없습니다.</h3><p>새 채팅을 만들거나 위 입력창에 공고명·공고번호를 입력해 시작해 보세요.</p><div class="chat-empty-actions"><button type="button" class="action primary" data-chat-home="new-chat">${icon('message-square')}새 채팅 만들기</button><a class="action secondary" href="#notices">${icon('calendar-days')}오늘의 청약</a></div></div>`;
   }
   return `${s.error ? `<div class="scope-note">${icon('triangle-alert')}<span>일부 목록을 갱신하지 못했습니다. ${esc(errorText(s.error))} <button type="button" class="text-button" data-chat-home="reload">다시 조회</button></span></div>` : ''}
     <div class="chat-list-grid" role="list">

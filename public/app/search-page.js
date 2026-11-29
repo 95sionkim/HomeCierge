@@ -1,4 +1,5 @@
 import * as api from './client.js';
+import { mascot } from './mascot.js';
 import {
   esc, icon, kinds, won, reasonText, dateText, scheduleBadge, errorText, groupModelsByAreaClass,
   areaMarkup, areaClassRangeLabel, regionChip,
@@ -155,9 +156,9 @@ function noticeCard(n, group, index, regions) {
 function resultPanel(s) {
   const r = s.result;
   if (s.regionError)
-    return `<div class="planning-box plan-empty">${icon('triangle-alert')}<h2>지역 목록을 불러올 수 없습니다</h2><p>${esc(errorText(s.regionError))}</p><button class="action secondary" data-search-retry>다시 조회</button></div>`;
+    return `<div class="planning-box plan-empty">${mascot('retry', { size: 60 })}<h2>지역 목록을 불러올 수 없습니다</h2><p>${esc(errorText(s.regionError))}</p><button class="action secondary" data-search-retry>다시 조회</button></div>`;
   if (!r)
-    return `<div class="planning-box plan-empty">${icon(s.loading || s.busy ? 'loader-circle' : 'search')}<h2>${s.loading ? '지역을 불러오는 중입니다' : s.busy ? '조건을 대조하고 있습니다' : '어떤 공고를 찾고 계신가요?'}</h2><p>희망 지역과 예산을 선택하면 호실별로 확인된 금액을 대조합니다.</p></div>`;
+    return `<div class="planning-box plan-empty">${mascot(s.loading || s.busy ? 'searching' : 'welcome', { size: 60 })}<h2>${s.loading ? '지역을 불러오는 중입니다' : s.busy ? '조건을 대조하고 있습니다' : '어떤 공고를 찾고 계신가요?'}</h2><p>희망 지역과 예산을 선택하면 호실별로 확인된 금액을 대조합니다.</p></div>`;
   const c = r.appliedConditions,
     parts = [
       c.regionCodes.map((code) => s.regions.find((row) => row.code === code)?.name || code).join(' · '),

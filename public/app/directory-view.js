@@ -15,6 +15,7 @@ import {
   errorText,
   regionChip,
 } from './display.js';
+import { mascot } from './mascot.js';
 
 export function sourceChip(synthetic) {
   return `<button type="button" class="source" data-action="source">${icon(synthetic ? 'layers' : 'database')}${synthetic ? '합성 자료' : '청약홈'}</button>`;
@@ -122,8 +123,20 @@ function listHTML(state, records) {
   );
 }
 
-export function emptyState(symbol, title, message = '', extra = '') {
-  return `<div class="empty-state">${icon(symbol)}<h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ''}${extra}</div>`;
+// 빈 상태·불러오는 중·오류 안내의 아이콘을 같은 뜻의 캐릭터 상태로 보여 준다(장식, 낱말이 뜻을 전한다).
+const stateMascots = {
+  'loader-circle': 'searching',
+  'triangle-alert': 'retry',
+  'circle-help': 'needs-check',
+  search: 'empty',
+  'folder-open': 'empty',
+  'calendar-check': 'empty',
+  'message-square': 'empty',
+};
+
+export function emptyState(symbol, title, message = '', extra = '', mascotState = stateMascots[symbol]) {
+  const art = mascotState ? mascot(mascotState, { size: 60, className: 'state-mascot' }) : icon(symbol);
+  return `<div class="empty-state">${art}<h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ''}${extra}</div>`;
 }
 
 export function calendar(state, records, large = false) {
