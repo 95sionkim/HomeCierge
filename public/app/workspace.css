@@ -54,6 +54,7 @@
   --font: Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
   --mono: 'Roboto Mono', ui-monospace, monospace;
   --rail-width: 214px;
+  --topbar-h: 65px;
   color-scheme: light;
   font: 400 15px/1.55 var(--font);
   letter-spacing: -0.012em;
@@ -253,7 +254,7 @@ time,
   display: inline-flex;
   align-items: center;
   min-height: 34px;
-  margin: 0 11px 36px;
+  margin: 0 8px 24px;
 }
 .rail-menu {
   display: flex;
@@ -380,7 +381,6 @@ time,
 }
 /* 반투명 상단바: 스크롤한 본문이 흐리게 비친다. 분석 화면의 고정 조건 바는 이 높이 아래에 붙는다. */
 .topbar {
-  --topbar-h: 65px;
   position: sticky;
   top: 0;
   z-index: 3;
@@ -1691,6 +1691,7 @@ dialog::backdrop {
 @media (max-width: 760px) {
   :root {
     --rail-width: 0px;
+    --topbar-h: 54px;
   }
   .shell {
     display: block;
@@ -1699,7 +1700,6 @@ dialog::backdrop {
     display: none;
   }
   .topbar {
-    --topbar-h: 54px;
     padding: 0 18px;
   }
   .mobile-wordmark {

@@ -21,6 +21,7 @@ import { createUploadSupplementPanel } from './upload-supplement.js';
 import { createChatHome } from './chat-home.js';
 import { createChatView } from './chat-view.js';
 import { reportExample } from '/vendor/planning-example.js';
+import { mascot } from './mascot.js';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#workspace-dialog');
@@ -111,6 +112,8 @@ let profileDraft = null;
 let reportFundingChoice = null;
 let reviewFromProfile = null;
 let signedOutReceipt = null;
+// 사이드바 '새 대화': 채팅 홈으로 이동한 뒤 입력창에 초점을 둔다(빈 채팅을 미리 만들지 않는다).
+let pendingComposerFocus = false;
 const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice });
 const chatHome = createChatHome({
   root,
@@ -656,8 +659,11 @@ function shell(body, route) {
   const mode = state.session ? '내 워크스페이스' : state.authPending ? '세션 확인 중' : '예시 둘러보기';
   const accountAction = `data-action="${state.session ? 'account' : 'auth'}"${state.authPending ? ' disabled aria-label="세션 확인 중"' : ''}`;
   const railToggle = analysis ? `<button type="button" class="rail-toggle" data-action="toggle-rail" aria-controls="main-rail-nav" aria-expanded="${state.railExpanded}" aria-label="${state.railExpanded ? '메뉴 접기' : '메뉴 펼치기'}" title="${state.railExpanded ? '메뉴 접기' : '메뉴 펼치기'}">${icon('panel-left')}</button>` : '';
-  return `<div class="shell${analysis ? ' analysis-shell' + (state.railExpanded ? '' : ' rail-compact') : ''}"><aside class="rail">${railToggle}<a class="wordmark rail-brand" href="#home" aria-label="HomeCierge 홈">HomeCierge</a><nav class="rail-menu" id="main-rail-nav" aria-label="주 메뉴">${nav()}</nav>${historyRail()}<div class="rail-bottom"><button class="nav-item" data-action="source" type="button" aria-label="자료 근거" title="자료 근거">${icon('database')}<span>자료 근거</span></button><button type="button" class="account-control" title="${state.session ? '내 계정' : '로그인'}" ${accountAction}><span class="account-symbol">${icon('user-round')}</span><span>${state.session ? '내 계정' : '게스트'}<small>${esc(state.session?.email ?? '예시 둘러보기')}</small></span>${icon('chevron-right')}</button></div></aside>
-    <div class="work"><header class="topbar"><div class="breadcrumb">${analysis ? '<a class="wordmark compact-brand" href="#home">HomeCierge</a>' : ''}<a href="#home" aria-label="홈">${icon('house')}</a>${icon('chevron-right')}<strong>${label}${route.key === 'run' || route.key === 'sample' ? ' · 분석 결과' : ''}</strong></div><a class="wordmark mobile-wordmark" href="#home">HomeCierge</a><div class="top-tools"><span class="mode-pill">${icon(state.session ? 'shield-check' : 'layers')}${mode}</span><button type="button" class="action compact ${state.session ? 'secondary' : 'primary'}" ${accountAction}>${state.session ? icon('user-round') + '내 계정' : '로그인 ' + icon('arrow-right')}</button></div></header><main id="main-content" tabindex="-1" class="content">${body}</main></div>
+  // 브랜드: 캐릭터(장식)와 '홈시어지 / HomeCierge'. 화면 낭독기는 링크 이름으로 읽는다.
+  const brand = (cls, size = 36) => `<a class="${cls}" href="#home" aria-label="홈시어지 HomeCierge 홈">${mascot('welcome', { size })}<span class="brand-name"><span>홈시어지</span><small>HomeCierge</small></span></a>`;
+  const newChat = `<a class="rail-new-chat" href="#home" data-new-conversation title="새 대화">${icon('plus')}<span>새 대화</span></a>`;
+  return `<div class="shell${analysis ? ' analysis-shell' + (state.railExpanded ? '' : ' rail-compact') : ''}"><aside class="rail">${railToggle}${brand('rail-brand')}${newChat}<nav class="rail-menu" id="main-rail-nav" aria-label="주 메뉴">${nav()}</nav>${historyRail()}<div class="rail-bottom"><button class="nav-item" data-action="source" type="button" aria-label="자료 근거" title="자료 근거">${icon('database')}<span>자료 근거</span></button><button type="button" class="account-control" title="${state.session ? '내 계정' : '로그인'}" ${accountAction}><span class="account-symbol">${icon('user-round')}</span><span>${state.session ? '내 계정' : '게스트'}<small>${esc(state.session?.email ?? '예시 둘러보기')}</small></span>${icon('chevron-right')}</button></div></aside>
+    <div class="work"><header class="topbar"><div class="breadcrumb">${analysis ? brand('compact-brand') : ''}<a href="#home" aria-label="홈">${icon('house')}</a>${icon('chevron-right')}<strong>${label}${route.key === 'run' || route.key === 'sample' ? ' · 분석 결과' : ''}</strong></div>${brand('mobile-wordmark')}<div class="top-tools"><span class="mode-pill">${icon(state.session ? 'shield-check' : 'layers')}${mode}</span><button type="button" class="action compact ${state.session ? 'secondary' : 'primary'}" ${accountAction}>${state.session ? icon('user-round') + '내 계정' : '로그인 ' + icon('arrow-right')}</button></div></header><main id="main-content" tabindex="-1" class="content">${body}</main></div>
     <nav aria-label="모바일 주 메뉴" class="mobile-nav">${nav(true)}<button ${accountAction}${active === 'profile' ? ' class="active"' : ''}>${icon('user-round')}계정</button></nav></div>`;
 }
 function focusedControl(node) {
@@ -1042,6 +1048,15 @@ function routeChanged(focus = false) {
     void reportPage.enter({kind:route.reportId ? 'detail' : 'list',reportId:route.reportId,guest:!state.session});
   else if (route.key === 'run' && state.session && !state.suspended) void readRun(route, version);
   render();
+  if (pendingComposerFocus) {
+    pendingComposerFocus = false;
+    const composer = route.key === 'home' ? document.querySelector('#chat-home-input') : null;
+    if (composer && !composer.disabled) {
+      composer.focus({ preventScroll: true });
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+  }
   if (focus) {
     const main = document.querySelector('#main-content');
     main?.classList.add('route-focus');
@@ -1083,6 +1098,14 @@ function authRetrySubscription() {
     if (!document.hidden) setUser(user);
   });
 }
+root.addEventListener('click', (event) => {
+  const start = event.target.closest('a[data-new-conversation]');
+  if (start && root.contains(start) && !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    event.preventDefault();
+    pendingComposerFocus = true;
+    navigate('#home');
+  }
+});
 root.addEventListener('click', (event) => {
   const control = event.target.closest('button');
   if (!control) return;
