@@ -1309,6 +1309,9 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
     if sc.get('region_codes'):
         grounded['counts'].add(len(sc['region_codes']))
     add_amount(sc.get('budget_max_won'))
+    # 희망 평형(㎡형)의 숫자는 답변에서 '59㎡형'처럼 ㎡ 숫자로 검사된다. 이전 기준 공급면적 저장값도 언급될 수 있다.
+    add_area(sc.get('exclusive_area_class_min'), 'm2')
+    add_area(sc.get('exclusive_area_class_max'), 'm2')
     add_area(sc.get('supply_area_min_m2'), 'm2')
     add_area(sc.get('supply_area_max_m2'), 'm2')
     add_month(sc.get('move_in_start_month'))
@@ -1343,10 +1346,10 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
                         add_region_code(c.get('code'))
                         _register_region_name(c.get('name'), grounded['regionNames'])
         add_amount(res.get('parsedBudgetMaxWon'))
-        psa = res.get('parsedSupplyArea') if isinstance(res.get('parsedSupplyArea'), dict) else None
-        if psa:
-            add_area(psa.get('min'), psa.get('unit', 'm2'))
-            add_area(psa.get('max'), psa.get('unit', 'm2'))
+        pea = res.get('parsedExclusiveArea') if isinstance(res.get('parsedExclusiveArea'), dict) else None
+        if pea:
+            add_area(pea.get('min'), 'm2')
+            add_area(pea.get('max'), 'm2')
         pmi = res.get('parsedMoveIn') if isinstance(res.get('parsedMoveIn'), dict) else None
         if pmi:
             add_month(pmi.get('start'))
@@ -1384,10 +1387,10 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         for code in codes:
             add_region_code(code)
         add_amount(search_proposal.get('budgetMaxWon'))
-        sa = search_proposal.get('supplyArea') if isinstance(search_proposal.get('supplyArea'), dict) else None
-        if sa:
-            add_area(sa.get('min'), sa.get('unit', 'm2'))
-            add_area(sa.get('max'), sa.get('unit', 'm2'))
+        ea = search_proposal.get('exclusiveArea') if isinstance(search_proposal.get('exclusiveArea'), dict) else None
+        if ea:
+            add_area(ea.get('min'), 'm2')
+            add_area(ea.get('max'), 'm2')
         mi = search_proposal.get('moveIn') if isinstance(search_proposal.get('moveIn'), dict) else None
         if mi:
             add_month(mi.get('start'))
@@ -1401,8 +1404,8 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             for code in codes:
                 add_region_code(code)
         add_amount(patch.get('budget_max_won'))
-        add_area(patch.get('supply_area_min_m2'), 'm2')
-        add_area(patch.get('supply_area_max_m2'), 'm2')
+        add_area(patch.get('exclusive_area_class_min'), 'm2')
+        add_area(patch.get('exclusive_area_class_max'), 'm2')
         add_month(patch.get('move_in_start_month'))
         add_month(patch.get('move_in_end_month'))
 

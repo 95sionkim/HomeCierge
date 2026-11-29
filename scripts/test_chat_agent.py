@@ -135,15 +135,14 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         ctx = make_synthetic_chat_context()
         message = '광진구랑 성동구에서 7억 이하, 84㎡ 정도로 찾아줘'
 
-        # 1) 도구 호출 루프 + 최종 응답
+        # 1) 도구 호출 루프 + 최종 응답 (Q-53: 84㎡는 주거전용면적 평형 84㎡형으로 받는다)
         provider = agent_llm.StubProvider(scripted=[
             tool_call_response('call_ext_1', 'extract_search_conditions', {
                 'regionQueries': ['광진구', '성동구'],
                 'budgetMaxWon': '7억',
-                'supplyAreaMin': '84',
-                'supplyAreaMax': '84',
-                'supplyAreaUnit': 'm2',
-                'areaBasis': 'supply',
+                'areaClassMin': 84,
+                'areaClassMax': 84,
+                'areaBasis': 'exclusive_area_class',
                 'moveInStart': None,
                 'moveInEnd': None,
                 'includeClosed': False,
@@ -152,7 +151,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
                 'intent': 'search_confirm',
                 'answer': (
                     '희망 지역은 서울특별시 성동구, 서울특별시 광진구이고 최대 예산은 700,000,000원(분양가+필수 옵션 기준), '
-                    '공급면적은 84㎡로 정리했습니다. 아래 확인 카드에서 조건을 확인하시면 맞춤 검색을 실행합니다.'
+                    '희망 평형은 전용 84㎡형으로 정리했습니다. 아래 확인 카드에서 조건을 확인하시면 맞춤 검색을 실행합니다.'
                 ),
                 'citations': [
                     {'kind': 'region', 'reference': '11200,11215', 'label': '공식 지역 코드'},
@@ -161,7 +160,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
                 'searchProposal': {
                     'regionCodes': ['11215', '11200'],
                     'budgetMaxWon': '700000000',
-                    'supplyArea': {'min': '84', 'max': '84', 'unit': 'm2'},
+                    'exclusiveArea': {'basis': 'exclusive_area_class', 'min': 84, 'max': 84},
                     'moveIn': None,
                     'includeClosed': False,
                 },
@@ -176,7 +175,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out['searchProposal'], {
             'regionCodes': ['11200', '11215'],
             'budgetMaxWon': '700000000',
-            'supplyArea': {'min': '84', 'max': '84', 'unit': 'm2'},
+            'exclusiveArea': {'basis': 'exclusive_area_class', 'min': 84, 'max': 84},
             'includeClosed': False,
         })
         self.assertIsNone(out['profileProposal'])
@@ -188,15 +187,16 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out_default['intent'], 'search_confirm')
         self.assertEqual(out_default['searchProposal']['regionCodes'], ['11200', '11215'])
         self.assertEqual(out_default['searchProposal']['budgetMaxWon'], '700000000')
+        self.assertEqual(out_default['searchProposal']['exclusiveArea'], {'basis': 'exclusive_area_class', 'min': 84, 'max': 84})
+        self.assertIn('84㎡형', out_default['answer'])
 
     def test_ambiguous_region_asks_clarification_without_inventing_code(self):
         ctx = make_synthetic_chat_context()
         res = agent_tools.execute_chat_tool('extract_search_conditions', {
             'regionQueries': ['중구'],
             'budgetMaxWon': '7억',
-            'supplyAreaMin': None,
-            'supplyAreaMax': None,
-            'supplyAreaUnit': None,
+            'areaClassMin': None,
+            'areaClassMax': None,
             'areaBasis': 'unspecified',
             'moveInStart': None,
             'moveInEnd': None,
@@ -217,9 +217,8 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             tool_call_response('call_amb_1', 'extract_search_conditions', {
                 'regionQueries': ['중구'],
                 'budgetMaxWon': '7억',
-                'supplyAreaMin': None,
-                'supplyAreaMax': None,
-                'supplyAreaUnit': None,
+                'areaClassMin': None,
+                'areaClassMax': None,
                 'areaBasis': 'unspecified',
                 'moveInStart': None,
                 'moveInEnd': None,
@@ -249,7 +248,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             'searchProposal': {
                 'regionCodes': ['99999'],
                 'budgetMaxWon': '700000000',
-                'supplyArea': None,
+                'exclusiveArea': None,
                 'moveIn': None,
                 'includeClosed': False,
             },
@@ -284,16 +283,94 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(minimal['intent'], 'search_confirm')
         self.assertEqual(minimal['searchProposal']['regionCodes'], ['11215'])
         self.assertEqual(minimal['searchProposal']['budgetMaxWon'], '700000000')
-        self.assertNotIn('supplyArea', minimal['searchProposal'])
+        self.assertNotIn('exclusiveArea', minimal['searchProposal'])
         self.assertNotIn('moveIn', minimal['searchProposal'])
 
-    def test_exclusive_area_is_not_mixed_into_supply_area(self):
+    def test_desired_area_is_exclusive_area_class_and_supply_or_pyeong_is_not_converted(self):
         ctx = make_synthetic_chat_context()
-        out = agent_orchestrator.run_chat_turn('광진구에서 7억 이하, 전용 84㎡로 찾아줘', ctx, agent_llm.StubProvider())
+        # Q-53: 전용 ㎡·㎡형 범위는 양 끝 포함 평형 범위로 받는다.
+        out = agent_orchestrator.run_chat_turn('광진구에서 7억 이하, 전용 59~84㎡형으로 찾아줘', ctx, agent_llm.StubProvider())
         self.assertEqual(out['status'], 'answered', out['validation'])
-        self.assertEqual(out['intent'], 'search_clarify')
+        self.assertEqual(out['intent'], 'search_confirm')
+        self.assertEqual(out['searchProposal']['exclusiveArea'], {'basis': 'exclusive_area_class', 'min': 59, 'max': 84})
+        self.assertIn('59㎡형~84㎡형', out['answer'])
+
+        # 공급면적·평 단위·소수 면적은 평형으로 환산하지 않고 확인 질문한다.
+        for message in (
+            '광진구에서 7억 이하, 공급면적 110㎡로 찾아줘',
+            '광진구에서 7억 이하, 25평으로 찾아줘',
+            '광진구에서 7억 이하, 84.5㎡로 찾아줘',
+        ):
+            held = agent_orchestrator.run_chat_turn(message, ctx, agent_llm.StubProvider())
+            self.assertEqual(held['status'], 'answered', (message, held['validation']))
+            self.assertEqual(held['intent'], 'search_clarify', message)
+            self.assertIsNone(held['searchProposal'])
+            self.assertIn('주거전용면적 평형', held['answer'])
+
+        # 도구 수준: 평형은 1~999 정수이고 최소가 최대 이하여야 한다. 한쪽만 주면 같은 평형 하나로 본다.
+        base_args = {
+            'regionQueries': ['광진구'], 'budgetMaxWon': '7억', 'areaBasis': 'exclusive_area_class',
+            'moveInStart': None, 'moveInEnd': None, 'includeClosed': False,
+        }
+        single = agent_tools.execute_chat_tool('extract_search_conditions', {**base_args, 'areaClassMin': 59, 'areaClassMax': None}, ctx)
+        self.assertEqual(single['searchProposal']['exclusiveArea'], {'basis': 'exclusive_area_class', 'min': 59, 'max': 59})
+        for low, high in ((84, 59), (0, 59), (59, 1000), (59.5, 84)):
+            bad = agent_tools.execute_chat_tool('extract_search_conditions', {**base_args, 'areaClassMin': low, 'areaClassMax': high}, ctx)
+            self.assertFalse(bad['ok'], (low, high))
+            self.assertIn('invalid_area_class', bad['errors'])
+        supply = agent_tools.execute_chat_tool(
+            'extract_search_conditions', {**base_args, 'areaBasis': 'supply', 'areaClassMin': 110, 'areaClassMax': 110}, ctx)
+        self.assertIn('area_basis_not_exclusive_area_class', supply['errors'])
+        self.assertIsNone(supply['parsedExclusiveArea'])
+
+    def test_legacy_supply_area_search_proposal_is_rejected_not_converted(self):
+        ctx = make_synthetic_chat_context()
+        provider = agent_llm.StubProvider(scripted=[{
+            'intent': 'search_confirm',
+            'answer': '광진구 최대 예산 7억 원으로 확인 카드를 준비했습니다.',
+            'citations': [],
+            'searchProposal': {
+                'regionCodes': ['11215'], 'budgetMaxWon': '700000000',
+                'supplyArea': {'min': '84', 'max': '84', 'unit': 'm2'}, 'moveIn': None, 'includeClosed': False,
+            },
+            'profileProposal': None,
+            'lookupQuery': None,
+        }])
+        out = agent_orchestrator.run_chat_turn('광진구에서 7억 이하로 찾아줘', ctx, provider)
+        self.assertEqual(out['status'], 'rejected')
+        self.assertIn('legacy_supply_area_basis', out['validation']['reasons'])
         self.assertIsNone(out['searchProposal'])
-        self.assertIn('공급면적', out['answer'])
+        # 평형 범위의 형식·순서도 서버와 같은 규칙으로 검사한다.
+        for area in ({'basis': 'exclusive_area_class', 'min': '59', 'max': 84},
+                     {'basis': 'supply_area', 'min': 59, 'max': 84},
+                     {'basis': 'exclusive_area_class', 'min': 84, 'max': 59},
+                     {'basis': 'exclusive_area_class', 'min': True, 'max': 84}):
+            normalized, errors = agent_tools.normalize_chat_search_proposal(
+                {'regionCodes': ['11215'], 'budgetMaxWon': '700000000', 'exclusiveArea': area}, ctx['regions'])
+            self.assertIsNone(normalized, area)
+            self.assertEqual(errors, ['invalid_exclusive_area'])
+
+    def test_profile_area_class_patch_and_legacy_supply_area_clear_only(self):
+        regions = make_synthetic_chat_context()['regions']
+        current = {'supply_area_min_m2': '84', 'supply_area_max_m2': '115'}
+        draft = lambda set_values, clear: {
+            'set': {key: None for key in agent_prompts.CHAT_PROFILE_KEYS} | set_values, 'clear': clear, 'reason': '합성 변경'}
+        ok, errors = agent_tools.normalize_chat_profile_proposal(
+            draft({'exclusive_area_class_min': 59, 'exclusive_area_class_max': 84}, []), regions, current)
+        self.assertEqual(errors, [])
+        self.assertEqual(ok['patch'], {'exclusive_area_class_min': 59, 'exclusive_area_class_max': 84})
+        # 한쪽만 정하거나 역순·소수·문자열 평형은 거부한다.
+        for values in ({'exclusive_area_class_min': 59}, {'exclusive_area_class_min': 84, 'exclusive_area_class_max': 59},
+                       {'exclusive_area_class_min': 59.5, 'exclusive_area_class_max': 84}):
+            self.assertIsNone(agent_tools.normalize_chat_profile_proposal(draft(values, []), regions, current)[0], values)
+        # 이전 기준(공급면적) 값은 새로 정할 수 없고, 해제는 한 쌍으로만 만든다.
+        legacy_set = {'set': {'supply_area_min_m2': '84', 'supply_area_max_m2': '115'}, 'clear': [], 'reason': '합성'}
+        self.assertEqual(agent_tools.normalize_chat_profile_proposal(legacy_set, regions, current), (None, ['legacy_supply_area_basis']))
+        cleared, errors = agent_tools.normalize_chat_profile_proposal(draft({}, ['supply_area_min_m2']), regions, current)
+        self.assertEqual(errors, [])
+        self.assertEqual(cleared['patch'], {'supply_area_min_m2': None, 'supply_area_max_m2': None})
+        self.assertIn('supply_area_min_m2', agent_prompts.CHAT_PROFILE_CLEAR_KEYS)
+        self.assertNotIn('supply_area_min_m2', agent_prompts.CHAT_PROFILE_KEYS)
 
     def test_shared_profile_proposal_draft_never_auto_approves(self):
         ctx = make_synthetic_chat_context(profile_conditions={'budget_max_won': '900000000'})
@@ -320,8 +397,8 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
                 'set': {
                     'region_codes': None,
                     'budget_max_won': '700000000',
-                    'supply_area_min_m2': None,
-                    'supply_area_max_m2': None,
+                    'exclusive_area_class_min': None,
+                    'exclusive_area_class_max': None,
                     'move_in_start_month': None,
                     'move_in_end_month': None,
                 },
@@ -347,7 +424,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             sp = {
                 'regionCodes': ['11215'],
                 'budgetMaxWon': '700000000',
-                'supplyArea': None,
+                'exclusiveArea': None,
                 'moveIn': None,
                 'includeClosed': False,
             } if intent == 'search_confirm' else None
@@ -380,7 +457,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             'searchProposal': {
                 'regionCodes': ['11215'],
                 'budgetMaxWon': '700000000',
-                'supplyArea': None,
+                'exclusiveArea': None,
                 'moveIn': None,
                 'includeClosed': False,
             },
