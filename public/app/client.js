@@ -527,17 +527,21 @@ export async function confirmDestination(ownerId, revision, destination) {
 const profileMonth = /^[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const profilePatterns = {
   budget_max_won: /^(?:0|[1-9][0-9]*)$/,
+  // 이전 기준(공급면적) 저장값은 읽기 전용으로 표시한다(Q-53).
   supply_area_min_m2: /^[0-9]+(?:\.[0-9]+)?$/,
   supply_area_max_m2: /^[0-9]+(?:\.[0-9]+)?$/,
   move_in_start_month: profileMonth,
   move_in_end_month: profileMonth,
 };
+// Q-53: 희망 면적은 정수 ㎡형(주거전용면적 정수부) 숫자다.
+const profileAreaClassKeys = new Set(['exclusive_area_class_min', 'exclusive_area_class_max']);
 function profileValues(fields, allowRemoval = false) {
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false;
   return Object.entries(fields).every(([key, value]) => {
-    if (!Object.hasOwn(profilePatterns, key) && key !== 'region_codes') return false;
+    if (!Object.hasOwn(profilePatterns, key) && key !== 'region_codes' && !profileAreaClassKeys.has(key)) return false;
     if (value === null) return allowRemoval;
     if (key === 'region_codes') return Array.isArray(value) && value.every(code => typeof code === 'string' && /^[0-9]{5}$/.test(code));
+    if (profileAreaClassKeys.has(key)) return Number.isSafeInteger(value) && value >= 1 && value <= 999;
     return typeof value === 'string' && profilePatterns[key].test(value);
   });
 }
@@ -565,6 +569,7 @@ async function profileRpc(name, params, signal) {
   signal?.throwIfAborted();
   if (error) {
     if (['40001', 'PT409', '23505'].includes(error.code)) throw apiError('profile_changed');
+    if (error.code === '22023' && error.message === 'search_profile_area_basis_outdated') throw apiError('profile_area_basis_outdated');
     if (error.code === '22023') throw apiError('invalid_profile_input');
     if (error.code === 'PT404') throw apiError('profile_proposal_not_found');
     if (error.code === 'PT403') throw apiError('profile_regions_unavailable');
@@ -655,26 +660,25 @@ function databaseError(error) {
   return apiError('backend_unavailable');
 }
 
+// 최근 분석: 제목(단지명)과 보조 줄의 평형·주택형을 함께 읽는다(Q-54). 계정 확인·소유 범위는 RPC가 검사한다.
 export async function listAnalyses() {
   const owner = await getSession();
   if (!owner) throw apiError('authentication_required');
-  const { data, error } = await (
-    await client()
-  )
-    .from('analyses')
-    .select('id,latest_run_id,title,status,updated_at')
-    .eq('user_id', owner.id)
-    .not('latest_run_id', 'is', null)
-    .order('updated_at', { ascending: false })
-    .limit(30);
+  const { data, error } = await (await client()).rpc('list_recent_analyses', { p_limit: 30 });
   if (error) throw databaseError(error);
-  return data.map((row) => ({
-    analysisId: row.id,
-    runId: row.latest_run_id,
-    title: row.title,
-    status: row.status,
-    updatedAt: row.updated_at,
-  }));
+  if (!Array.isArray(data)) throw apiError('backend_unavailable');
+  return data
+    .filter((row) => uuid.test(row?.analysisId) && uuid.test(row?.runId) && typeof row.title === 'string')
+    .map((row) => ({
+      analysisId: row.analysisId,
+      runId: row.runId,
+      title: row.title,
+      status: row.status,
+      updatedAt: row.updatedAt,
+      modelNo: typeof row.modelNo === 'string' ? row.modelNo : null,
+      houseType: typeof row.houseType === 'string' ? row.houseType : null,
+      areaClass: Number.isSafeInteger(row.areaClass) ? row.areaClass : null,
+    }));
 }
 
 function rememberRequest(name) {

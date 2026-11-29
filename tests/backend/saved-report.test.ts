@@ -100,6 +100,19 @@ test('S-07 projects the saved selection, per-room evidence and exact trade stati
     ['notice', 'comparison', 'funding', 'law', 'news', 'commute', 'evidence'],
   );
   assert.equal(report.title, '합성 가람 아파트 084.0000A 분석 보고서');
+  // Q-53: 주거전용면적 평형을 먼저 보이고 공급면적은 부가 정보로 표시한다(화면·PDF 공통 투영).
+  const noticeRows = report.sections[0].rows;
+  const exclusiveRow = noticeRows.findIndex((r) => r.label === '주거전용면적');
+  const supplyRow = noticeRows.findIndex((r) => r.label === '공급면적(부가 정보)');
+  assert.equal(noticeRows[exclusiveRow].value, '84㎡형 · 전용 84.0000㎡');
+  assert.ok(exclusiveRow >= 0 && supplyRow > exclusiveRow);
+  assert.ok(!noticeRows.some((r) => r.label === '공급면적'));
+  const unknownType = raw();
+  unknownType.sections.comparison.value.target.houseType = '주택형 미확인';
+  assert.equal(
+    projectSavedReport(unknownType).sections[0].rows.find((r) => r.label === '주거전용면적')?.value,
+    '전용면적 미확인',
+  );
   const list = report.sections[0].tables[0].rows;
   assert.deepEqual(list[0], ['101동 101호', '7억 원', '1,000만 원', '7억 1,000만 원']);
   assert.ok(list[1].includes('필수 옵션 금액을 확인할 수 없습니다.'));

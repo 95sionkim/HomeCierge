@@ -226,6 +226,7 @@ export function createEvidenceViewerSheet({ sheet, announce, loadEvidence, downl
           <span class="ev-fact-label">${esc(active.label)}</span>
           <strong class="ev-fact-value num">${esc(active.displayValue || '—')}</strong>
           ${active.rawValue ? `<span class="ev-fact-raw code">원문 단위 ${esc(active.rawValue)}</span>` : ''}
+          ${active.context ? `<span class="ev-fact-context">${esc(active.context)}</span>` : ''}
         </section>
 
         <section class="sheet-section" aria-label="근거 문서 정보">

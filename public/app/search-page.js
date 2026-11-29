@@ -1,5 +1,8 @@
 import * as api from './client.js';
-import { esc, icon, kinds, won, reasonText, dateText, scheduleBadge, errorText, groupModelsByAreaClass } from './display.js';
+import {
+  esc, icon, kinds, won, reasonText, dateText, scheduleBadge, errorText, groupModelsByAreaClass,
+  areaMarkup, areaClassRangeLabel, regionChip,
+} from './display.js';
 import { amountInput, evidence, sourceNames, collectionLabels, planningReasons } from './planning-fields.js';
 
 const blank = () => ({
@@ -9,7 +12,6 @@ const blank = () => ({
   budget: '',
   min: '',
   max: '',
-  unit: 'm2',
   start: '',
   end: '',
   closed: false,
@@ -35,15 +37,10 @@ const uniqueReasons = (codes) => [...new Set((codes ?? []).map(reason))].join(' 
 const regionCodePattern = /^[0-9]{5}$/;
 const wonPattern = /^(?:0|[1-9]\d{0,19})$/;
 const monthPattern = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/;
-const exactArea = (value) =>
-  typeof value === 'string' &&
-  /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) &&
-  value.length <= 24 &&
-  /[1-9]/.test(value);
-function areaValue(value, scale) {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole + fraction.padEnd(scale, '0'));
-}
+// Q-53: 희망 면적은 주거전용면적 평형(정수 ㎡형)으로만 입력한다. 평 입력·공급면적 범위는 받지 않는다.
+const areaClassPattern = /^[1-9][0-9]{0,2}$/;
+const isAreaClass = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 999;
+const legacyAreaText = (value) => (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? value : null);
 function formatWonInput(value) {
   if (typeof value !== 'string' || !wonPattern.test(value)) return null;
   return value.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -53,13 +50,12 @@ function readConditions(s) {
   const budgetMaxWon = amountInput(s.budget);
   if (budgetMaxWon === null) throw new Error('예산을 원 단위의 정수로 입력해 주세요.');
   const conditions = { regionCodes: s.codes.slice(), budgetMaxWon, includeClosed: s.closed };
-  if (s.min || s.max) {
-    if (!exactArea(s.min) || !exactArea(s.max))
-      throw new Error('최소·최대 공급면적을 양수로 모두 입력해 주세요.');
-    const scale = Math.max((s.min.split('.')[1] ?? '').length, (s.max.split('.')[1] ?? '').length);
-    if (areaValue(s.min, scale) > areaValue(s.max, scale))
-      throw new Error('최대 공급면적은 최소 면적 이상이어야 합니다.');
-    conditions.supplyArea = { min: s.min, max: s.max, unit: s.unit };
+  const min = s.min.trim(), max = s.max.trim();
+  if (min || max) {
+    if (!areaClassPattern.test(min) || !areaClassPattern.test(max))
+      throw new Error('최소·최대 평형을 1~999 사이의 정수 ㎡형으로 모두 입력해 주세요. 예: 59, 84');
+    if (Number(min) > Number(max)) throw new Error('최대 평형은 최소 평형 이상이어야 합니다.');
+    conditions.exclusiveArea = { basis: 'exclusive_area_class', min: Number(min), max: Number(max) };
   }
   if (s.start || s.end) {
     if (!monthPattern.test(s.start) || !monthPattern.test(s.end) || s.start > s.end)
@@ -118,7 +114,7 @@ function searchForm(s) {
     <div class="unit-input"><input id="criteria-budget" name="budget" inputmode="numeric" autocomplete="off" placeholder="예: 700,000,000" value="${esc(s.budget)}"><span>원</span></div>
     <p class="field-help">분양가와 필수 옵션을 합한 호실 소계에 적용합니다.</p>
     <details class="criteria-extra" ${s.extra ? 'open' : ''}><summary>면적·입주 시기 ${icon('chevron-down')}</summary>
-      <fieldset><legend>공급면적</legend><label class="sr-only" for="criteria-unit">면적 단위</label><select id="criteria-unit" name="unit"><option value="m2">㎡</option><option value="pyeong" ${s.unit === 'pyeong' ? 'selected' : ''}>평</option></select><div class="paired"><label>최소<input name="min" id="criteria-min" inputmode="decimal" value="${esc(s.min)}"></label><label>최대<input id="criteria-max" name="max" inputmode="decimal" value="${esc(s.max)}"></label></div></fieldset>
+      <fieldset><legend>희망 면적(전용 평형)</legend><div class="paired"><label>최소<span class="unit-input"><input name="min" id="criteria-min" inputmode="numeric" maxlength="3" placeholder="예: 59" value="${esc(s.min)}"><span>㎡형</span></span></label><label>최대<span class="unit-input"><input id="criteria-max" name="max" inputmode="numeric" maxlength="3" placeholder="예: 84" value="${esc(s.max)}"><span>㎡형</span></span></label></div><p class="field-help">주택형의 주거전용면적 정수부(평형)로 찾고 양 끝 평형을 포함합니다. 예: 059.9314B는 59㎡형입니다. 공급면적은 결과에 함께 표시합니다.</p></fieldset>
       <fieldset><legend>입주 예정월</legend><div class="paired months"><label>시작월<input type="month" name="start" id="criteria-start" value="${esc(s.start)}"></label><label>종료월<input type="month" name="end" id="criteria-end" value="${esc(s.end)}"></label></div></fieldset>
     </details>
     <label class="checkline"><input type="checkbox" name="closed" id="criteria-closed" ${s.closed ? 'checked' : ''}>접수 종료 공고 포함</label>
@@ -127,7 +123,11 @@ function searchForm(s) {
 }
 
 function noticeCard(n, group, index, regions) {
-  const region = regions.find((r) => r.code === n.regionCode)?.name ?? n.regionCode;
+  const regionName = regions.find((r) => r.code === n.regionCode)?.name ?? null;
+  const region = regionChip({
+    regionName: n.regionCode ? regionName ?? `지역 코드 ${n.regionCode}` : null,
+    addressRegion: n.addressRegion,
+  });
   const roomRow = (room, reviewed) =>
     `<div class="search-room"><div><strong>${esc(room.room)}</strong><small>${reviewed ? esc(uniqueReasons(room.reasonCodes) || '추가 근거 확인 필요') : '예산 충족'}</small></div><div><strong class="money">${room.subtotalWon == null ? '가격 미확인' : esc(won(room.subtotalWon))}</strong>${evidence(room.priceEvidence, '호실 가격 근거')}</div></div>`;
   const modelCard = (
@@ -135,7 +135,7 @@ function noticeCard(n, group, index, regions) {
     i,
   ) => `<div class="search-model"><div class="model-heading"><span><strong>${esc(m.houseType || '주택형 미확인')}</strong> · 모델 ${esc(m.modelNo)}</span>
     ${m.houseType ? `<button class="text-action" type="button" data-search-select="${group}/${index}/${i}">주택형 선택 ${icon('chevron-right')}</button>` : ''}</div>
-    <div class="model-area">공급면적 ${m.supplyAreaM2 == null ? '미확인' : esc(m.supplyAreaM2) + '㎡'}${evidence(m.areaEvidence, '공급면적 근거')}</div>
+    <div class="model-area">${areaMarkup(m.houseType, { exclusiveM2: m.exclusiveAreaM2, areaClass: m.areaClass, supplyM2: m.supplyAreaM2 }, { supplyFallback: true })}${evidence(m.areaEvidence, '공급면적 근거')}</div>
     ${m.matchedRooms.map((r) => roomRow(r, false)).join('')}${m.needsReviewRooms.map((r) => roomRow(r, true)).join('')}
     ${!m.matchedRooms.length && !m.needsReviewRooms.length ? '<p class="field-help">확인된 호실 자료가 없습니다.</p>' : ''}</div>`;
   const omitted = Object.values(n.truncation ?? {}).reduce((total, value) => total + value, 0);
@@ -147,7 +147,7 @@ function noticeCard(n, group, index, regions) {
       (g) => `<div class="search-area-group"><div class="search-area-group-head"><strong>${esc(g.label)}</strong><span>주택형 ${g.models.length}개</span></div>${g.models.map(({ model, index: origIndex }) => modelCard(model, origIndex)).join('')}</div>`,
     )
     .join('');
-  return `<article class="planning-box search-card"><div class="search-card-meta">${scheduleBadge(n.applicationStatus)} <span>${esc(region || '지역 확인 필요')} · ${esc(kinds[n.kind] || kinds.unknown)}</span></div><h3>${esc(n.title || '공고명 확인 필요')}</h3>
+  return `<article class="planning-box search-card"><div class="search-card-meta">${scheduleBadge(n.applicationStatus)} ${region} <span>${esc(kinds[n.kind] || kinds.unknown)}</span></div><h3>${esc(n.title || '공고명 확인 필요')}</h3>
     <p class="search-card-id">공고 ${esc(n.noticeNo)} · ${esc(n.edition)}</p>
     ${groupedModelsHtml}${noticeReasons.length ? `<p class="field-help">${esc(uniqueReasons(noticeReasons))}</p>` : ''}
     ${omitted ? `<p class="field-help">상세 ${esc(omitted)}건이 더 있습니다.</p>` : ''}</article>`;
@@ -163,8 +163,7 @@ function resultPanel(s) {
       c.regionCodes.map((code) => s.regions.find((row) => row.code === code)?.name || code).join(' · '),
       '최대 ' + won(c.budgetMaxWon),
     ];
-  if (c.supplyArea)
-    parts.push(c.supplyArea.min + '–' + c.supplyArea.max + (c.supplyArea.unit === 'm2' ? '㎡' : '평'));
+  if (c.exclusiveArea) parts.push('전용 ' + areaClassRangeLabel(c.exclusiveArea));
   if (c.moveIn) parts.push('입주 ' + c.moveIn.start + '–' + c.moveIn.end);
   if (c.includeClosed) parts.push('접수 종료 포함');
   const group = (
@@ -225,33 +224,27 @@ export function createSearchPage({ root, render, user, selectNotice }) {
       }
     }
 
-    const hasMin = Object.hasOwn(c, 'supply_area_min_m2') && c.supply_area_min_m2 !== undefined && c.supply_area_min_m2 !== null;
-    const hasMax = Object.hasOwn(c, 'supply_area_max_m2') && c.supply_area_max_m2 !== undefined && c.supply_area_max_m2 !== null;
+    const present = (key) => Object.hasOwn(c, key) && c[key] !== undefined && c[key] !== null;
+    const hasMin = present('exclusive_area_class_min');
+    const hasMax = present('exclusive_area_class_max');
     if (hasMin !== hasMax) {
-      const side = hasMin ? '최소 면적' : '최대 면적';
-      const val = hasMin ? c.supply_area_min_m2 : c.supply_area_max_m2;
-      const valText = exactArea(val) ? `(${val}㎡)` : '';
-      notices.push(
-        `저장된 공급면적에 ${side}${valText}만 있어 적용하지 않았습니다. 면적 조건을 쓰려면 최소·최대 공급면적을 함께 입력하세요.`,
-      );
+      notices.push('저장된 희망 평형에 한쪽 값만 있어 적용하지 않았습니다. 최소·최대 평형을 함께 입력하세요.');
     } else if (hasMin && hasMax) {
-      if (exactArea(c.supply_area_min_m2) && exactArea(c.supply_area_max_m2)) {
-        const scale = Math.max(
-          (c.supply_area_min_m2.split('.')[1] ?? '').length,
-          (c.supply_area_max_m2.split('.')[1] ?? '').length,
-        );
-        if (areaValue(c.supply_area_min_m2, scale) <= areaValue(c.supply_area_max_m2, scale)) {
-          s.unit = 'm2';
-          s.min = c.supply_area_min_m2;
-          s.max = c.supply_area_max_m2;
-          s.extra = true;
-          appliedAny = true;
-        } else {
-          notices.push('저장된 공급면적 범위가 올바르지 않아 적용하지 않았습니다. 최소·최대 공급면적을 다시 확인하세요.');
-        }
+      const min = c.exclusive_area_class_min, max = c.exclusive_area_class_max;
+      if (isAreaClass(min) && isAreaClass(max) && min <= max) {
+        s.min = String(min);
+        s.max = String(max);
+        s.extra = true;
+        appliedAny = true;
       } else {
-        notices.push('저장된 공급면적 형식을 확인할 수 없어 적용하지 않았습니다. 최소·최대 공급면적을 다시 확인하세요.');
+        notices.push('저장된 희망 평형 형식을 확인할 수 없어 적용하지 않았습니다. 최소·최대 평형을 다시 입력하세요.');
       }
+    }
+    // Q-53: 이전 기준(공급면적)으로 저장된 희망 면적은 전용 평형으로 환산하지 않고 탐색 조건에 넣지 않는다.
+    if (present('supply_area_min_m2') || present('supply_area_max_m2')) {
+      const low = legacyAreaText(c.supply_area_min_m2), high = legacyAreaText(c.supply_area_max_m2);
+      const shown = low && high ? `(공급 ${low}–${high}㎡)` : low || high ? `(공급 ${low ?? high}㎡)` : '';
+      notices.push(`이전 기준(공급면적)으로 저장된 희망 면적${shown}은 맞춤 검색에 적용하지 않았습니다. 희망 평형(전용면적 기준)을 다시 입력해 주세요.`);
     }
 
     const hasStart = Object.hasOwn(c, 'move_in_start_month') && c.move_in_start_month !== undefined && c.move_in_start_month !== null;

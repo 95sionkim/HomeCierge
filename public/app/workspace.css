@@ -300,6 +300,21 @@ time,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.rail-history-text {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+.rail-history-text small {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.history-body .history-area {
+  color: var(--foreground);
+}
 .rail-empty {
   font-size: 13px;
   color: var(--muted);
@@ -817,6 +832,60 @@ time,
   background: transparent;
   padding: 3px 7px;
 }
+/* Q-54: 공고 지역 칩. 주소 기준 표시는 점선 테두리와 보조 표기로 확인 지역과 구분한다. */
+.region-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 600;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--foreground);
+  vertical-align: middle;
+}
+.region-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.region-chip .icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+}
+.region-chip small {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--partial);
+}
+.region-chip-address {
+  border-style: dashed;
+  border-color: var(--partial);
+  background: transparent;
+}
+.region-chip-unknown {
+  border-style: dashed;
+  border-color: var(--unknown);
+  color: var(--unknown);
+  background: transparent;
+}
+.area-primary {
+  font-weight: 600;
+}
+.area-supply {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
 .source {
   background: var(--soft);
   color: var(--muted);
@@ -1045,6 +1114,17 @@ time,
 .agenda-copy small {
   font-size: 12px;
   color: var(--muted);
+}
+.agenda-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.agenda-meta .region-chip {
+  font-size: 11px;
+  padding: 2px 6px;
 }
 .agenda-item > .icon {
   margin-left: auto;
@@ -1409,6 +1489,11 @@ dialog::backdrop {
   margin-left: auto;
   color: var(--muted);
   font-size: 12px;
+}
+.model-option-area {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
 }
 .model-option .code {
   overflow-wrap: anywhere;
