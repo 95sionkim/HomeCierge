@@ -35,10 +35,10 @@ export function hero(state, home = false) {
   return `<section class="hero" aria-labelledby="page-heading">
     <div class="hero-copy">
       <div class="hero-date">${icon('calendar-days')}<span>${esc(longDate(directory?.asOf))}</span></div>
-      <h1 id="page-heading">${home ? '청약 워크스페이스' : '오늘의 청약'}</h1>
+      <h1 id="page-heading">${home ? '청약 워크스페이스' : '오늘의 <span class="gradient-text">청약</span>'}</h1>
       <p>${home ? '살펴본 청약과 내 분석을 한곳에서 확인하세요.' : '접수 중이거나 곧 열리는 공고를 살펴보세요.'}</p>
       ${home ? '<a class="action primary" href="#notices">공고 살펴보기' + icon('arrow-right') + '</a>' : `<div class="hero-stats" aria-label="${session ? '공고 현황' : '예시 공고 현황'}">${stat('접수 중', verifiedCount(directory, 'open'))}${stat('접수 예정', verifiedCount(directory, 'upcoming'))}${stat('일정 확인 필요', verifiedCount(directory, 'unknown'))}</div>`}
-    </div><div class="hero-art" aria-hidden="true"><img src="/app/assets/apartment-maquette.jpg" alt="" fetchpriority="high"></div>
+    </div><div class="hero-visual" aria-hidden="true"><span class="hero-halo"></span><span class="hero-ring"></span>${mascot('welcome', { size: 128, className: 'hero-mascot' })}</div>
   </section>`;
 }
 

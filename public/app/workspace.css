@@ -554,21 +554,6 @@ time,
   color: var(--muted);
   font-size: 15px;
 }
-.hero-art {
-  position: absolute;
-  z-index: 0;
-  inset: 0 0 0 auto;
-  width: 43%;
-  background: #dcd5e8;
-  mask-image: linear-gradient(to right, transparent 0, #000 21%);
-}
-.hero-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-  mix-blend-mode: multiply;
-}
 .hero-stats {
   display: flex;
   align-items: center;
@@ -1726,15 +1711,6 @@ dialog::backdrop {
     font-size: 14px;
     max-width: 26ch;
   }
-  .hero-art {
-    width: 37%;
-    mask-image: linear-gradient(to right, transparent, #000 24%);
-  }
-  .hero-art img {
-    height: 100%;
-    object-fit: cover;
-    object-position: 57% 50%;
-  }
   .hero-date {
     margin-bottom: 8px;
     font-size: 12px;
@@ -1861,9 +1837,6 @@ dialog::backdrop {
   .hero p {
     max-width: 20ch;
     line-height: 1.42;
-  }
-  .hero-art {
-    width: 34%;
   }
   .notice-grid {
     grid-template-columns: 1fr;
@@ -2019,18 +1992,6 @@ dialog::backdrop {
 .hero {
   background: linear-gradient(100deg, #eeeaf3 0%, #eae6f0 53%, #dad1e9 100%);
 }
-.hero-art {
-  width: auto;
-  height: 100%;
-  aspect-ratio: 1000/666;
-  inset: 0 clamp(18px, 4vw, 70px) 0 auto;
-  background: none;
-  mask-image: linear-gradient(90deg, transparent 0, #000 16%, #000 88%, transparent 100%);
-}
-.hero-art img {
-  object-fit: fill;
-  mix-blend-mode: normal;
-}
 .trade-scroll {
   overflow: auto;
   overscroll-behavior-inline: contain;
@@ -2084,19 +2045,6 @@ dialog::backdrop {
   .hero-stat + .hero-stat {
     padding-left: 10px;
   }
-  .hero-art {
-    height: 84%;
-    right: 2%;
-    top: 2px;
-    bottom: auto;
-    width: auto;
-    max-width: 46%;
-    mask-image: linear-gradient(90deg, transparent, #000 16%, #000 90%, transparent);
-  }
-  .hero-art img {
-    object-fit: contain;
-    object-position: right center;
-  }
   .hero:has(.hero-copy > .action) .hero-copy {
     padding-bottom: 19px;
   }
@@ -2125,17 +2073,6 @@ dialog::backdrop {
   .hero-stat em {
     font-size: 12px;
   }
-  .hero-art {
-    max-width: 45%;
-    height: auto;
-    width: 45%;
-    aspect-ratio: 1000/666;
-    top: 18px;
-    right: 0;
-  }
-  .hero-art img {
-    object-fit: fill;
-  }
   .hero:has(.hero-copy > .action) .hero-copy {
     padding-bottom: 17px;
   }
@@ -2156,12 +2093,6 @@ dialog::backdrop {
 .hero h1,
 .hero p {
   word-break: keep-all;
-}
-.hero-art {
-  mask-image:
-    linear-gradient(90deg, transparent 0, #000 16%, #000 88%, transparent 100%),
-    linear-gradient(180deg, transparent 0, #000 7%, #000 95%, transparent 100%);
-  mask-composite: intersect;
 }
 .more-notices {
   display: flex;
@@ -2370,4 +2301,74 @@ dialog::backdrop {
 .run-state-header > div {
   display: grid;
   gap: 6px;
+}
+
+/* 오늘의 청약 배너: 건물 사진 대신 Aurora 그라데이션과 캐릭터(장식). 수치는 왼쪽 글자로 읽는다. */
+.hero {
+  background:
+    radial-gradient(ellipse 420px 260px at 82% 40%, #e7e3ffcc, transparent 70%),
+    radial-gradient(ellipse 360px 240px at 96% 90%, #f4e3fa99, transparent 72%),
+    linear-gradient(115deg, #f3f4ff 0%, #f1edfd 55%, #f7effb 100%);
+  border-color: var(--lavender-line);
+}
+.hero h1 {
+  letter-spacing: -0.04em;
+}
+.hero-visual {
+  position: absolute;
+  z-index: 0;
+  top: 50%;
+  right: clamp(24px, 6vw, 96px);
+  width: 260px;
+  height: 190px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+}
+.hero-halo {
+  position: absolute;
+  width: 200px;
+  height: 116px;
+  border-radius: 50%;
+  background: conic-gradient(from 40deg, #90b7fc66, #c2a1ed5c, #f3c7e247, #9db5f95c, #90b7fc66);
+  filter: blur(24px);
+  transform: rotate(-18deg);
+}
+.hero-ring {
+  position: absolute;
+  width: 240px;
+  height: 88px;
+  border: 1px solid #ffffffcc;
+  border-radius: 50%;
+  transform: rotate(-16deg);
+}
+.hero-mascot {
+  position: relative;
+  filter: drop-shadow(0 12px 12px #9e98db29);
+}
+@media (max-width: 760px) {
+  .hero-visual {
+    top: 12px;
+    right: 4px;
+    width: 120px;
+    height: 120px;
+    transform: none;
+  }
+  .hero-halo {
+    width: 100px;
+    height: 64px;
+  }
+  .hero-ring {
+    width: 116px;
+    height: 46px;
+  }
+  .hero-mascot {
+    width: 84px;
+    height: 84px;
+  }
+}
+@media (forced-colors: active) {
+  .hero-halo {
+    display: none;
+  }
 }
