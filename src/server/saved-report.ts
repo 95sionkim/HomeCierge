@@ -5,7 +5,7 @@ import { calculateFundingPlan } from './funding-plan.js';
 import { readLegalEvidence } from './legal-evidence.js';
 import { isDate, isPublicLabel, isTimestamp } from './public-fields.js';
 import { isUuid } from './http-input.js';
-import { noticeRange, priceLabel, reasonText, tradeRange, won } from '../../public/app/comparison-values.js';
+import { noticeRange, priceHoldReasonTexts, priceLabel, reasonText, tradeRange, won } from '../../public/app/comparison-values.js';
 
 const titles = {
   notice: '공고 요약',
@@ -96,6 +96,13 @@ function reason(value: unknown): string | null {
   const code = token(value);
   if (!code) return null;
   return reasonText(code) ?? (Object.hasOwn(reasons, code) ? reasons[code] : '추가 확인 필요 (' + code + ')');
+}
+// 가격 보류 사유는 화면과 같은 규칙으로 실제 원인을 말한다(상태 코드 뒤 원인 코드가 있으면 원인만).
+function heldRoomReasons(values: unknown): string {
+  const codes = array(values).map(token).filter((code): code is string => code !== null);
+  const known = new Set(priceHoldReasonTexts(codes));
+  const texts = codes.filter(code => reasonText(code) === null).map(reason).filter(Boolean) as string[];
+  return [...known, ...texts].join(' · ');
 }
 function sourceName(value: unknown) {
   const key = token(value);
@@ -220,7 +227,7 @@ function comparisonSections(c: Comparison, p: Part) {
       label(r.room) ?? `${unitNoun} 미확인`,
       '—',
       '—',
-      array(r.reasons).map(reason).filter(Boolean).join(' · ') || '소계 미확인',
+      heldRoomReasons(r.reasons) || '소계 미확인',
     ]);
   }
   table(notice, [unitNoun, '분양가', '필수 옵션', '소계 또는 보류 사유'], roomRows);

@@ -16,7 +16,8 @@ import {
 import { emptyState } from './directory-view.js';
 import { evidence } from './planning-fields.js';
 import { marketView, noticeRange, priceLabel, tradeNames } from './trade-comparison.js';
-import { priceUnitNoun } from './comparison-values.js';
+import { priceHoldReasonTexts, priceUnitNoun } from './comparison-values.js';
+import { complexInfoCard, priceComponentsView } from './complex-info.js';
 import { comparisonScopeView, scopeInfo } from './comparison-scope.js';
 import { evidenceChip } from './evidence-viewer.js';
 
@@ -62,10 +63,6 @@ export function comparisonEvidenceItems(data) {
     }
   });
   return items;
-}
-
-function readableReasons(values) {
-  return [...new Set((values ?? []).map(reasonText).filter(Boolean))];
 }
 
 function scopeLabel(data) {
@@ -137,7 +134,7 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
   return `<div class="condition-bar-wrap">${bar}<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button></div>`;
 }
 
-function priceView(data) {
+function priceView(data, evidenceDetail = null) {
   const p = data.noticePrice ?? {};
   const noun = priceUnitNoun(p);
   const range = noticeRange(p);
@@ -154,9 +151,9 @@ function priceView(data) {
         const detail = evidence(refs, r.room + ' ' + label + ' 근거');
         return `<div><dt>${label}</dt><dd><strong>${esc(won(value))}</strong>${chip || detail ? `<div class="evidence-action-row">${chip}${detail}</div>` : '<small>문서 쪽수 미확인</small>'}</dd></div>`;
       }).join('')}
-      <div class="subtotal-line"><dt>소계</dt><dd>${esc(won(r.subtotalWon))}</dd></div></dl></div>`).join('')}
-    ${held.map(r => `<div class="held-room">${icon('circle-pause')}<div><strong>${esc(r.room)} · 소계 보류</strong><p>${esc(readableReasons(r.reasons).join(' ') || `같은 판본에서 ${noun}의 두 금액을 확인해야 합니다.`)}</p></div></div>`).join('')}
-    ${!range && !held.length ? `<p class="narrative">${esc(readableReasons(p.reasons).join(' ') || `같은 판본에서 ${noun}별 분양가와 필수 옵션을 확인해야 합니다.`)}</p>` : ''}
+      <div class="subtotal-line"><dt>소계</dt><dd>${esc(won(r.subtotalWon))}</dd></div></dl>${priceComponentsView(evidenceDetail, r.room, { open: confirmed.length === 1 })}</div>`).join('')}
+    ${held.map(r => `<div class="held-room">${icon('circle-pause')}<div><strong>${esc(r.room)} · 소계 보류</strong><p>${esc(priceHoldReasonTexts(r.reasons).join(' ') || `같은 판본에서 ${noun}의 두 금액을 확인해야 합니다.`)}</p></div></div>`).join('')}
+    ${!range && !held.length ? `<p class="narrative">${esc(priceHoldReasonTexts(p.reasons).join(' ') || `같은 판본에서 ${noun}별 분양가와 필수 옵션을 확인해야 합니다.`)}</p>` : ''}
     </section>`;
 }
 
@@ -221,7 +218,7 @@ const sampleScenarioLinks = [
   ['held', '확대 보류 (#sample/held)'],
 ];
 
-export function comparisonView(data, title, tradeKind = 'sale', conversationHtml = '', samplePreset = null, supplementHtml = '') {
+export function comparisonView(data, title, tradeKind = 'sale', conversationHtml = '', samplePreset = null, supplementHtml = '', evidenceDetail = null) {
   if (!data || data.contractVersion !== 'comparison/v1')
     return emptyState('circle-help', '결과를 표시할 수 없습니다.', '확인 가능한 분석 결과 형식이 필요합니다.');
   const complete = data.completeness === 'complete', partial = data.completeness === 'partial';
@@ -244,7 +241,7 @@ export function comparisonView(data, title, tradeKind = 'sale', conversationHtml
     : '';
   const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p></div>
     <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}${jumpButton}</div></header>
-    ${presetNav}${holdPanel(data)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data)}${evidenceView(data)}</aside></div></div>`;
+    ${presetNav}${holdPanel(data)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
   return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}"${conversationHtml ? ' class="comparison-workspace"' : ''}>${stage}${conversationHtml}</section>`;
 }
 
@@ -310,7 +307,7 @@ export function runView(state, conversationHtml = '', originRun = null, suppleme
       x.edition === run.input?.edition,
   );
   const title = n?.title ?? state.analyses?.find((x) => x.runId === run.runId)?.title ?? '청약 분석';
-  if (run.status === 'finished' && comparison) return comparisonView(comparison, title, state.tradeKind, conversationHtml, null, supplementHtml);
+  if (run.status === 'finished' && comparison) return comparisonView(comparison, title, state.tradeKind, conversationHtml, null, supplementHtml, state.evidenceDetail);
   const active = ['queued', 'running', 'retry_wait'].includes(run.status);
   const originLink =
     originRun && originRun.analysisId === run.analysisId && originRun.toRunId === run.runId

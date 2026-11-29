@@ -1,0 +1,55 @@
+/* 공고 PDF 핵심 정보(Q-54): 단지 주요정보 카드와 확인된 금액의 구성·교차 확인 */
+.complex-info-panel { display: grid; gap: 10px; }
+.complex-info-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.complex-info-lead, .complex-info-note { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
+.complex-info-source { justify-content: flex-start; }
+.complex-info-list { margin: 0; }
+.complex-info-list > div {
+  display: grid; grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); gap: 4px 10px;
+  padding: 7px 0; border-top: 1px solid var(--soft-line); font-size: 14px; line-height: 1.5;
+}
+.complex-info-list > div:first-child { border-top: 0; }
+.complex-info-list dt { color: var(--muted); overflow-wrap: anywhere; }
+.complex-info-list dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.complex-info-subhead { display: flex; align-items: center; gap: 7px; margin: 6px 0 0; font-size: 14px; font-weight: 650; }
+.complex-info-subhead .icon { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.complex-info-inquiry {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; margin: 4px 0 0;
+  padding: 10px 12px; border-radius: 12px; background: var(--soft); font-size: 14px;
+}
+.complex-info-inquiry span { color: var(--muted); }
+.complex-info-inquiry a, .complex-info-inquiry strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.complex-info-panel.is-empty { gap: 8px; }
+
+.price-components { margin-top: 10px; border: 1px solid var(--soft-line); border-radius: 12px; background: var(--soft); }
+.price-components > summary {
+  display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 12px; cursor: pointer;
+  list-style: none; font-size: 13px; font-weight: 600; border-radius: inherit;
+}
+.price-components > summary::-webkit-details-marker { display: none; }
+.price-components > summary .icon { width: 15px; height: 15px; flex: none; color: var(--muted); }
+.price-components > summary .icon:last-child { margin-left: auto; }
+.price-components[open] > summary .icon:last-child { transform: rotate(180deg); }
+.price-component-group { padding: 4px 12px 10px; border-top: 1px solid var(--soft-line); }
+.price-component-group h4 { margin: 8px 0 2px; font-size: 13px; }
+.price-component-group p { margin: 0 0 4px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.room-breakdown .price-component-group dl { margin: 0; }
+.room-breakdown .price-component-group dl > div { padding: 4px 0; font-size: 13px; }
+.room-breakdown .price-component-total { border-top: 1px dashed var(--line); font-weight: 600; }
+.price-crosscheck {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; padding: 8px 12px 10px;
+  border-top: 1px solid var(--soft-line); font-size: 12.5px; color: var(--verified);
+}
+.price-crosscheck > .icon { width: 15px; height: 15px; flex: none; }
+.price-crosscheck span { color: var(--foreground); }
+
+.upload-supp-alt { border: 1px solid var(--soft-line); border-radius: 14px; padding: 0 14px; }
+.upload-supp-alt > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; list-style: none;
+  font-size: 14px; font-weight: 600;
+}
+.upload-supp-alt > summary::-webkit-details-marker { display: none; }
+.upload-supp-alt > summary .icon { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.upload-supp-alt > summary .icon:last-child { margin-left: auto; }
+.upload-supp-alt[open] > summary .icon:last-child { transform: rotate(180deg); }
+.upload-supp-alt[open] { display: grid; gap: 14px; padding-bottom: 14px; }

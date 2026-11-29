@@ -561,7 +561,7 @@ for (const width of [1440, 390]) {
       await p.getByRole('region', { name: '분양권 단지별 통계' }).waitFor();
       assert.equal(await p.locator('.chart-series').last().locator('strong').innerText(), '4억 500만 원');
       assert.equal(await p.locator('[data-trade-kind=presale_right]').evaluate(e => e === document.activeElement), true);
-      assert.equal(await p.locator('.price-panel details[open]').count(), 1);
+      assert.equal(await p.locator('.price-panel .evidence-disclosure[open]').count(), 1);
       await p.getByRole('link', {name: '비교 결과', exact:true}).press('ArrowRight');
       await p.locator('.fund-total').waitFor();
       assert.equal(await p.locator('.analysis-tabs a[aria-current]').evaluate(e => e === document.activeElement), true);

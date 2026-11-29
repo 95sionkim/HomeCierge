@@ -2,6 +2,7 @@ import * as api from './client.js';
 import { esc, icon, dateText, todayKst, errorText, isoDate } from './display.js';
 import { directoryPanels, directoryView, homeView, emptyState } from './directory-view.js';
 import { analysisConditionBar, comparisonEvidenceItems, comparisonView, runView, sampleHeld } from './result-view.js';
+import { complexInfoEvidenceItems } from './complex-info.js';
 import { marketView, tradeNames } from './trade-comparison.js';
 import { createComplexDetailSheet } from './complex-detail.js';
 import { createEvidenceViewerSheet } from './evidence-viewer.js';
@@ -723,6 +724,8 @@ function render() {
               state.tradeKind,
               route.section === 'comparison' ? conversationPanel.view() : '',
               route.preset ?? null,
+              '',
+              state.evidenceDetail,
             )
           : emptyState('loader-circle', '예시 결과를 불러오고 있습니다.');
   else body = directoryView(state);
@@ -809,6 +812,10 @@ async function readRun(route, version = routeVersion) {
           analysisId: route.analysisId,
           runId: route.runId,
         });
+        // 단지 주요정보 카드와 금액 구성은 근거 응답에서 읽는다. 실패하면 카드 없이 결과를 그대로 보여 준다.
+        void loadEvidence({ analysisId: route.analysisId, runId: route.runId, account })
+          .then((detail) => { if (detail && valid()) render(); })
+          .catch(() => {});
         if (reviewFromProfile?.owner === state.session.id && reviewFromProfile.proposal.analysisId === route.analysisId &&
             reviewFromProfile.proposal.runId === route.runId) {
           profileReview.show(reviewFromProfile.proposal);
@@ -1066,7 +1073,9 @@ root.addEventListener('click', (event) => {
     if (!data || state.suspended || state.sessionProblem || state.runError) return;
     complexDetailSheet.close({ restoreFocus: false });
     const items =
-      route.section === 'funding' ? fundingPage.getEvidenceItems() : comparisonEvidenceItems(data);
+      route.section === 'funding'
+        ? fundingPage.getEvidenceItems()
+        : [...comparisonEvidenceItems(data), ...complexInfoEvidenceItems(state.evidenceDetail)];
     if (!items.length) return;
     const runContext =
       route.key === 'run' && state.session
