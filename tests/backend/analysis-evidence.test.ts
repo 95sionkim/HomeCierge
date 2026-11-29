@@ -285,6 +285,9 @@ test('GET /evidence serializes official ApplyHome links, own upload /content pat
     calls.map((c) => c.path),
     ['/rest/v1/rpc/get_analysis_comparison', '/rest/v1/analysis_input_snapshots', '/rest/v1/analysis_uploads'],
   );
+  // 단지 주요정보·금액 구성이 없는 이전 카탈로그는 빈 값으로 읽는다(읽기 호환).
+  assert.equal(body.complexInfo, null);
+  assert.deepEqual(body.priceBreakdowns, []);
 });
 
 test('GET /evidence enforces comparison_sources_permitted (403), ownership (404), and availability (409) BEFORE reading snapshots', async (t) => {
@@ -388,4 +391,162 @@ test('buildComparisonEvidenceDetail never emits external URLs for synthetic runs
   // 해시 단축 경계 검사
   assert.equal(shortenDocumentVersion(officialSha), 'sha256:97987f527a96…');
   assert.equal(shortenDocumentVersion('synthetic-v1'), 'synthetic-v1');
+});
+
+// ---- 단지 주요정보(complexInfo)와 금액 구성(priceBreakdowns), Q-54. 모든 값은 합성 자료다.
+
+const keyInfoDoc = 'applyhome:9900000001:9900000042:1:1';
+const keyInfoTarget = { houseManageNo: '9900000001', noticeNo: '9900000042', edition: 'synthetic-edition-1' };
+
+function keyInfoComplex() {
+  return {
+    status: 'confirmed',
+    evidence: { document: keyInfoDoc, version: officialSha, page: 1 },
+    fields: [
+      { key: 'housing_kind', label: '주택유형', value: '민영' },
+      { key: 'resale_restriction', label: '전매제한', value: '최초 당첨자 발표일로부터 합성 기간' },
+      { key: 'other', label: '합성 항목', value: '합성 값' },
+    ],
+    schedule: [
+      { key: 'notice_date', label: '입주자모집공고일', value: '2026.10.05.(월)', date: '2026-10-05' },
+      { key: 'document_submission', label: '서류접수', value: '2026.10.22.(목)~2026.10.23.(금)', date: null },
+    ],
+    inquiry: { label: '분양문의', value: '02-0000-0000' },
+  };
+}
+
+function keyInfoRoom() {
+  const ref = { document: keyInfoDoc, version: officialSha, page: 5, evidenceIndex: 0 };
+  return {
+    modelNo: '01', houseType: '084.0000A', room: '101동 101호', status: 'confirmed',
+    salePrice: {
+      status: 'confirmed', won: '700000000', reasons: [], evidence: [ref],
+      components: { basis: 'resupply_base_plus_resale', items: [
+        { key: 'land', won: '300000000' }, { key: 'building', won: '390000000' },
+        { key: 'base_price', won: '690000000' }, { key: 'resale_cost', won: '10000000' }] },
+    },
+    requiredOptions: {
+      status: 'confirmed', won: '10000000', reasons: [], evidence: [{ ...ref, evidenceIndex: 1 }],
+      components: { basis: 'succession_required', items: [
+        { key: 'balcony_extension', label: '발코니확장비', won: '9000000' },
+        { key: 'selected_item', label: '선택품목-합성 쿡탑', won: '1000000' }] },
+    },
+    subtotal: {
+      status: 'confirmed', won: '710000000', basis: 'sale_price_plus_required_options', reasons: [],
+      documents: [{ id: keyInfoDoc, version: officialSha }],
+      crosscheck: { kind: 'notice_grand_total', evidence: [{ document: keyInfoDoc, version: officialSha, page: 5 }] },
+    },
+  };
+}
+
+function keyInfoCatalog(mutate: (catalog: Record<string, any>) => void = () => {}) {
+  const catalog: Record<string, any> = {
+    target: { ...keyInfoTarget },
+    notice: {},
+    documents: [{
+      id: keyInfoDoc, version: officialSha, source: 'official', originCheck: 'confirmed', status: 'accepted', reasons: [],
+      ...keyInfoTarget,
+    }],
+    rooms: [keyInfoRoom()],
+    complexInfo: keyInfoComplex(),
+  };
+  mutate(catalog);
+  return catalog;
+}
+
+async function keyInfoDetail(mutate?: (catalog: Record<string, any>) => void) {
+  const base = await loadSyntheticComparison();
+  const parsed = parseComparisonSnapshot(
+    { analysisId, runId, snapshotId, rulesVersion: 'comparison-rules/v1', result: base }, analysisId, runId);
+  assert.ok(parsed);
+  const detail = buildComparisonEvidenceDetail(parsed, {
+    id: snapshotId, analysis_id: analysisId, data_origin: 'synthetic',
+    result_snapshot: { catalog: keyInfoCatalog(mutate), tradeBatches: [] },
+  }, []);
+  assert.ok(detail);
+  return detail;
+}
+
+test('evidence detail exports the notice complex info box and room price components in their strict shape', async () => {
+  const detail = await keyInfoDetail();
+  assert.deepEqual(detail.complexInfo, keyInfoComplex());
+  assert.deepEqual(detail.priceBreakdowns, [{
+    room: '101동 101호',
+    salePrice: {
+      won: '700000000', basis: 'resupply_base_plus_resale',
+      items: [
+        { key: 'land', label: null, won: '300000000' }, { key: 'building', label: null, won: '390000000' },
+        { key: 'base_price', label: null, won: '690000000' }, { key: 'resale_cost', label: null, won: '10000000' },
+      ],
+      evidence: [{ document: keyInfoDoc, version: officialSha, page: 5 }],
+    },
+    requiredOptions: {
+      won: '10000000', basis: 'succession_required',
+      items: [
+        { key: 'balcony_extension', label: '발코니확장비', won: '9000000' },
+        { key: 'selected_item', label: '선택품목-합성 쿡탑', won: '1000000' },
+      ],
+      evidence: [{ document: keyInfoDoc, version: officialSha, page: 5 }],
+    },
+    subtotalCrosscheck: { kind: 'notice_grand_total', evidence: [{ document: keyInfoDoc, version: officialSha, page: 5 }] },
+  }]);
+  const notFound = await keyInfoDetail(catalog => {
+    catalog.complexInfo = { status: 'not_found', evidence: null, fields: [], schedule: [], inquiry: null };
+  });
+  assert.deepEqual(notFound.complexInfo, { status: 'not_found', evidence: null, fields: [], schedule: [], inquiry: null });
+});
+
+test('evidence detail drops malformed or unverifiable complex info instead of showing it', async () => {
+  const cases: Array<[string, (info: Record<string, any>, catalog: Record<string, any>) => void]> = [
+    ['control character', info => { info.fields[0].value = '민영\u0007'; }],
+    ['line separator', info => { info.schedule[0].label = '공고\u2028일'; }],
+    ['outer whitespace', info => { info.fields[0].value = ' 민영'; }],
+    ['value over 400', info => { info.fields[0].value = '가'.repeat(401); }],
+    ['unknown field key', info => { info.fields[0].key = 'housing'; }],
+    ['unknown schedule key', info => { info.schedule[0].key = 'notice'; }],
+    ['impossible date', info => { info.schedule[0].date = '2026-02-30'; }],
+    ['extra key', info => { info.note = 'x'; }],
+    ['inquiry too long', info => { info.inquiry.value = '0'.repeat(41); }],
+    ['evidence from another document', info => { info.evidence.document = 'applyhome:9900000001:9900000042:9:9'; }],
+    ['evidence page zero', info => { info.evidence.page = 0; }],
+    ['rejected document', (_info, catalog) => { catalog.documents[0].status = 'rejected'; }],
+    ['unverified origin', (_info, catalog) => { catalog.documents[0].originCheck = 'unverified'; }],
+    ['other notice round', (_info, catalog) => { catalog.documents[0].edition = 'synthetic-edition-0'; }],
+    ['not_found with values', info => { info.status = 'not_found'; }],
+    ['partial without values', info => { info.status = 'partial'; info.fields = []; info.schedule = []; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const detail = await keyInfoDetail(catalog => mutate(catalog.complexInfo, catalog));
+    assert.equal(detail.complexInfo, null, label);
+  }
+});
+
+test('evidence detail keeps price components only when they match the comparison and add up', async () => {
+  const cases: Array<[string, (room: Record<string, any>) => void, 'salePrice' | 'requiredOptions' | 'subtotalCrosscheck']> = [
+    ['resupply base mismatch', room => { room.salePrice.components.items[2].won = '690000001'; }, 'salePrice'],
+    ['A+B mismatch', room => { room.salePrice.components.items[3].won = '10000001'; }, 'salePrice'],
+    ['different amount than comparison', room => { room.salePrice.won = '700000001'; }, 'salePrice'],
+    ['unknown basis', room => { room.salePrice.components.basis = 'guess'; }, 'salePrice'],
+    ['option label with newline', room => { room.requiredOptions.components.items[0].label = '발코니\n확장'; }, 'requiredOptions'],
+    ['option sum mismatch', room => { room.requiredOptions.components.items[1].won = '1000001'; }, 'requiredOptions'],
+    ['evidence outside accepted documents', room => { room.requiredOptions.evidence[0].document = 'other-doc'; }, 'requiredOptions'],
+    ['crosscheck outside subtotal documents', room => { room.subtotal.crosscheck.evidence[0].document = 'other-doc'; }, 'subtotalCrosscheck'],
+    ['crosscheck unknown kind', room => { room.subtotal.crosscheck.kind = 'guess'; }, 'subtotalCrosscheck'],
+  ];
+  for (const [label, mutate, key] of cases) {
+    const detail = await keyInfoDetail(catalog => mutate(catalog.rooms[0]));
+    assert.equal(detail.priceBreakdowns.length, 1, label);
+    assert.equal(detail.priceBreakdowns[0]![key], null, label);
+  }
+  // 다른 주택형·동명 호실 중복·보류 호실은 내보내지 않는다.
+  const otherModel = await keyInfoDetail(catalog => { catalog.rooms[0].modelNo = '02'; });
+  assert.deepEqual(otherModel.priceBreakdowns, []);
+  const duplicated = await keyInfoDetail(catalog => { catalog.rooms.push(keyInfoRoom()); });
+  assert.deepEqual(duplicated.priceBreakdowns, []);
+  const withoutComponents = await keyInfoDetail(catalog => {
+    delete catalog.rooms[0].salePrice.components;
+    delete catalog.rooms[0].requiredOptions.components;
+    delete catalog.rooms[0].subtotal.crosscheck;
+  });
+  assert.deepEqual(withoutComponents.priceBreakdowns, []);
 });

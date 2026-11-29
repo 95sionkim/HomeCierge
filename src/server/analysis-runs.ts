@@ -108,6 +108,46 @@ export type EvidenceTradeObservation = {
   identifiers: Record<string, string>;
 };
 
+export type EvidencePageRef = { document: string; version: string; page: number };
+
+const complexFieldKeys = [
+  'housing_kind', 'regulated_area', 'residence_requirement', 'eligibility', 'rewin_restriction',
+  'resale_restriction', 'residence_obligation', 'price_cap', 'land_type', 'other',
+] as const;
+const complexScheduleKeys = [
+  'first_notice_date', 'notice_date', 'special_supply', 'first_priority', 'second_priority', 'general_supply',
+  'application', 'winner_announcement', 'document_submission', 'contract', 'other',
+] as const;
+
+// 공고 첫머리 '단지 주요정보'(Q-54). 원문을 다듬은 값이며 해석·축약하지 않는다. date는 확실히 읽힌 날짜만 ISO.
+export type EvidenceComplexInfo = {
+  status: 'confirmed' | 'partial' | 'not_found';
+  evidence: EvidencePageRef | null;
+  fields: Array<{ key: typeof complexFieldKeys[number]; label: string; value: string }>;
+  schedule: Array<{ key: typeof complexScheduleKeys[number]; label: string; value: string; date: string | null }>;
+  inquiry: { label: string; value: string } | null;
+};
+
+const saleComponentBases = ['resupply_base_plus_resale', 'land_building_resale', 'land_building_vat', 'land_building'] as const;
+const optionComponentBases = ['succession_required', 'option_table'] as const;
+const saleComponentKeys = ['land', 'building', 'vat', 'base_price', 'resale_cost'] as const;
+const optionComponentKeys = ['balcony_extension', 'selected_item', 'other_option'] as const;
+
+export type EvidencePriceComponents = {
+  won: string;
+  basis: typeof saleComponentBases[number] | typeof optionComponentBases[number];
+  items: Array<{ key: typeof saleComponentKeys[number] | typeof optionComponentKeys[number]; label: string | null; won: string }>;
+  evidence: EvidencePageRef[];
+};
+
+// 확인된 호실·가격 구간의 금액 구성과 공고 '분양가 총액' 교차 확인(Q-54). 비교 결과의 확인 호실에만 붙인다.
+export type EvidencePriceBreakdown = {
+  room: string;
+  salePrice: EvidencePriceComponents | null;
+  requiredOptions: EvidencePriceComponents | null;
+  subtotalCrosscheck: { kind: 'notice_grand_total'; evidence: EvidencePageRef[] } | null;
+};
+
 export type ComparisonEvidenceDetail = {
   contractVersion: 'comparison-evidence-detail/v1';
   analysisId: string;
@@ -117,6 +157,8 @@ export type ComparisonEvidenceDetail = {
   noticeLink: string | null;
   documents: EvidenceDocumentDetail[];
   tradeObservations: EvidenceTradeObservation[];
+  complexInfo: EvidenceComplexInfo | null;
+  priceBreakdowns: EvidencePriceBreakdown[];
 };
 
 const officialDocIdPattern = /^applyhome:([0-9]{10}):([0-9]{10}):([0-9]{1,20}):([0-9]{1,20})$/;
@@ -131,6 +173,31 @@ const tradeIdentifierAllowlist = [
   'aptNm', 'aptSeq', 'aptDong', 'sggCd', 'sggNm', 'umdCd', 'umdNm',
   'jibun', 'bonbun', 'bubun', 'roadNm', 'roadNmBonbun', 'roadNmBubun',
 ] as const;
+
+// 앞뒤 공백·제어문자·줄 구분 문자가 없는 1..max 글자(카탈로그 DB 검증과 같은 규칙).
+function cleanText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string' || value.length < 1 || [...value].length > max || value !== value.trim()) return null;
+  return /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) ? null : value;
+}
+
+function isIsoDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function hasKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(value);
+  return own.length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function isWonText(value: unknown): value is string {
+  return typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value);
+}
+
+function oneOf<T extends string>(list: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (list as readonly string[]).includes(value);
+}
 
 function nonEmptyText(value: unknown): string | null {
   if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
@@ -264,6 +331,140 @@ function collectReferencedTradeLocators(result: ComparisonSnapshot['result']): S
     }
   }
   return keys;
+}
+
+function pageRef(value: unknown): EvidencePageRef | null {
+  if (!isRecord(value) || typeof value.document !== 'string' || !value.document
+    || typeof value.version !== 'string' || !value.version
+    || typeof value.page !== 'number' || !Number.isSafeInteger(value.page) || value.page < 1) return null;
+  return { document: value.document, version: value.version, page: value.page };
+}
+
+const docKey = (document: string, version: string) => `${document}\0${version}`;
+
+// 카탈로그 DB 검증(private.ingestion_v0_complex_info)과 같은 형태만 내보낸다. 어긋나면 표시하지 않는다(null).
+function readComplexInfo(raw: unknown, sourceDocs: Set<string>): EvidenceComplexInfo | null {
+  if (!isRecord(raw) || !hasKeys(raw, ['status', 'evidence', 'fields', 'schedule', 'inquiry'])) return null;
+  const { status, fields, schedule, inquiry } = raw;
+  if ((status !== 'confirmed' && status !== 'partial' && status !== 'not_found')
+    || !Array.isArray(fields) || !Array.isArray(schedule) || fields.length > 40 || schedule.length > 24) return null;
+  if (status === 'not_found') {
+    return raw.evidence === null && inquiry === null && fields.length === 0 && schedule.length === 0
+      ? { status, evidence: null, fields: [], schedule: [], inquiry: null } : null;
+  }
+  const evidence = isRecord(raw.evidence) && hasKeys(raw.evidence, ['document', 'version', 'page'])
+    ? pageRef(raw.evidence) : null;
+  if (!evidence || !sourceDocs.has(docKey(evidence.document, evidence.version))) return null;
+  const outFields: EvidenceComplexInfo['fields'] = [];
+  for (const entry of fields) {
+    if (!isRecord(entry) || !hasKeys(entry, ['key', 'label', 'value']) || !oneOf(complexFieldKeys, entry.key)) return null;
+    const label = cleanText(entry.label, 80);
+    const value = cleanText(entry.value, 400);
+    if (!label || !value) return null;
+    outFields.push({ key: entry.key, label, value });
+  }
+  const outSchedule: EvidenceComplexInfo['schedule'] = [];
+  for (const entry of schedule) {
+    if (!isRecord(entry) || !hasKeys(entry, ['key', 'label', 'value', 'date']) || !oneOf(complexScheduleKeys, entry.key)
+      || (entry.date !== null && !isIsoDate(entry.date))) return null;
+    const label = cleanText(entry.label, 80);
+    const value = cleanText(entry.value, 400);
+    if (!label || !value) return null;
+    outSchedule.push({ key: entry.key, label, value, date: entry.date as string | null });
+  }
+  if (!outFields.length && !outSchedule.length) return null;
+  let outInquiry: EvidenceComplexInfo['inquiry'] = null;
+  if (inquiry !== null) {
+    if (!isRecord(inquiry) || !hasKeys(inquiry, ['label', 'value'])) return null;
+    const label = cleanText(inquiry.label, 40);
+    const value = cleanText(inquiry.value, 40);
+    if (!label || !value) return null;
+    outInquiry = { label, value };
+  }
+  return { status, evidence, fields: outFields, schedule: outSchedule, inquiry: outInquiry };
+}
+
+// 확인된 금액의 구성. 비교 결과의 같은 호실 금액과 같고 항목 합계(재공급은 A 구성·A+B)가 맞을 때만 내보낸다.
+function readPriceComponents(
+  item: 'sale_price' | 'required_options', part: unknown, expectedWon: unknown, acceptedDocs: Set<string>,
+): EvidencePriceComponents | null {
+  if (!isRecord(part) || part.status !== 'confirmed' || !isWonText(part.won) || part.won !== expectedWon
+    || !isRecord(part.components) || !hasKeys(part.components, ['basis', 'items'])) return null;
+  const { basis, items } = part.components;
+  const sale = item === 'sale_price';
+  if (!(sale ? oneOf(saleComponentBases, basis) : oneOf(optionComponentBases, basis))
+    || !Array.isArray(items) || items.length < 1 || items.length > 12) return null;
+  const out: EvidencePriceComponents['items'] = [];
+  const amounts = new Map<string, bigint>();
+  let total = 0n;
+  for (const entry of items) {
+    if (!isRecord(entry) || !isWonText(entry.won)) return null;
+    if (sale) {
+      if (!hasKeys(entry, ['key', 'won']) || !oneOf(saleComponentKeys, entry.key) || amounts.has(entry.key)) return null;
+      out.push({ key: entry.key, label: null, won: entry.won });
+    } else {
+      const label = cleanText(entry.label, 80);
+      if (!hasKeys(entry, ['key', 'label', 'won']) || !oneOf(optionComponentKeys, entry.key) || !label) return null;
+      out.push({ key: entry.key, label, won: entry.won });
+    }
+    amounts.set(String(entry.key), BigInt(entry.won));
+    total += BigInt(entry.won);
+  }
+  const won = BigInt(part.won);
+  const get = (key: string) => amounts.get(key) ?? 0n;
+  const sumsOk = !sale ? total === won
+    : basis === 'resupply_base_plus_resale'
+      ? ['land', 'building', 'base_price', 'resale_cost'].every(key => amounts.has(key))
+        && get('land') + get('building') + get('vat') === get('base_price') && get('base_price') + get('resale_cost') === won
+      : amounts.has('land') && amounts.has('building') && !amounts.has('base_price') && total === won;
+  if (!sumsOk) return null;
+  const evidence = (Array.isArray(part.evidence) ? part.evidence : []).map(pageRef)
+    .filter((ref): ref is EvidencePageRef => !!ref && acceptedDocs.has(docKey(ref.document, ref.version)));
+  if (!evidence.length) return null;
+  return { won: part.won, basis: basis as EvidencePriceComponents['basis'], items: out, evidence };
+}
+
+function readSubtotalCrosscheck(subtotal: unknown, expectedWon: unknown): EvidencePriceBreakdown['subtotalCrosscheck'] {
+  if (!isRecord(subtotal) || subtotal.status !== 'confirmed' || subtotal.won !== expectedWon
+    || !isRecord(subtotal.crosscheck) || !hasKeys(subtotal.crosscheck, ['kind', 'evidence'])
+    || subtotal.crosscheck.kind !== 'notice_grand_total' || !Array.isArray(subtotal.crosscheck.evidence)
+    || !Array.isArray(subtotal.documents)) return null;
+  const allowed = new Set(subtotal.documents.filter(isRecord)
+    .filter(ref => typeof ref.id === 'string' && typeof ref.version === 'string')
+    .map(ref => docKey(ref.id as string, ref.version as string)));
+  const refs = subtotal.crosscheck.evidence.map(pageRef);
+  if (!refs.length || refs.length > 8 || refs.some(ref => !ref || !allowed.has(docKey(ref.document, ref.version)))) return null;
+  return { kind: 'notice_grand_total', evidence: refs as EvidencePageRef[] };
+}
+
+function readPriceBreakdowns(
+  result: ComparisonSnapshot['result'], catalog: Record<string, unknown> | null, acceptedDocs: Set<string>,
+): EvidencePriceBreakdown[] {
+  const target = isRecord(result.target) ? result.target : null;
+  const price = isRecord(result.noticePrice) ? result.noticePrice : null;
+  if (!catalog || !target || !price || !Array.isArray(price.confirmedRooms) || !Array.isArray(catalog.rooms)) return [];
+  const own = new Map<string, Record<string, unknown> | null>();
+  for (const row of catalog.rooms) {
+    if (!isRecord(row) || row.modelNo !== target.modelNo || row.houseType !== target.houseType
+      || typeof row.room !== 'string') continue;
+    own.set(row.room, own.has(row.room) ? null : row);  // 같은 이름의 호실이 둘이면 어느 쪽인지 단정하지 않는다
+  }
+  const out: EvidencePriceBreakdown[] = [];
+  const seen = new Set<string>();
+  for (const room of price.confirmedRooms) {
+    if (!isRecord(room) || typeof room.room !== 'string' || seen.has(room.room)) continue;
+    seen.add(room.room);
+    const row = own.get(room.room);
+    if (!row || row.status !== 'confirmed') continue;
+    const entry: EvidencePriceBreakdown = {
+      room: room.room,
+      salePrice: readPriceComponents('sale_price', row.salePrice, room.salePriceWon, acceptedDocs),
+      requiredOptions: readPriceComponents('required_options', row.requiredOptions, room.requiredOptionsWon, acceptedDocs),
+      subtotalCrosscheck: readSubtotalCrosscheck(row.subtotal, room.subtotalWon),
+    };
+    if (entry.salePrice || entry.requiredOptions || entry.subtotalCrosscheck) out.push(entry);
+  }
+  return out;
 }
 
 export type SnapshotEvidenceRow = {
@@ -454,6 +655,21 @@ export function buildComparisonEvidenceDetail(
     }
   }
 
+  // 단지 주요정보·금액 구성은 같은 공고·회차에서 출처를 확인한 공식·업로드 판본의 값만 내보낸다(Q-48·Q-54).
+  const catalogTarget = catalog && isRecord(catalog.target) ? catalog.target : null;
+  const sourceDocs = new Set<string>();
+  const acceptedDocs = new Set<string>();
+  if (catalog && catalogTarget && Array.isArray(catalog.documents)) {
+    for (const doc of catalog.documents) {
+      if (!isRecord(doc) || typeof doc.id !== 'string' || typeof doc.version !== 'string'
+        || (doc.source !== 'official' && doc.source !== 'upload') || doc.originCheck !== 'confirmed'
+        || doc.houseManageNo !== catalogTarget.houseManageNo || doc.noticeNo !== catalogTarget.noticeNo
+        || doc.edition !== catalogTarget.edition || doc.status === 'rejected') continue;
+      sourceDocs.add(docKey(doc.id, doc.version));
+      if (doc.status === 'accepted') acceptedDocs.add(docKey(doc.id, doc.version));
+    }
+  }
+
   return {
     contractVersion: 'comparison-evidence-detail/v1',
     analysisId: snapshot.analysisId,
@@ -463,6 +679,8 @@ export function buildComparisonEvidenceDetail(
     noticeLink: safeOfficialNoticeLink(notice?.link, snapshot.result.dataOrigin),
     documents,
     tradeObservations,
+    complexInfo: catalog && 'complexInfo' in catalog ? readComplexInfo(catalog.complexInfo, sourceDocs) : null,
+    priceBreakdowns: readPriceBreakdowns(snapshot.result, catalog, acceptedDocs),
   };
 }
 
