@@ -1,6 +1,10 @@
 # 홈시어지 대화형 디자인 시안
 
-현재 선택한 기준: **[와이어프레임 v1.0 · Aurora](WIREFRAME-V1.md)**.
+최신 레이아웃 검토안: **[v1.1 단독 HTML](homecierge-guided.html)** · [흐름·버튼·옵션 검토](../docs/conversation-layout-review.md). 생성 명령은 `node scripts/export_conversation_design.mjs --guided`입니다.
+
+![v1.1 단일 대화 본문과 검토 항목 배치](layout-review-preview.png)
+
+현재 선택한 디자인 기준: **[와이어프레임 v1.0 · Aurora](WIREFRAME-V1.md)**.
 
 캐릭터의 Periwinkle 컬러를 적용한 21개 화면이다. PRD v1.2와 사용자 제공 Understand → Find → Verify → Explain → Alert 구성도를 기준으로 만들었다. Alert는 정기 탐색·알림의 **확장 제안**이며 실제 발송을 하지 않는다. 모든 자료는 합성 예시이고 실제 인증·AI·외부 API를 실행하지 않는다.
 
