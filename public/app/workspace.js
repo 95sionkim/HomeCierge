@@ -22,6 +22,7 @@ import { createChatHome } from './chat-home.js';
 import { createChatView } from './chat-view.js';
 import { reportExample } from '/vendor/planning-example.js';
 import { mascot } from './mascot.js';
+import { analysisJourney, nextStep, reviewSections, selectionSummary, tabGuide } from './analysis-guide.js';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#workspace-dialog');
@@ -285,7 +286,9 @@ const conditionEditor = createConditionEditor({
     return conversationPanel.submitConditionEdit({ conditions, message });
   },
 });
-const resultSections = { comparison: '비교 결과', funding: '호실 자금표', law: '법령 근거', news: '지역 뉴스', commute: '출퇴근 경로', report: '보고서' };
+// 검토 탭 이름·순서는 analysis-guide.js가 정한다. 문서 제목은 각 화면의 제목을 그대로 쓴다.
+const resultSections = reviewSections;
+const referenceTitles = { law: '법령 근거', news: '지역 뉴스', commute: '출퇴근 경로' };
 const navs = [
   ['home', 'house', '채팅 홈'],
   ['notices', 'calendar-days', '오늘의 청약'],
@@ -796,11 +799,25 @@ function render() {
     const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, {
       canEdit: canEditConditions, regionChip: route.key === 'run' ? analysisRegionChip(comparison || lookup?.data) : '',
     });
-    body = `<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>` + body;
+    // 시안 v1.1: 단계 표시와 선택 요약 → 고정되는 조건 바·검토 탭 → 탭 머리(캐릭터·질문) → 본문 → 다음 행동 → 비교 대화.
+    const summaryData = state.runError ? null : comparison || lookup?.data || null;
+    const input = state.run?.input ?? null;
+    const target = summaryData?.target;
+    const ids = target?.noticeNo ? target : input;
+    const noticeIndex = ids?.noticeNo ? state.directory?.notices?.findIndex(n => n.noticeNo === ids.noticeNo &&
+      (!ids.houseManageNo || n.houseManageNo === ids.houseManageNo) && (!ids.edition || n.edition === ids.edition)) ?? -1 : -1;
+    const title = state.analyses?.find(a => a.analysisId === route.analysisId)?.title ?? '';
+    const head = `<div class="analysis-head">${analysisJourney(route.section)}${selectionSummary({ data: summaryData, input, title, noticeIndex: noticeIndex >= 0 ? noticeIndex : null })}</div>`;
+    const guide = state.runError ? '' : tabGuide(route.section, comparison);
+    const next = state.runError ? '' : nextStep(route.section, base);
+    const slot = '<div id="conversation-panel-slot">';
+    if (next && body.includes(slot)) body = body.replace(slot, () => next + slot);
+    else body += next;
+    body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>${guide}` + body;
   }
   root.innerHTML = shell(body, route);
   document.title =
-    (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? resultSections[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
+    (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
       route.key
     ] ?? '오늘의 청약') + ' | HomeCierge';
   if (searchFocus) {

@@ -302,46 +302,37 @@ for (const width of [1440, 390]) {
       await page.getByText('이전 대화가 더 있습니다. 이 실행의 최근 대화를 표시합니다.').waitFor();
       await page.getByText('기존 질문입니다', { exact: true }).waitFor();
 
-      // S-05 §4·§7.6: 데스크톱은 왼쪽 --chat-width(420px) 대화 + 오른쪽 결과, 모바일은 결과 우선 + '대화로 질문하기' 점프.
+      // 시안 v1.1(디자인 적용 2026-11-30): 모든 너비에서 결과 본문 → 다음 행동 → 하단 비교 대화 순서이며,
+      // 결과 머리의 '대화로 질문하기'로 하단 입력란에 바로 간다(주소는 바뀌지 않는다).
       const stageBox = await page.locator('.comparison-stage').boundingBox();
       const convBox = await page.locator('.conversation-panel').boundingBox();
-      assert.ok(stageBox && convBox);
+      const nextBox = await page.locator('.comparison-workspace > .next-step').boundingBox();
+      assert.ok(stageBox && convBox && nextBox);
+      assert.ok(nextBox.y >= stageBox.y + stageBox.height - 2, 'next action must follow the comparison result');
+      assert.ok(convBox.y >= nextBox.y + nextBox.height - 2, 'conversation panel must sit below the next action');
+      assert.ok(Math.abs(convBox.x - stageBox.x) <= 1 && Math.abs(convBox.width - stageBox.width) <= 1,
+        'bottom conversation panel spans the same column as the result');
       if (width === 1440) {
-        assert.ok(
-          convBox.x + convBox.width <= stageBox.x + 1,
-          'desktop conversation panel must sit to the left of the comparison result',
-        );
-        assert.equal(Math.round(convBox.width), 420, 'desktop conversation panel must use --chat-width (420px)');
-        assert.equal(await page.locator('.conv-jump-btn').isVisible(), false);
-
-        // 1440px 펼친 레일에서도 왼쪽 대화 순서와 가로 넘침 없음을 유지한다.
+        // 펼친 레일과 1280px 최소 데스크톱 너비에서도 같은 순서와 가로 넘침 없음을 유지한다.
         await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
         assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'true');
-        const expandedStage = await page.locator('.comparison-stage').boundingBox();
-        const expandedConv = await page.locator('.conversation-panel').boundingBox();
-        assert.ok(expandedConv.x + expandedConv.width <= expandedStage.x + 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-
-        // 1280px 최소 데스크톱 너비에서 접힌 레일(420px)과 펼친 레일 모두 가로 넘침 없이 동작한다.
         await page.setViewportSize({ width: 1280, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
         const stage1280 = await page.locator('.comparison-stage').boundingBox();
         const conv1280 = await page.locator('.conversation-panel').boundingBox();
-        assert.ok(conv1280.x + conv1280.width <= stage1280.x + 1);
-        assert.equal(Math.round(conv1280.width), 420);
+        assert.ok(conv1280.y >= stage1280.y + stage1280.height - 2);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.setViewportSize({ width: 1440, height: 900 });
-      } else {
-        assert.ok(convBox.y >= stageBox.y + stageBox.height - 2, 'mobile conversation panel must stack below result');
-        const jump = page.getByRole('button', { name: '대화로 질문하기', exact: true });
-        await jump.waitFor();
-        const hashBefore = await page.evaluate(() => location.hash);
-        await jump.focus();
-        await jump.press('Enter');
-        assert.equal(await page.evaluate(() => location.hash), hashBefore);
-        assert.equal(await page.locator('#conversation-input').evaluate((el) => el === document.activeElement), true);
       }
+      const jump = page.getByRole('button', { name: '대화로 질문하기', exact: true });
+      await jump.waitFor();
+      const hashBefore = await page.evaluate(() => location.hash);
+      await jump.focus();
+      await jump.press('Enter');
+      assert.equal(await page.evaluate(() => location.hash), hashBefore);
+      assert.equal(await page.locator('#conversation-input').evaluate((el) => el === document.activeElement), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
       // 예시 버튼 클릭은 자동 전송하지 않고 입력란만 채우고 포커스를 둔다.
@@ -691,9 +682,11 @@ for (const width of [1440, 390]) {
 
       // 로그인 버튼으로 바로 로그인 대화상자 열기
       if (width === 1440) {
+        // 하단 대화: 첫 화면의 '대화로 질문하기'에서 전송 버튼까지 한 화면에 들어온다.
         await page.evaluate(() => window.scrollTo(0, 0));
+        await page.getByRole('button', { name: '대화로 질문하기', exact: true }).click();
         const sendBox = await page.locator('#conversation-send-btn').boundingBox();
-        assert.ok(sendBox && sendBox.y + sendBox.height <= 844, 'the full composer must fit below the comparison tabs');
+        assert.ok(sendBox && sendBox.y >= 0 && sendBox.y + sendBox.height <= 844, 'the full composer must be reachable from the jump button');
       }
       await preview.getByRole('button', { name: '로그인하고 내 분석 열기' }).click();
       await page.locator('dialog[open] #auth-email').waitFor();

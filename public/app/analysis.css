@@ -38,7 +38,7 @@
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
   }
 }
-.analysis-shell .content { max-width: 1536px; padding-inline: clamp(16px, 2vw, 24px); }
+.analysis-shell .content { max-width: 1240px; padding-inline: clamp(16px, 2vw, 24px); }
 .analysis-context {
   position: sticky; top: var(--topbar-h); z-index: 2; background: var(--canvas);
   padding-top: 8px; margin-top: -8px; margin-bottom: 24px;
@@ -86,11 +86,13 @@
 .condition-detail { border-top: 1px solid var(--line); padding: 14px 20px; display: flex; gap: 12px 28px; flex-wrap: wrap; }
 .condition-detail dd { font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .panel-title > .icon { color: var(--muted); width: 19px; height: 19px; flex: none; }
-.analysis-context .analysis-tabs { margin: 0; gap: 24px; }
-.analysis-context .analysis-tabs a { display: flex; align-items: center; min-height: 46px; padding: 0 2px; }
+.analysis-context .analysis-tabs { margin: 0; gap: 26px; overflow-x: auto; scrollbar-width: none; }
+.analysis-context .analysis-tabs::-webkit-scrollbar { display: none; }
+.analysis-context .analysis-tabs a { display: flex; align-items: center; min-height: 46px; padding: 0 2px; white-space: nowrap; }
+.analysis-context .analysis-tabs a[aria-current] { box-shadow: inset 0 -2px #7a63d2; }
 .result-heading { justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .result-heading .tag-row { margin: 0; flex-wrap: wrap; }
-.conv-jump-btn { display: none; }
+.conv-jump-btn { display: inline-flex; }
 .comparison-layout { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(275px, 29%); gap: 20px; }
 .comparison-layout > *, .comparison-layout .panel { min-width: 0; }
 .comparison-layout .panel, [data-result-status] .hold-panel { padding: clamp(16px, 1.6vw, 24px); border-radius: 20px; }
@@ -263,15 +265,16 @@
 .collection-disclosure li small { font-size: 12px; color: var(--muted); }
 
 /* S-05 §4·§7.6: 데스크톱은 왼쪽 --chat-width(420px) 대화 + 오른쪽 비교 결과, 좁은 화면은 결과 우선 */
+/* 시안 v1.1: 결과 본문 → 다음 행동 → 하단 비교 대화의 한 줄 흐름(모든 너비). */
 .comparison-workspace {
-  display: grid;
-  grid-template-columns: var(--chat-width, 420px) minmax(0, 1fr);
-  grid-template-areas: 'chat stage';
+  display: flex;
+  flex-direction: column;
   gap: 20px;
-  align-items: start;
+}
+.comparison-workspace > .next-step {
+  margin: 0;
 }
 .comparison-stage {
-  grid-area: stage;
   min-width: 0;
   container-type: inline-size;
 }
@@ -281,16 +284,12 @@
   }
 }
 #conversation-panel-slot {
-  grid-area: chat;
   min-width: 0;
-  position: sticky;
-  top: 124px;
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
 }
 .conversation-panel {
   display: flex;
   flex-direction: column;
-  /* 조건 바와 결과 탭 아래에서도 전송 버튼까지 첫 화면에 들어간다. */
-  max-height: max(330px, calc(100dvh - 250px));
   padding: 0;
   border-radius: 20px;
   background: var(--card);
@@ -338,6 +337,7 @@
 .conv-thread {
   flex: 1 1 auto;
   min-height: 72px;
+  max-height: 440px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 16px 18px;
@@ -799,4 +799,235 @@
   .conv-diff-row {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 시안 v1.1 분석 머리: 단계 표시 → 선택 요약. 탭 머리(캐릭터·현재 질문)와 다음 행동. */
+.analysis-head {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.analysis-journey {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 44px;
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.analysis-journey li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.analysis-journey li + li::before {
+  content: '';
+  position: absolute;
+  left: -32px;
+  width: 20px;
+  height: 1px;
+  background: #d9dbe8;
+}
+.journey-num {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  background: #f0f1f8;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.analysis-journey .done .journey-num {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.analysis-journey .current {
+  color: var(--primary);
+  font-weight: 700;
+}
+.analysis-journey .current .journey-num {
+  background: var(--action-gradient);
+  color: var(--primary-foreground);
+  box-shadow: 0 3px 9px #7762de29;
+}
+.selection-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.selection-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 12px;
+  background: var(--ai-soft);
+  color: var(--primary);
+}
+.selection-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.selection-copy > strong {
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.selection-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.selection-meta .code {
+  font-size: 12px;
+}
+.selection-area,
+.selection-price {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.selection-price small,
+.selection-supply small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.selection-price.is-unverified {
+  color: var(--muted);
+}
+.selection-change {
+  flex: none;
+}
+.tab-guide {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 2px 0 22px;
+}
+.tab-guide-speaker {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.tab-guide-question {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: -0.03em;
+  word-break: keep-all;
+}
+.tab-guide-detail {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--muted);
+  word-break: keep-all;
+}
+.next-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin: 24px 0 0;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--ai-soft);
+  border: 1px solid var(--lavender-line);
+}
+.next-step > span {
+  font-size: 14px;
+  color: var(--muted);
+}
+.next-step-action {
+  min-height: 44px;
+}
+@media (max-width: 760px) {
+  .analysis-journey {
+    justify-content: space-between;
+    gap: 6px;
+    padding: 12px;
+  }
+  .analysis-journey li + li::before {
+    display: none;
+  }
+  .analysis-journey li:not(.current) .journey-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* 좁은 화면: 주택형 표기·공급면적은 조건 바와 자료 근거에 있으므로 요약에서는 평형·가격만 보인다. */
+  .analysis-head {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .analysis-journey {
+    padding: 8px 10px;
+  }
+  .selection-summary {
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .selection-icon,
+  .selection-type,
+  .selection-supply {
+    display: none;
+  }
+  .selection-copy > strong {
+    font-size: 15px;
+  }
+  .selection-change {
+    min-height: 28px;
+    margin: -2px -4px 0 0;
+  }
+  .tab-guide {
+    gap: 10px;
+    margin: 0 0 16px;
+  }
+  .tab-guide-mascot {
+    width: 44px;
+    height: 44px;
+  }
+  .tab-guide-question {
+    font-size: 18px;
+  }
+  .tab-guide-detail {
+    font-size: 13px;
+  }
+  .next-step-action {
+    width: 100%;
+    justify-content: center;
+  }
+}
+/* 선택 요약이 단지명을 보여 주므로 결과 머리의 단지명은 한 단계 작게 둔다(화면당 h1 하나는 유지). */
+.comparison-stage .result-heading h1 {
+  font-size: 24px;
 }
