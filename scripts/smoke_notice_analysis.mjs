@@ -76,6 +76,15 @@ export async function checkNoticeAnalysis({ config, accounts, admin, requestApi,
   check(retried.runId === second.runId && retried.analysisId === second.analysisId && second.analysisId !== id,
     'be11_workspace_atomic_retry');
   check(second.status === 'queued' && second.runId !== run.runId, 'be11_new_selection_attempt');
+  // Q-54: 새 분석 제목은 게시 공고 목록의 단지명이고, 최근 분석 목록은 같은 제목과 모델을 돌려준다.
+  const titled = result(await owner.client.from('analyses').select('title').eq('id', second.analysisId).single(),
+    'be11_workspace_title_read');
+  check(titled.title === notice.title, 'be11_workspace_complex_title');
+  const recent = result(await owner.client.rpc('list_recent_analyses', { p_limit: 30 }), 'be11_recent_analyses');
+  check(Array.isArray(recent) && recent.some(row => row.analysisId === second.analysisId && row.runId === second.runId
+    && row.title === notice.title && row.modelNo === '01'), 'be11_recent_analyses_title');
+  check(result(await peer.client.rpc('list_recent_analyses', { p_limit: 30 }), 'be11_peer_recent_analyses')
+    .every(row => row.analysisId !== second.analysisId), 'be11_recent_analyses_owner_only');
   check((await runWorker(second.runId, 'missing')).status === 'failed', 'be11_missing_model_failed');
   const missing = await (await requestApi('/api/v1/analyses/' + second.analysisId + '/runs/' + second.runId, { headers: headers(owner) })).json();
   check(missing.status === 'failed' && missing.errorCode === 'notice_selection_unverified' && missing.snapshotId === null,

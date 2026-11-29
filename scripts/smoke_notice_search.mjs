@@ -18,7 +18,9 @@ export async function checkNoticeSearch({ config, accounts, admin, requestApi, c
       { source: 'applyhome_apt', status: 'complete' }, { source: 'applyhome_remainder', status: 'complete' }] },
     notices: [base, { ...base, houseManageNo: '9900000011', noticeNo: '9900000011', kind: 'resupply',
       inventoryComplete: false, models: [], sourceIds: ['applyhome_remainder'], reasonCodes: [] }] };
-  const conditions = { regionCodes: ['99999'], budgetMaxWon: '710000000', supplyArea: { unit: 'm2', min: '110', max: '110' } };
+  // Q-53: 희망 면적은 주거전용면적 평형 범위다(084.0000A -> 84㎡형). 공급면적 110㎡는 판정에 쓰지 않는다.
+  const conditions = { regionCodes: ['99999'], budgetMaxWon: '710000000',
+    exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 84 } };
   const search = (account, body = conditions) => requestApi('/api/v1/notices/search', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(account ? { Authorization: 'Bearer ' + account.accessToken } : {}) },
     body: JSON.stringify(body),
@@ -57,6 +59,11 @@ export async function checkNoticeSearch({ config, accounts, admin, requestApi, c
   }
   const budget = await search(accounts[0], { ...conditions, budgetMaxWon: '709999999' });
   check(budget.status === 200 && (await budget.json()).counts.matched === 0, 'be07_exact_budget_boundary');
+  const otherClass = await search(accounts[0], { ...conditions, exclusiveArea: { basis: 'exclusive_area_class', min: 85, max: 110 } });
+  check(otherClass.status === 200 && (await otherClass.json()).counts.matched === 0, 'be07_area_class_boundary');
+  const legacy = await search(accounts[0], { regionCodes: ['99999'], budgetMaxWon: '710000000',
+    supplyArea: { unit: 'm2', min: '110', max: '110' } });
+  check(legacy.status === 400, 'be07_legacy_supply_area_rejected');
   result(await admin.from('source_registry').update({ display_permission: 'denied' }).eq('id', 'applyhome_notice_pdf'),
     'be07_revoke_test_source');
   const denied = await search(accounts[1]);

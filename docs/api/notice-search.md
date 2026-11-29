@@ -14,14 +14,16 @@ Supabase 사용자 access token을 `Authorization: Bearer <access_token>`에 넣
 {
   "regionCodes": ["11215", "11200"],
   "budgetMaxWon": "1300000000",
-  "supplyArea": {"min": "100", "max": "110", "unit": "m2"},
+  "exclusiveArea": {"basis": "exclusive_area_class", "min": 59, "max": 84},
   "moveIn": {"start": "2027-01", "end": "2028-03"},
   "includeClosed": false
 }
 ```
 
 - `regionCodes`와 `budgetMaxWon`은 필수다. 지역은 복수 시·군·구의 5자리 코드, 예산은 사용자가 정한 구매 가격 상한을 원 단위 정수 문자열로 전달한다. 코드의 상위 행정구역과 이름은 행정표준코드관리시스템의 현존 자료로 확인한다. [법정동코드 전체자료](https://www.code.go.kr/stdcode/regCodeL.do)
-- `supplyArea`는 공급면적의 양끝을 포함한다. 단위는 `m2` 또는 `pyeong`이며 표시용 반올림을 필터 판정에 쓰지 않는다. `moveIn`은 양끝 월을 포함하는 희망 구간이다. 공식 입주 예정 구간과 한 달이라도 겹치면 충족한다. 이 두 조건을 생략할 수 있다.
+- `exclusiveArea`는 희망 면적이다. 주거전용면적 평형(주택형 표기 `HOUSE_TY`의 전용면적 정수부, 바깥 공백 무시)의 정수 ㎡형 범위이며 양 끝 평형을 포함한다(Q-53). 예: `059.9314B`는 59㎡형이고 `{min: 59, max: 84}`에 들며, `085.0000A`는 85㎡형이라 들지 않는다. `min`·`max`는 1~999 정수, `basis`는 `exclusive_area_class`만 받는다. 평형을 확인하지 못한 주택형은 제외하지 않고 `area_class_unverified` 사유로 확인 필요에 남긴다. 공급면적은 판정에 쓰지 않고 결과에 부가 정보로 싣는다.
+- 이전 계약의 `supplyArea`(공급면적 ㎡/평 범위)는 받지 않고 400 `invalid_search_input`으로 거절한다. 평형으로 자동 환산하지 않는다. 화면은 이전 기준으로 저장된 공유 프로필 값을 탐색 조건에 넣지 않고 다시 입력을 안내한다.
+- `moveIn`은 양끝 월을 포함하는 희망 구간이다. 공식 입주 예정 구간과 한 달이라도 겹치면 충족한다. `exclusiveArea`와 `moveIn`은 생략할 수 있다.
 - 기본 목록은 접수 중 공고를 마감일순, 예정 공고를 시작일순으로 표시한다. `includeClosed: true`로 종료 공고를 포함한다. 판정 기준일은 요청을 받은 시점의 한국 날짜다. 접수 구간이 나뉜 공고는 공식 전체 기간과 확인된 세부 기간을 함께 사용한다. 세부 기간 사이의 날은 접수 중으로 추정하지 않는다. 공고의 접수 상태와 개인의 청약 자격은 별도다.
 - 검색 요청의 조건은 해당 조회에만 적용된다. 프로필에 반영하려면 사용자에게 변경 내용을 확인받고 기존 승인 경로를 호출한다. [프로필 변경 승인](../frontend-handoff.md)
 
@@ -31,6 +33,8 @@ Supabase 사용자 access token을 `Authorization: Bearer <access_token>`에 넣
 | --- | --- |
 | `asOf`, `observedAt`, `publicationWindow`, `coverage` | 접수를 판정한 한국 날짜, 목록을 수집한 시각, **모집공고일 기준** 수집 구간과 두 출처의 수집 상태를 표시한다. 접수 기간이 길어서 구간 시작보다 먼저 게시된 공고는 이 색인에 없을 수 있다. |
 | `matched[].models[].matchedRooms` | 동일 주택형·호실에서 모든 조건을 만족한 근거를 표시한다. 예산 비교 금액 `subtotalWon`은 분양가와 필수 옵션 합계다. 세금·금융비용은 별도다. |
+| `models[].areaClass`, `models[].exclusiveAreaM2`, `models[].supplyAreaM2` | 면적의 주 표시는 주거전용면적이다(예: `59㎡형 · 전용 59.9314㎡`). 둘 다 주택형 표기에서만 정하며 없으면 `null`(전용면적 미확인)이고 공급면적으로 대신하지 않는다. `supplyAreaM2`는 `공급 81.55㎡`처럼 부가 정보로 작게 표시한다. 이전 응답의 `supplyAreaPyeong`(평 환산)은 없앴다. |
+| `regionCode`, `addressRegion` | 지역은 칩으로 항상 표시한다. 확인된 지역 코드는 공식 명칭, 코드를 확인하지 못한 공고는 주소의 시·도·시·군·구(+일반구) 부분 `addressRegion`을 ‘주소 기준’ 표시와 함께, 둘 다 없으면 ‘지역 미확인’ 칩으로 보인다. `addressRegion`은 지역 판정·필터·비교 지역 규칙에 쓰지 않는다(Q-54). |
 | `needsReview[]`, `reasonCodes`, `needsReviewRooms` | 확인된 충족 호실이 없고 일부 정보가 비어 있으면 사유와 함께 남긴다. 충족 공고 안에도 다른 미확인 호실이 있을 수 있다. |
 | `areaEvidence`, `priceEvidence` | 확인값이 적용된 공식 문서·판본·페이지를 보여 준다. API 최고금액을 호실 소계로 쓰거나 미확인 옵션을 0원으로 채우지 않는다. |
 | `counts`, `truncation`, `zeroStatus` | 판정 대상 전체의 건수와 응답에서 생략한 항목을 구분한다. 선택 코드가 공식 현존 목록에 없으면 `scopeIssues`에 `region_selection_unverified`를 남긴다. 확인 필요 항목이 있거나 관측일·수집 구간·출처가 불완전하면 정상 0건으로 표시하지 않는다. `confirmed_zero`의 범위는 응답에 명시한 공고일 구간과 출처다. |
