@@ -1,5 +1,6 @@
 // 합성 자료로 공고 PDF 핵심 정보(Q-54) 카탈로그 키의 저장 검증을 PGlite에서 확인한다.
-// catalog.complexInfo(단지 주요정보)와 rooms[].salePrice/requiredOptions.components(구성 금액)는 선택 키이며,
+// catalog.complexInfo(단지 주요정보), rooms[].salePrice/requiredOptions.components(구성 금액),
+// rooms[].subtotal.crosscheck(공고 '분양가 총액'과 일치한 쪽)는 선택 키이며,
 // 엄격한 형태만 받고 이전 카탈로그(키 없음)는 그대로 저장된다. 실제 공고·API·PDF 응답이 아닌 합성 테스트 데이터다.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -220,6 +221,76 @@ test('malformed price components are rejected with invalid_ingestion_room_price'
   }
 });
 
+function crosscheckFor(room) {
+  const ref = room.subtotal.documents[0];
+  return { kind: 'notice_grand_total', evidence: [{ document: ref.id, version: ref.version, page: 3 }] };
+}
+
+test('subtotal crosscheck with the notice grand total is stored only in its strict shape', async () => {
+  const confirmedIndex = baseResult.catalog.rooms.findIndex(room => room.subtotal.status === 'confirmed');
+  assert.ok(confirmedIndex >= 0);
+  const valid = withCatalog(catalog => {
+    const room = catalog.rooms[confirmedIndex];
+    room.subtotal.crosscheck = crosscheckFor(room);
+  });
+  const saved = await stored(await save(valid));
+  assert.deepEqual(saved.catalog.rooms[confirmedIndex].subtotal.crosscheck, crosscheckFor(baseResult.catalog.rooms[confirmedIndex]));
+
+  const cases = [
+    ['unknown kind', check => { check.kind = 'guess'; }],
+    ['extra key', check => { check.note = 'x'; }],
+    ['empty evidence', check => { check.evidence = []; }],
+    ['page zero', check => { check.evidence[0].page = 0; }],
+    ['document outside subtotal documents', check => { check.evidence[0].document = 'other-doc'; }],
+    ['duplicate evidence', check => { check.evidence.push({ ...check.evidence[0] }); }],
+    ['evidence extra key', check => { check.evidence[0].won = '1'; }],
+    ['more than 8 pages', check => {
+      check.evidence = Array.from({ length: 9 }, (_, i) => ({ ...check.evidence[0], page: i + 1 }));
+    }],
+  ];
+  for (const [label, mutate] of cases) {
+    const snapshot = withCatalog(catalog => {
+      const room = catalog.rooms[confirmedIndex];
+      room.subtotal.crosscheck = crosscheckFor(room);
+      mutate(room.subtotal.crosscheck);
+    });
+    await assert.rejects(save(snapshot), err => err.code === '22023' && err.message === 'invalid_ingestion_room_subtotal',
+      `crosscheck case "${label}"`);
+  }
+  // 보류된 소계에는 교차 근거를 둘 수 없다.
+  const held = withCatalog(catalog => {
+    const room = catalog.rooms[confirmedIndex];
+    const check = crosscheckFor(room);
+    room.status = 'held';
+    room.subtotal = { ...room.subtotal, status: 'held', won: null, documents: [], reasons: ['room_subtotal_unverified'],
+      crosscheck: check };
+  });
+  await assert.rejects(save(held), { code: '22023', message: 'invalid_ingestion_room_subtotal' });
+});
+
+test('the Python catalog of a synthetic resupply notice passes the SQL catalog validator as is', async () => {
+  // 합성 재공급 공고(단지 주요정보·A+B 공급금액표·승계 옵션표·분양가 총액)를 Python 문서 점검으로 읽은 카탈로그다.
+  const script = [
+    'import json',
+    'from test_notice_key_info import _inspect, key_info_spec',
+    'result, merged = _inspect(key_info_spec())',
+    "merged['complexInfo'] = result['complexInfo']",
+    'print(json.dumps(merged, ensure_ascii=False))',
+  ].join('\n');
+  const catalog = JSON.parse(execFileSync('python3', ['-c', script], { cwd: root + 'scripts', encoding: 'utf8' }));
+  assert.equal(catalog.complexInfo.status, 'confirmed');
+  assert.ok(catalog.rooms.every(room => room.subtotal.crosscheck && room.salePrice.components && room.requiredOptions.components));
+  await setRole('service_role');
+  const sources = (await one('select private.check_ingestion_v0_catalog($1, $2, $3) as sources',
+    [JSON.stringify(catalog), JSON.stringify(catalog.target), catalog.notice.source])).sources;
+  assert.deepEqual(sources, ['applyhome_notice_pdf']);
+  const broken = structuredClone(catalog);
+  broken.rooms[0].subtotal.crosscheck.evidence[0].document = 'other-doc';
+  await assert.rejects(one('select private.check_ingestion_v0_catalog($1, $2, $3) as sources',
+    [JSON.stringify(broken), JSON.stringify(broken.target), broken.notice.source]),
+  { code: '22023', message: 'invalid_ingestion_room_subtotal' });
+});
+
 test('new validator helpers stay private to service_role', async () => {
   await db.exec('reset role');
   const rows = (await db.query(`
@@ -229,9 +300,9 @@ test('new validator helpers stay private to service_role', async () => {
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'private' and p.proname in
       ('ingestion_v0_text','ingestion_v0_iso_date','ingestion_v0_complex_info','ingestion_v0_price_components',
-       'check_ingestion_v0_catalog')
+       'ingestion_v0_subtotal_crosscheck','check_ingestion_v0_catalog')
     order by p.proname`)).rows;
-  assert.equal(rows.length, 5);
+  assert.equal(rows.length, 6);
   for (const row of rows) {
     assert.deepEqual([row.auth_exec, row.anon_exec, row.service_exec], [false, false, true], row.proname);
   }

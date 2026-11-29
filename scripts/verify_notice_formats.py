@@ -92,6 +92,7 @@ def verify_sample(notice_dir):
             'pages': {'total': 0, 'scanned': 0, 'incomplete': 0},
             'elapsedSec': 0.0,
             'complexInfo': None,
+            'grandTotal': {'pass': 0, 'fail': 0},
             'reasons': ['attachment_not_found'],
             'baseline': baseline,
         }
@@ -106,6 +107,9 @@ def verify_sample(notice_dir):
             unit = field.get('unit')
             unit_kinds[(unit.get('kind') if isinstance(unit, dict) else 'unknown')] += 1
     schedule_counts = Counter(s.get('status') for s in (result.get('paymentSchedules') or ()))
+    # 공고 '분양가 총액'과 소계를 대조한 호실 수(분양가 항목 기준, Q-54). 금액은 출력하지 않는다.
+    grand = Counter((field.get('checks') or {}).get('subtotal_equals_notice_grand_total')
+                    for field in result.get('fields') or () if field.get('item') == 'sale_price')
     reasons = sorted({issue['code'] for issue in (result.get('issues') or ()) if isinstance(issue, dict) and issue.get('code')})
     tables = result.get('tables') or {}
     corr = result.get('correction') or {}
@@ -134,6 +138,7 @@ def verify_sample(notice_dir):
         },
         'elapsedSec': elapsed_sec,
         'complexInfo': _complex_info_summary(result.get('complexInfo')),
+        'grandTotal': {'pass': grand.get('pass', 0), 'fail': grand.get('fail', 0)},
         'reasons': reasons,
         'baseline': baseline,
     }
@@ -156,9 +161,9 @@ def _complex_info_summary(info):
 def _format_table(rows):
     header = (
         '| 공고 | 유형 | 상태 | 식별 | 공급면적(확/보/충) | 분양가(확/보/충) | 필수옵션(확/보/충) | 단위 | 납부일정(확/보/충) '
-        '| 단지 주요정보(항목/일정/문의) | 스캔(쪽) | 시간(초) | 사유 코드 |'
+        '| 단지 주요정보(항목/일정/문의) | 총액 대조(일치/불일치) | 스캔(쪽) | 시간(초) | 사유 코드 |'
     )
-    sep = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+    sep = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     lines = [header, sep]
     for row in rows:
         by = row['byItem']
@@ -170,13 +175,15 @@ def _format_table(rows):
         scan_text = f"{pages.get('scanned', 0)}/{pages.get('total', 0)}" if pages.get('total') else '-'
         elapsed_text = f"{row.get('elapsedSec', 0.0):.3f}"
         reasons_text = ', '.join(row['reasons']) or '-'
+        grand = row.get('grandTotal') or {}
+        grand_text = f"{grand.get('pass', 0)}/{grand.get('fail', 0)}" if any(grand.values()) else '-'
         info = row.get('complexInfo')
         info_text = (f"{info['status']} ({info['fields']}/{info['schedule']}/{'O' if info['inquiry'] else 'X'})"
                      if info else '-')
         lines.append(
             f"| {row['noticeNo']} | {row['kind']} | {row['status']} | {row['identityStatus'] or '-'} "
             f"| {fmt('supply_area')} | {fmt('sale_price')} | {fmt('required_options')} "
-            f"| {units_text} | {ps_text} | {info_text} | {scan_text} | {elapsed_text} | {reasons_text} |"
+            f"| {units_text} | {ps_text} | {info_text} | {grand_text} | {scan_text} | {elapsed_text} | {reasons_text} |"
         )
     return '\n'.join(lines)
 

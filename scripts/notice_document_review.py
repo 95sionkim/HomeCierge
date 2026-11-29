@@ -119,6 +119,7 @@ def combine_reviews(reviews):
             row = dict(row, check='unverified', **{amount: None})
             row.pop('raw', None)
             row.pop('components', None)
+            row.pop('crosscheck', None)
         evidence.append(row)
     for model, kind, room, item in sorted(incomplete, key=lambda k: (k[0], k[1], k[2] or '', k[3])):
         issues.append({'code': 'document_revision_item_unverified', 'decisionId': 'D-04',

@@ -2,7 +2,8 @@
 -- 1) catalog.complexInfo: 공고 첫머리 '단지 주요정보'(항목·일정·분양문의)와 근거 판본·쪽.
 -- 2) rooms[].salePrice.components / rooms[].requiredOptions.components: 확인한 금액의 구성
 --    (재공급 공급금액(A)=대지비+건축비(+부가세), 계(A+B)=A+재분양비(B); 동·호별 옵션표 발코니확장비·선택품목).
--- 두 키는 선택 항목이라 이전 카탈로그는 그대로 유효하다. 다른 검증 규칙·오류 코드·권한 경계는 직전 정의와 같다.
+-- 3) rooms[].subtotal.crosscheck: 공고 '분양가 총액'(재분양비 산정자료표)과 소계가 일치한 쪽(교차 근거).
+-- 세 키는 선택 항목이라 이전 카탈로그는 그대로 유효하다. 다른 검증 규칙·오류 코드·권한 경계는 직전 정의와 같다.
 
 -- 앞뒤 공백·제어문자·줄 구분 문자가 없는 1..max_length 글자 문자열.
 create function private.ingestion_v0_text(value jsonb, max_length integer)
@@ -136,7 +137,33 @@ returns boolean language sql immutable set search_path = '' as $$
     false);
 $$;
 
--- 카탈로그 검증: complexInfo와 금액 구성(components)을 받는다.
+-- 확인한 소계의 교차 근거(Q-54). 근거 쪽은 소계 판본(subtotal.documents) 안에서만, 최대 8개.
+create function private.ingestion_v0_subtotal_crosscheck(crosscheck jsonb, documents jsonb)
+returns boolean language sql immutable set search_path = '' as $$
+  select coalesce(
+    private.ingestion_v0_object(crosscheck, array['kind','evidence'])
+    and crosscheck ?& array['kind','evidence']
+    and crosscheck->>'kind' = 'notice_grand_total'
+    and jsonb_typeof(crosscheck->'evidence') = 'array'
+    and jsonb_array_length(crosscheck->'evidence') between 1 and 8
+    and jsonb_typeof(documents) = 'array'
+    and not exists (
+      select 1 from jsonb_array_elements(crosscheck->'evidence') as e(value)
+      where not coalesce(
+        private.ingestion_v0_object(e.value, array['document','version','page'])
+        and e.value ?& array['document','version','page']
+        and private.ingestion_v0_count(e.value->'page', 1, 9223372036854775807)
+        and documents @> jsonb_build_array(jsonb_build_object('id', e.value->'document', 'version', e.value->'version')),
+        false)
+    )
+    and not exists (
+      select 1 from jsonb_array_elements(crosscheck->'evidence') as e(value)
+      group by e.value having count(*) > 1
+    ),
+    false);
+$$;
+
+-- 카탈로그 검증: complexInfo와 금액 구성(components)·소계 교차 근거(crosscheck)를 받는다.
 -- 직전 정의: 20261127150000_set_based_save_validation.sql
 create or replace function private.check_ingestion_v0_catalog(catalog jsonb, target jsonb, notice_source text)
 returns text[] language plpgsql set search_path = '' as $$
@@ -240,7 +267,8 @@ begin
       and jsonb_typeof(r.value->'room') = 'string' and btrim(r.value->>'room') <> ''
       and r.value->>'status' in ('confirmed','held') and r.value->'status' = r.value#>'{subtotal,status}'
       and (case when jsonb_typeof(r.value->'subtotal') = 'object'
-        then ((r.value->'subtotal') - array['status','won','basis','reasons','documents','decisionId']) = '{}'::jsonb
+        then ((r.value->'subtotal') - array['status','won','basis','reasons','documents','decisionId',
+          'crosscheck']) = '{}'::jsonb
         else false end)
       and r.value#>>'{subtotal,basis}' = 'sale_price_plus_required_options'
       and jsonb_typeof(r.value#>'{subtotal,documents}') = 'array'
@@ -326,7 +354,11 @@ begin
     ) or (
       r.value#>>'{subtotal,status}' <> 'confirmed'
       and (r.value#>'{subtotal,won}' is distinct from 'null'::jsonb
-        or jsonb_array_length(r.value#>'{subtotal,documents}') <> 0)
+        or jsonb_array_length(r.value#>'{subtotal,documents}') <> 0
+        or r.value->'subtotal' ? 'crosscheck')
+    ) or (
+      r.value->'subtotal' ? 'crosscheck'
+      and not private.ingestion_v0_subtotal_crosscheck(r.value#>'{subtotal,crosscheck}', r.value#>'{subtotal,documents}')
     )
   ) then
     raise exception 'invalid_ingestion_room_subtotal' using errcode = '22023';
@@ -404,6 +436,7 @@ revoke all on function
   private.ingestion_v0_iso_date(text),
   private.ingestion_v0_complex_info(jsonb, jsonb, jsonb),
   private.ingestion_v0_price_components(jsonb, text, text),
+  private.ingestion_v0_subtotal_crosscheck(jsonb, jsonb),
   private.check_ingestion_v0_catalog(jsonb, jsonb, text)
 from public, anon, authenticated, service_role;
 
@@ -412,5 +445,6 @@ grant execute on function
   private.ingestion_v0_iso_date(text),
   private.ingestion_v0_complex_info(jsonb, jsonb, jsonb),
   private.ingestion_v0_price_components(jsonb, text, text),
+  private.ingestion_v0_subtotal_crosscheck(jsonb, jsonb),
   private.check_ingestion_v0_catalog(jsonb, jsonb, text)
 to service_role;

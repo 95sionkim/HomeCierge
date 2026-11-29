@@ -2782,6 +2782,9 @@ def _evidence_row(meta, field, *, page=None):
             row['unit'] = data['unit']
         if status == 'confirmed' and data.get('components'):
             row['components'] = data['components']
+        if status == 'confirmed' and data.get('crosscheckPages'):
+            # 공고의 '분양가 총액'과 소계(분양가+필수 옵션)가 같은 판본에서 일치한 쪽(Q-54). 값의 교차 근거로만 쓴다.
+            row['crosscheck'] = {'kind': 'notice_grand_total', 'pages': list(data['crosscheckPages'])}
     if status != 'confirmed' and data['reasons']:
         row['reasons'] = list(data['reasons'])  # 보류 원인(예: 공급금액 구성 불일치)을 카탈로그 사유로 전달한다
     if field.raw is not None:

@@ -315,7 +315,15 @@ class GrandTotalTests(unittest.TestCase):
             self.assertEqual(_field(result, item, '101동 101호')['checks']['subtotal_equals_notice_grand_total'], 'pass')
         pages = {(e['item'], e['page']) for e in result['evidence'] if e.get('room') == '101동 101호'}
         self.assertEqual(pages, {('sale_price', 2), ('sale_price', 3), ('required_options', 3)})
-        self.assertEqual(_room(merged, '101동 101호')['subtotal']['won'], '722345678')
+        subtotal = _room(merged, '101동 101호')['subtotal']
+        self.assertEqual(subtotal['won'], '722345678')
+        document = synthetic_document()
+        # 카탈로그 소계에는 총액이 일치한 쪽만 교차 근거로 남는다(값을 바꾸지 않는다).
+        self.assertEqual(subtotal['crosscheck'], {'kind': 'notice_grand_total', 'evidence': [
+            {'document': document['id'], 'version': document['version'], 'page': 3}]})
+        sale_row = next(r for r in result['evidence'] if r['item'] == 'sale_price' and r['room'] == '101동 101호'
+                        and r['check'] == 'confirmed' and r.get('crosscheck'))
+        self.assertEqual(sale_row['crosscheck'], {'kind': 'notice_grand_total', 'pages': [3]})
         schedule = next(s for s in result['paymentSchedules'] if s['room'] == '101동 101호' and s['item'] == 'sale_price')
         self.assertEqual([ref['page'] for ref in schedule['evidence']], [2])  # 납부 근거에는 총액 쪽을 넣지 않는다
 
@@ -327,12 +335,40 @@ class GrandTotalTests(unittest.TestCase):
             self.assertIn('notice_grand_total_mismatch', field['reasons'])
         self.assertEqual(_room(merged, '101동 101호')['subtotal']['status'], 'held')
         self.assertIn('notice_grand_total_mismatch', _room(merged, '101동 101호')['subtotal']['reasons'])
+        self.assertNotIn('crosscheck', _room(merged, '101동 101호')['subtotal'])
+        self.assertFalse(any('crosscheck' in r for r in result['evidence'] if r.get('room') == '101동 101호'))
         # 102호의 총액 742,345,678원도 732,345,678 + 10,000,000과 같으므로 그대로 확인한다.
         self.assertEqual(_room(merged, '101동 102호')['subtotal']['won'], '742345678')
 
     def test_without_grand_total_row_nothing_changes(self):
-        result, _ = _inspect(key_info_spec(grand_total=False))
+        result, merged = _inspect(key_info_spec(grand_total=False))
         self.assertNotIn('subtotal_equals_notice_grand_total', _field(result, 'sale_price', '101동 101호')['checks'])
+        self.assertEqual(_room(merged, '101동 101호')['subtotal']['status'], 'confirmed')
+        self.assertNotIn('crosscheck', _room(merged, '101동 101호')['subtotal'])
+
+    def test_malformed_crosscheck_records_are_rejected(self):
+        result, _ = _inspect(key_info_spec())
+        row = next(r for r in result['evidence'] if r['item'] == 'sale_price' and r.get('crosscheck'))
+        self.assertIsNone(_record_problem(row))
+        for crosscheck in ({'kind': 'guess', 'pages': [3]}, {'kind': 'notice_grand_total', 'pages': []},
+                           {'kind': 'notice_grand_total', 'pages': [3, 3]}, {'kind': 'notice_grand_total', 'pages': [0]},
+                           {'kind': 'notice_grand_total', 'pages': [3], 'won': '1'}):
+            with self.subTest(crosscheck=crosscheck):
+                self.assertEqual(_record_problem(dict(row, crosscheck=crosscheck)), 'crosscheck')
+        held = dict(row, check='unverified', won=None, reasons=['sale_price_uncrosschecked'])
+        held.pop('components')
+        self.assertEqual(_record_problem(held), 'crosscheck')  # 확인되지 않은 값에는 교차 근거를 붙이지 않는다
+
+    def test_crosscheck_is_kept_only_when_every_record_has_it(self):
+        result, _ = _inspect(key_info_spec())
+        target, notice, models, _ = synthetic_catalog_inputs()
+        rows = [r for r in result['evidence'] if r.get('room') in (None, '101동 101호')]
+        other = copy.deepcopy(next(r for r in rows if r['item'] == 'required_options'))
+        other['page'] = 9
+        other.pop('crosscheck')
+        merged = normalize_catalog(notice, models, target=target, evidence=rows + [other])
+        subtotal = _room(merged, '101동 101호')['subtotal']
+        self.assertEqual((subtotal['status'], 'crosscheck' in subtotal), ('confirmed', False))
 
 
 class CatalogComponentTests(unittest.TestCase):

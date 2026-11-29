@@ -297,6 +297,9 @@ PRICE_COMPONENT_KEYS = {
 }
 COMPONENT_LABEL_MAX = 80
 MAX_COMPONENT_ITEMS = 12
+# 공고 '분양가 총액'(재분양비 산정자료표)과 소계가 일치한 교차 확인(Q-54). 근거 쪽은 최대 8개.
+CROSSCHECK_KINDS = ('notice_grand_total',)
+MAX_CROSSCHECK_PAGES = 8
 REASON_CODE = re.compile(r'[a-z][a-z0-9_]{0,79}')
 FORBIDDEN_TEXT = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 
@@ -336,6 +339,16 @@ def price_components_problem(item, components, won):
     return 'base_price' in values or sum(values.values()) != int(won)
 
 
+def crosscheck_problem(item, crosscheck):
+    """교차 확인 기록 형식이 틀리면 True. 분양가·필수 옵션의 확인 값에만 붙는다."""
+    if item not in PRICE_ITEMS or not (isinstance(crosscheck, dict) and set(crosscheck) == {'kind', 'pages'}
+                                       and crosscheck['kind'] in CROSSCHECK_KINDS):
+        return True
+    pages = crosscheck['pages']
+    return not (isinstance(pages, list) and 0 < len(pages) <= MAX_CROSSCHECK_PAGES
+                and all(_count(page, 1) for page in pages) and pages == sorted(set(pages)))
+
+
 def _record_problem(record):
     """구조가 맞지 않는 첫 필드 이름. 금액 형식은 값 단위로 따로 검사한다."""
     if not isinstance(record, dict):
@@ -371,6 +384,8 @@ def _record_problem(record):
     if 'components' in record and (item == 'supply_area' or record.get('check') != 'confirmed'
                                    or price_components_problem(item, record['components'], record.get('won'))):
         return 'components'
+    if 'crosscheck' in record and (record.get('check') != 'confirmed' or crosscheck_problem(item, record['crosscheck'])):
+        return 'crosscheck'
     reasons = record.get('reasons')
     if reasons is not None and not (isinstance(reasons, list) and 0 < len(reasons) <= 20 and all(
             isinstance(r, str) and REASON_CODE.fullmatch(r) for r in reasons) and record.get('check') != 'confirmed'):
@@ -457,6 +472,19 @@ def _checked_area(contributions, api):
     if api['status'] == 'conflict':
         return dict(held, status='conflict', reasons=['supply_area_api_conflict'])
     return result  # 채택된 문서는 모두 originCheck=confirmed다(업로드라도 공식 PDF와 동등).
+
+
+def _subtotal_crosscheck(cell, shared):
+    """두 항목의 모든 확인 기록이 공고 '분양가 총액'과 일치했을 때만 그 쪽을 소계의 교차 근거로 남긴다(Q-54)."""
+    contributions = cell['sale_price'] + cell['required_options']
+    kinds = {(c.get('crosscheck') or {}).get('kind') for c in contributions}
+    if not contributions or len(kinds) != 1 or None in kinds:
+        return None
+    refs = sorted({(c['document'][0], c['document'][1], page) for c in contributions
+                   if c['document'] in shared for page in c['crosscheck']['pages']})
+    if not refs or len(refs) > MAX_CROSSCHECK_PAGES:
+        return None
+    return {'kind': kinds.pop(), 'evidence': [{'document': d, 'version': v, 'page': p} for d, v, p in refs]}
 
 
 def _evidence(evidence, target, edition, types, types_state, issues):
@@ -556,6 +584,7 @@ def _evidence(evidence, target, edition, types, types_state, issues):
              'document': key, 'reason': reason,
              'reasons': record.get('reasons') if not confirmed and reason == 'value_unverified' else None,
              'components': record.get('components') if confirmed else None,
+             'crosscheck': record.get('crosscheck') if confirmed else None,
              'ref': {'document': key[0], 'version': key[1], 'page': record['page'], 'evidenceIndex': index}},
             unit=unit)
     for housing in types:
@@ -600,6 +629,9 @@ def _evidence(evidence, target, edition, types, types_state, issues):
         elif not reasons:
             subtotal.update(status='confirmed', won=str(int(sale['won']) + int(options['won'])),
                             documents=[{'id': d, 'version': v} for d, v in shared])
+            crosscheck = _subtotal_crosscheck(cell, shared)
+            if crosscheck is not None:
+                subtotal['crosscheck'] = crosscheck
         entry = {'modelNo': model_no, 'houseType': by_no[model_no]['houseType']['value'], 'room': room,
                  'status': subtotal['status'], 'salePrice': sale, 'requiredOptions': options,
                  'subtotal': subtotal}
