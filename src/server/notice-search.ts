@@ -1,4 +1,5 @@
 import { isDate, isPublicLabel, isTimestamp } from './public-fields.js';
+import { exclusiveAreaClass, exclusiveAreaM2 } from '../../public/app/comparison-values.js';
 
 // 공개 공고 색인에서만 조건을 판정한다. 원응답과 사용자별 문서 근거는 이 계약에 없다.
 const collectionSources = ['applyhome_apt', 'applyhome_remainder'] as const;
@@ -15,6 +16,8 @@ const reasonCodes = [
   'source_unverified', 'inventory_unverified', 'inventory_incomplete', 'supply_area_unverified', 'room_price_unverified',
   'price_unverified',
 ] as const;
+// 맞춤 검색 결과에서만 쓰는 판정 사유다. 게시 색인의 공고 사유(reasonCodes)에는 들어가지 않는다.
+const searchReasonCodes = ['area_class_unverified'] as const;
 
 const regionCodePattern = /^[0-9]{5}$/;
 const noticeNumberPattern = /^[0-9]{10}$/;
@@ -25,9 +28,7 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const wonPattern = /^(?:0|[1-9][0-9]{0,19})$/;
 const positiveAreaPattern = /^(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$/;
 const monthPattern = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
-
-const pyeongM2Numerator = 400n;
-const pyeongM2Denominator = 121n;
+const maxAreaClass = 999;
 const koreaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' });
 const maxIndexBytes = 2 * 1024 * 1024;
 const utf8 = new TextEncoder();
@@ -39,11 +40,12 @@ const maxRowsPerDetailGroup = 12;
 const maxBytesPerList = 250 * 1024;
 
 export type DateRange = { start: string; end: string };
-type AreaRange = { min: string; max: string; unit: 'm2' | 'pyeong' };
+// Q-53: 희망 면적은 주거전용면적 평형(전용면적 정수부, ㎡형)의 양 끝 포함 범위다.
+export type ExclusiveAreaRange = { basis: 'exclusive_area_class'; min: number; max: number };
 export type NoticeSearchConditions = {
   regionCodes: string[];
   budgetMaxWon: string;
-  supplyArea?: AreaRange;
+  exclusiveArea?: ExclusiveAreaRange;
   moveIn?: DateRange;
   includeClosed: boolean;
 };
@@ -51,6 +53,7 @@ export type NoticeSearchConditions = {
 export type CollectionSource = typeof collectionSources[number];
 export type SourceId = typeof sourceIds[number];
 export type ReasonCode = typeof reasonCodes[number];
+export type SearchReasonCode = ReasonCode | typeof searchReasonCodes[number];
 type Coverage = {
   status: typeof coverageStatuses[number];
   sources: { source: CollectionSource; status: typeof sourceStatuses[number] }[];
@@ -63,6 +66,8 @@ type Model = {
 export type Notice = {
   houseManageNo: string; noticeNo: string; edition: string; title: string | null;
   kind: typeof noticeKinds[number]; regionCode: string | null; parentRegionCode?: string;
+  // 지역 코드를 확인하지 못한 공고의 주소 시·도·시·군·구 표시값. 지역 판정·필터에는 쓰지 않는다.
+  addressRegion?: string;
   application: DateRange | null; applicationSegments?: DateRange[]; moveIn: DateRange | null;
   inventoryComplete: boolean; models: Model[]; sourceIds: SourceId[]; reasonCodes: ReasonCode[];
 };
@@ -92,25 +97,19 @@ function isArea(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 24 && positiveAreaPattern.test(value);
 }
 
+function isAreaClass(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= maxAreaClass;
+}
+
 function readRange(value: unknown, isBound: (value: unknown) => value is string): DateRange | null {
   if (!hasShape(value, ['start', 'end'])) return null;
   const { start, end } = value;
   return isBound(start) && isBound(end) && start <= end ? { start, end } : null;
 }
 
-type Decimal = { units: bigint; scale: bigint };
-
-function decimal(value: string): Decimal {
-  const [whole, fraction = ''] = value.split('.');
-  return { units: BigInt(whole + fraction), scale: 10n ** BigInt(fraction.length) };
-}
-
-function atMost(left: Decimal, right: Decimal): boolean {
-  return left.units * right.scale <= right.units * left.scale;
-}
-
 export function parseNoticeSearchConditions(input: unknown): NoticeSearchConditions | null {
-  if (!hasShape(input, ['regionCodes', 'budgetMaxWon'], ['supplyArea', 'moveIn', 'includeClosed'])) return null;
+  // 이전 공급면적 범위(supplyArea)는 새 요청에서 받지 않는다(Q-53). 자동 환산하지 않는다.
+  if (!hasShape(input, ['regionCodes', 'budgetMaxWon'], ['exclusiveArea', 'moveIn', 'includeClosed'])) return null;
   const { regionCodes, budgetMaxWon } = input;
   if (!Array.isArray(regionCodes) || regionCodes.length === 0 || regionCodes.length > 50
     || !matches(budgetMaxWon, wonPattern)) return null;
@@ -125,12 +124,11 @@ export function parseNoticeSearchConditions(input: unknown): NoticeSearchConditi
     if (typeof input.includeClosed !== 'boolean') return null;
     conditions.includeClosed = input.includeClosed;
   }
-  if (Object.hasOwn(input, 'supplyArea')) {
-    if (!hasShape(input.supplyArea, ['min', 'max', 'unit'])) return null;
-    const { min, max, unit } = input.supplyArea;
-    if (!isArea(min) || !isArea(max) || (unit !== 'm2' && unit !== 'pyeong')
-      || !atMost(decimal(min), decimal(max))) return null;
-    conditions.supplyArea = { min, max, unit };
+  if (Object.hasOwn(input, 'exclusiveArea')) {
+    if (!hasShape(input.exclusiveArea, ['basis', 'min', 'max'])) return null;
+    const { basis, min, max } = input.exclusiveArea;
+    if (basis !== 'exclusive_area_class' || !isAreaClass(min) || !isAreaClass(max) || min > max) return null;
+    conditions.exclusiveArea = { basis, min, max };
   }
   if (Object.hasOwn(input, 'moveIn')) {
     const range = readRange(input.moveIn, isMonth);
@@ -201,7 +199,8 @@ function readApplicationSegments(value: unknown, application: DateRange | null):
 
 function readNotice(value: unknown): Notice {
   indexAssert(hasShape(value, ['houseManageNo', 'noticeNo', 'edition', 'title', 'kind', 'regionCode', 'application',
-    'moveIn', 'inventoryComplete', 'models', 'sourceIds', 'reasonCodes'], ['parentRegionCode', 'applicationSegments']));
+    'moveIn', 'inventoryComplete', 'models', 'sourceIds', 'reasonCodes'],
+  ['parentRegionCode', 'addressRegion', 'applicationSegments']));
   const { houseManageNo, noticeNo, edition, title, kind, regionCode, inventoryComplete } = value;
   indexAssert(matches(houseManageNo, noticeNumberPattern) && matches(noticeNo, noticeNumberPattern)
     && matches(edition, editionPattern) && (title === null || isPublicLabel(title, 200))
@@ -210,6 +209,8 @@ function readNotice(value: unknown): Notice {
   const parentRegionCode = Object.hasOwn(value, 'parentRegionCode') ? value.parentRegionCode : null;
   indexAssert(parentRegionCode === null || (regionCode !== null && matches(parentRegionCode, regionCodePattern)
     && parentRegionCode !== regionCode));
+  const addressRegion = Object.hasOwn(value, 'addressRegion') ? value.addressRegion : null;
+  indexAssert(addressRegion === null || (regionCode === null && isPublicLabel(addressRegion, 120)));
   const application = readRange(value.application, isDate);
   const moveIn = readRange(value.moveIn, isMonth);
   indexAssert((value.application === null || application) && (value.moveIn === null || moveIn));
@@ -238,7 +239,9 @@ function readNotice(value: unknown): Notice {
       || models.every(model => !model.areaEvidence.length && model.rooms.every(room => !room.priceEvidence.length))));
   return { houseManageNo, noticeNo, edition, title, kind, regionCode, application, moveIn,
     inventoryComplete, models, sourceIds: sources, reasonCodes: reasons,
-    ...(parentRegionCode !== null ? { parentRegionCode } : {}), ...(applicationSegments ? { applicationSegments } : {}) };
+    ...(parentRegionCode !== null ? { parentRegionCode } : {}),
+    ...(addressRegion !== null ? { addressRegion } : {}),
+    ...(applicationSegments ? { applicationSegments } : {}) };
 }
 
 export function readIndex(value: unknown): Index {
@@ -283,11 +286,12 @@ export function readIndex(value: unknown): Index {
 }
 
 export type ApplicationStatus = 'open' | 'upcoming' | 'closed' | 'unknown';
-type ReviewRoom = Room & { reasonCodes: ReasonCode[] };
+type ReviewRoom = Room & { reasonCodes: SearchReasonCode[] };
+// 주거전용면적(평형)이 주 표시다. 공급면적은 부가 정보이며 판정에 쓰지 않는다(Q-53).
 type ModelResult = Omit<Model, 'rooms'> & {
-  supplyAreaPyeong: string | null; matchedRooms: Room[]; needsReviewRooms: ReviewRoom[];
+  areaClass: number | null; exclusiveAreaM2: string | null; matchedRooms: Room[]; needsReviewRooms: ReviewRoom[];
 };
-type NoticeResult = Omit<Notice, 'models'> & {
+type NoticeResult = Omit<Notice, 'models' | 'reasonCodes'> & { reasonCodes: SearchReasonCode[];
   applicationStatus: ApplicationStatus; models: ModelResult[];
   counts: { matchedRooms: number; needsReviewRooms: number; modelsWithoutRooms: number };
   truncation: { matchedRoomsOmitted: number; needsReviewRoomsOmitted: number; modelsWithoutRoomsOmitted: number };
@@ -301,28 +305,8 @@ export function applicationStatus({ application, applicationSegments }: Notice, 
   return 'unknown';
 }
 
-function displayPyeong(areaM2: string | null): string | null {
-  if (areaM2 === null) return null;
-  const { units, scale } = decimal(areaM2);
-  const divisor = scale * pyeongM2Numerator;
-  // 정수 연산으로 표시용 소수 둘째 자리까지 반올림한다. 판정은 아래의 정확한 비율을 쓴다.
-  const hundredths = (units * pyeongM2Denominator * 100n + divisor / 2n) / divisor;
-  return `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, '0')}`;
-}
-
-function makeAreaFilter(range: AreaRange) {
-  const min = decimal(range.min);
-  const max = decimal(range.max);
-  return (areaM2: string) => {
-    const area = decimal(areaM2);
-    const comparable = range.unit === 'm2' ? area :
-      { units: area.units * pyeongM2Denominator, scale: area.scale * pyeongM2Numerator };
-    return atMost(min, comparable) && atMost(comparable, max);
-  };
-}
-
 type Filters = {
-  regions: ReadonlySet<string>; budget: bigint; includesArea: ((m2: string) => boolean) | null;
+  regions: ReadonlySet<string>; budget: bigint; areaClass: ExclusiveAreaRange | null;
   moveIn?: DateRange; includeClosed: boolean;
 };
 
@@ -336,7 +320,7 @@ function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeRes
     || (status === 'closed' && !filters.includeClosed)
     || (filters.moveIn && moveIn && (moveIn.end < filters.moveIn.start || moveIn.start > filters.moveIn.end))) return null;
 
-  const noticeReasons: ReasonCode[] = [];
+  const noticeReasons: SearchReasonCode[] = [];
   if (regionCode === null) noticeReasons.push('region_unverified');
   if (kind === 'unknown') noticeReasons.push('kind_unverified');
   if (status === 'unknown') noticeReasons.push(details.applicationSegments ? 'application_split' : 'application_dates_unverified');
@@ -344,20 +328,22 @@ function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeRes
   const noticeHeld = noticeReasons.length > 0;
   if (!inventoryComplete) noticeReasons.push('inventory_incomplete');
 
-  const reasons = new Set([...details.reasonCodes, ...noticeReasons]);
+  const reasons = new Set<SearchReasonCode>([...details.reasonCodes, ...noticeReasons]);
   const resultModels: ModelResult[] = [];
   const counts = { matchedRooms: 0, needsReviewRooms: 0, modelsWithoutRooms: 0 };
   const truncation = { matchedRoomsOmitted: 0, needsReviewRoomsOmitted: 0, modelsWithoutRoomsOmitted: 0 };
   for (const { rooms, ...model } of models) {
-    const { supplyAreaM2 } = model;
-    if (filters.includesArea && supplyAreaM2 !== null && !filters.includesArea(supplyAreaM2)) continue;
-    const areaMissing = filters.includesArea !== null && supplyAreaM2 === null;
+    // 평형은 주택형 표기의 주거전용면적 정수부다. 공급면적으로 대신하지 않는다.
+    const areaClass = exclusiveAreaClass(model.houseType);
+    const range = filters.areaClass;
+    if (range && areaClass !== null && (areaClass < range.min || areaClass > range.max)) continue;
+    const areaMissing = range !== null && areaClass === null;
     const matchedRooms: Room[] = [];
     const needsReviewRooms: ReviewRoom[] = [];
     for (const room of rooms) {
       if (room.subtotalWon !== null && BigInt(room.subtotalWon) > filters.budget) continue;
-      const reasonCodes: ReasonCode[] = [];
-      if (areaMissing) reasonCodes.push('supply_area_unverified');
+      const reasonCodes: SearchReasonCode[] = [];
+      if (areaMissing) reasonCodes.push('area_class_unverified');
       if (room.subtotalWon === null) reasonCodes.push('price_unverified');
       if (!noticeHeld && reasonCodes.length === 0) {
         counts.matchedRooms += 1;
@@ -371,7 +357,7 @@ function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeRes
       }
     }
     if (!rooms.length) {
-      if (areaMissing) reasons.add('supply_area_unverified');
+      if (areaMissing) reasons.add('area_class_unverified');
       counts.modelsWithoutRooms += 1;
       if (counts.modelsWithoutRooms > maxRowsPerDetailGroup) {
         truncation.modelsWithoutRoomsOmitted += 1;
@@ -380,7 +366,7 @@ function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeRes
     } else if (!matchedRooms.length && !needsReviewRooms.length) {
       continue;
     }
-    resultModels.push({ ...model, supplyAreaPyeong: displayPyeong(supplyAreaM2), matchedRooms, needsReviewRooms });
+    resultModels.push({ ...model, areaClass, exclusiveAreaM2: exclusiveAreaM2(model.houseType), matchedRooms, needsReviewRooms });
   }
   if (inventoryComplete && counts.matchedRooms === 0 && counts.needsReviewRooms === 0) return null;
   return { ...details, applicationStatus: status, reasonCodes: [...reasons], models: resultModels, counts, truncation };
@@ -433,7 +419,7 @@ export function evaluateNoticeSearch(index: unknown, conditions: NoticeSearchCon
     : appliedConditions.regionCodes;
   const filters: Filters = {
     regions: new Set(selectedRegions), budget: BigInt(appliedConditions.budgetMaxWon),
-    includesArea: appliedConditions.supplyArea ? makeAreaFilter(appliedConditions.supplyArea) : null,
+    areaClass: appliedConditions.exclusiveArea ?? null,
     moveIn: appliedConditions.moveIn, includeClosed: appliedConditions.includeClosed,
   };
   const allMatched: NoticeResult[] = [];
@@ -466,8 +452,7 @@ export function evaluateNoticeSearch(index: unknown, conditions: NoticeSearchCon
   return {
     contractVersion: 'notice-search/v1' as const, dataOrigin, asOf, observedAt, publicationWindow, coverage, appliedConditions,
     priceBasis: { subtotal: 'sale_price_plus_required_options', taxes: 'unverified', financingCosts: 'unverified' } as const,
-    areaConversion: { pyeongToM2: { numerator: Number(pyeongM2Numerator), denominator: Number(pyeongM2Denominator) },
-      displayPyeongDecimals: 2 },
+    areaBasis: { filter: 'exclusive_area_class', supplyArea: 'display_only' } as const,
     scopeIssues, unverifiedRegionCodes, matched, needsReview, counts, zeroStatus, truncation,
   };
 }

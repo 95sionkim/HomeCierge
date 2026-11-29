@@ -531,6 +531,13 @@ test('POST /api/v1/chats/:chatId/replies/:replyId/decision confirms via notice-s
   let searchMode: 'ok' | 'missing' | 'restricted' = 'ok';
   let proposalStatus: 'pending' | 'confirmed' | 'rejected' = 'pending';
   let confirmedConditions: Record<string, unknown> | null = null;
+  const currentProposal: Record<string, unknown> = {
+    regionCodes: ['11200', '11215'],
+    budgetMaxWon: '700000000',
+    exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 84 },
+    includeClosed: false,
+  };
+  let proposalConditions: Record<string, unknown> = currentProposal;
   const decideOps: Extract<ChatHomeOperation, { action: 'decideSearch' }>[] = [];
 
   const handler = createHandler({
@@ -553,12 +560,7 @@ test('POST /api/v1/chats/:chatId/replies/:replyId/decision confirms via notice-s
               chatId,
               replyId,
               status: proposalStatus,
-              searchProposal: {
-                regionCodes: ['11200', '11215'],
-                budgetMaxWon: '700000000',
-                supplyArea: { min: '84', max: '84', unit: 'm2' },
-                includeClosed: false,
-              },
+              searchProposal: proposalConditions,
               confirmedConditions,
               agentReply: {
                 id: replyId,
@@ -678,4 +680,23 @@ test('POST /api/v1/chats/:chatId/replies/:replyId/decision confirms via notice-s
   }));
   assert.equal(replayed.status, 200);
   assert.equal(searchCalls, callsBeforeReplay);
+  assert.deepEqual(lastDecide?.conditions?.exclusiveArea, { basis: 'exclusive_area_class', min: 84, max: 84 });
+
+  // Q-53: 이전 공급면적 기준의 대기 카드는 그대로 실행하지 않고, 평형 조건으로 다시 입력하면 실행한다.
+  proposalStatus = 'pending';
+  confirmedConditions = null;
+  proposalConditions = { regionCodes: ['11215'], budgetMaxWon: '700000000', supplyArea: { min: '84', max: '84', unit: 'm2' } };
+  const legacy = await handler(req(path, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ decision: 'confirm' }) }));
+  assert.equal(legacy.status, 400);
+  assert.equal((await legacy.json()).error, 'invalid_search_input');
+  const rewritten = await handler(req(path, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ decision: 'confirm', conditions: { ...currentProposal, regionCodes: ['11215'] } }),
+  }));
+  assert.equal(rewritten.status, 200);
+  assert.equal(decideOps.at(-1)?.resultSummary?.appliedConditions.exclusiveArea?.min, 84);
+  for (const item of [...decideOps.at(-1)!.resultSummary!.matched, ...decideOps.at(-1)!.resultSummary!.needsReview]) {
+    assert.ok(Object.hasOwn(item, 'addressRegion'));
+  }
 });

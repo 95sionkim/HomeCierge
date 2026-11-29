@@ -4,11 +4,11 @@ const CONTROL_OR_SURROGATE = /[\u0000-\u0009\u000b-\u001f\u007f]|\p{Cs}/u;
 
 const REGION_CODE_RE = /^[0-9]{5}$/;
 const WON_RE = /^(?:0|[1-9]\d{0,19})$/;
-const POSITIVE_AREA_RE = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
+const AREA_CLASS_RE = /^[1-9]\d{0,2}$/;
 const MONTH_RE = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/;
 
 const EXPLICIT_SCOPE_RE =
-  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|예산|희망\s*지역|공급\s*면적|입주))/u;
+  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|예산|희망\s*지역|희망\s*면적|희망\s*평형|평형|전용\s*면적|공급\s*면적|입주))/u;
 
 const CURRENT_ONLY_SCOPE_RE =
   /(?:이번\s*(?:분석|비교)(?:만|에만)|이\s*(?:분석|비교)(?:만|에만)|현재\s*(?:분석|비교)(?:만|에만))/u;
@@ -31,7 +31,6 @@ const ACTUAL_FUNDS_RE =
 const COMMUTE_RE = /(?:출퇴근|목적지|직장|회사\s*주소|통근)/u;
 const ANALYSIS_EDIT_RE =
   /(?:비교\s*기간|계약\s*기간|실거래\s*기간|거래\s*종류|비교\s*단지|허용\s*오차|±\s*\d+|주택형|호실)/u;
-const EXCLUSIVE_AREA_RE = /(?:전용\s*면적|전용\s*\d)/u;
 
 const AMBIGUOUS_MONEY_RE =
   /(?:약\s*\d|대략|정도|쯤|가량|전후|안팎|내외|근처|\d\s*억대|또는|아니면|혹은|중에서|말고|~|～|\/|달러|USD|\$|엔|유로|EUR|JPY)/iu;
@@ -39,7 +38,7 @@ const RELATIVE_DELTA_RE = /(?:더\s*(?:올려|낮춰|줄여|늘려|높여)|만�
 const DISALLOWED_BUDGET_BOUND_RE = /(?:이상|초과|미만)/u;
 
 const FIELD_ANCHOR_RE =
-  /(최대\s*구매\s*예산|구매\s*예산\s*상한|최대\s*구매\s*가격|구매\s*가격\s*상한|구매\s*예산|최대\s*예산|예산\s*상한|구매\s*가격|예산|희망\s*공급\s*면적|공급\s*면적|희망\s*면적|면적|희망\s*입주\s*시기|입주\s*예정월|입주\s*시기|입주\s*예정|입주\s*월|입주월|입주|희망\s*지역|검색\s*지역|지역)/gu;
+  /(최대\s*구매\s*예산|구매\s*예산\s*상한|최대\s*구매\s*가격|구매\s*가격\s*상한|구매\s*예산|최대\s*예산|예산\s*상한|구매\s*가격|예산|희망\s*공급\s*면적|공급\s*면적|희망\s*전용\s*면적|전용\s*면적|희망\s*평형|평형|희망\s*면적|면적|희망\s*입주\s*시기|입주\s*예정월|입주\s*시기|입주\s*예정|입주\s*월|입주월|입주|희망\s*지역|검색\s*지역|지역)/gu;
 
 const FIELD_KEY_MAP = new Map([
   ['최대 구매 예산', 'budget'],
@@ -51,13 +50,21 @@ const FIELD_KEY_MAP = new Map([
   ['예산 상한', 'budget'],
   ['구매 가격', 'budget'],
   ['예산', 'budget'],
-  ['희망 공급 면적', 'area'],
-  ['희망공급면적', 'area'],
-  ['공급 면적', 'area'],
-  ['공급면적', 'area'],
-  ['희망 면적', 'ambiguous_area'],
-  ['희망면적', 'ambiguous_area'],
-  ['면적', 'ambiguous_area'],
+  // Q-53: 희망 면적은 주거전용면적 평형(㎡형)이다. 공급면적은 이전 기준이며 해제만 받는다.
+  ['희망 공급 면적', 'legacy_supply_area'],
+  ['희망공급면적', 'legacy_supply_area'],
+  ['공급 면적', 'legacy_supply_area'],
+  ['공급면적', 'legacy_supply_area'],
+  ['희망 전용 면적', 'area'],
+  ['희망전용면적', 'area'],
+  ['전용 면적', 'area'],
+  ['전용면적', 'area'],
+  ['희망 평형', 'area'],
+  ['희망평형', 'area'],
+  ['평형', 'area'],
+  ['희망 면적', 'area'],
+  ['희망면적', 'area'],
+  ['면적', 'area'],
   ['희망 입주 시기', 'moveIn'],
   ['입주 예정월', 'moveIn'],
   ['입주 시기', 'moveIn'],
@@ -294,53 +301,43 @@ function parseKoreanWonExact(rawExpr) {
   return { won: result };
 }
 
-function areaToScaledBigInt(value, scale) {
-  const [whole, frac = ''] = value.split('.');
-  return BigInt(whole + frac.padEnd(scale, '0'));
-}
+const AREA_CLASS_EXAMPLE = '예: 희망 면적을 59㎡형~84㎡형으로 바꿔줘';
 
-function parseSupplyAreaRange(rawExpr) {
-  const expr = rawExpr.trim();
-  if (!expr) return { error: '공급면적은 ㎡ 단위의 최소·최대 값을 함께 입력하세요. 예: 84㎡~115㎡' };
-  if (/평/u.test(expr)) {
-    return { error: '공유 프로필 면적은 ㎡(제곱미터) 단위로만 저장합니다. ㎡ 기준 최소·최대 공급면적을 입력하세요.' };
+// Q-53: 희망 면적은 주거전용면적 정수부(평형)의 양 끝 포함 범위다. 정수 ㎡형만 받고 평·공급면적은 받지 않는다.
+function parseAreaClassRange(rawExpr) {
+  const expr = rawExpr.trim().replace(/^(?:전용\s*(?:면적)?\s*)/u, '');
+  if (!expr) return { error: `희망 평형은 ㎡형 단위의 최소·최대 값을 함께 입력하세요. ${AREA_CLASS_EXAMPLE}` };
+  if (/평(?!형)/u.test(expr)) {
+    return { error: `평 단위는 받지 않습니다. 주거전용면적 평형(㎡형)으로 입력하세요. ${AREA_CLASS_EXAMPLE}` };
   }
-  if (/전용/u.test(expr)) {
-    return { error: '공유 프로필의 희망 면적은 전용면적이 아니라 공급면적(㎡) 기준입니다.' };
+  if (/공급/u.test(expr)) {
+    return { error: `공유 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. ${AREA_CLASS_EXAMPLE}` };
   }
   if (/(?:또는|아니면|혹은|말고|이상|이하|초과|미만|약\s*\d|대략|정도|쯤)/u.test(expr)) {
-    return { error: '공급면적은 최소와 최대 값을 ㎡ 단위로 함께 입력하세요. 예: 84㎡~115㎡' };
+    return { error: `희망 평형은 최소와 최대 값을 함께 입력하세요. ${AREA_CLASS_EXAMPLE}` };
   }
-
   const cleaned = expr.replace(/\s*(?:까지|사이)\s*$/u, '').trim();
-  const unit = '(?:㎡|m2|m²|제곱미터)';
+  const unit = '(?:㎡형|m2형|m²형|㎡|m2|m²|제곱미터|제곱)';
   const num = '(-?\\d+(?:\\.\\d+)?)';
-  const rangeRe = new RegExp(
+  const single = new RegExp(`^${num}\\s*(${unit})$`, 'iu').exec(cleaned);
+  const range = new RegExp(
     `^${num}\\s*(${unit})?\\s*(?:~|～|–|—|에서|부터|(?<=\\d)\\s*-\\s*(?=\\d))\\s*${num}\\s*(${unit})?$`,
     'iu',
-  );
-  const match = rangeRe.exec(cleaned);
-  if (!match) {
-    return { error: '공급면적은 최소와 최대 값을 ㎡ 단위로 함께 입력하세요. 예: 84㎡~115㎡' };
+  ).exec(cleaned);
+  const [rawMin, rawMax, hasUnit] = single
+    ? [single[1], single[1], true]
+    : range
+      ? [range[1], range[3], Boolean(range[2] || range[4])]
+      : [null, null, false];
+  if (rawMin === null) return { error: `희망 평형은 최소와 최대 값을 ㎡형으로 함께 입력하세요. ${AREA_CLASS_EXAMPLE}` };
+  if (!hasUnit) return { error: `희망 평형의 단위(㎡형)를 함께 입력하세요. ${AREA_CLASS_EXAMPLE}` };
+  if (!AREA_CLASS_RE.test(rawMin) || !AREA_CLASS_RE.test(rawMax)) {
+    return { error: `희망 평형은 1~999 사이의 정수 ㎡형(전용면적 정수부)으로 입력하세요. ${AREA_CLASS_EXAMPLE}` };
   }
-
-  const [, rawMin, unit1, rawMax, unit2] = match;
-  if (!unit1 && !unit2) {
-    return { error: '공급면적 단위(㎡ 또는 m2)를 함께 입력하세요. 예: 84㎡~115㎡' };
-  }
-  if (
-    rawMin.length > 24 ||
-    rawMax.length > 24 ||
-    !POSITIVE_AREA_RE.test(rawMin) ||
-    !POSITIVE_AREA_RE.test(rawMax)
-  ) {
-    return { error: '공급면적은 0보다 큰 양수(㎡)로 입력하세요. 예: 84㎡~115㎡' };
-  }
-  const scale = Math.max((rawMin.split('.')[1] ?? '').length, (rawMax.split('.')[1] ?? '').length);
-  if (areaToScaledBigInt(rawMin, scale) > areaToScaledBigInt(rawMax, scale)) {
-    return { error: '최대 공급면적은 최소 면적 이상이어야 합니다.' };
-  }
-  return { min: rawMin, max: rawMax };
+  const min = Number(rawMin);
+  const max = Number(rawMax);
+  if (min > max) return { error: '최대 평형은 최소 평형 이상이어야 합니다.' };
+  return { min, max };
 }
 
 function parseMonthToken(token) {
@@ -518,9 +515,6 @@ export function parseSharedProfileMessage(message, regions = []) {
   if (ANALYSIS_EDIT_RE.test(plain)) {
     return { error: '분석별 비교 기간·단지·주택형 조건은 공유 프로필이 아니라 해당 분석 화면에서 따로 변경합니다.' };
   }
-  if (EXCLUSIVE_AREA_RE.test(plain)) {
-    return { error: '공유 프로필의 희망 면적은 전용면적이 아니라 공급면적(㎡) 기준입니다. 공급면적 최소·최대 값을 입력하세요.' };
-  }
 
   const anchors = [];
   for (const match of plain.matchAll(FIELD_ANCHOR_RE)) {
@@ -532,26 +526,21 @@ export function parseSharedProfileMessage(message, regions = []) {
   if (!anchors.length) {
     if (CLEAR_VERB_RE.test(plain)) {
       return {
-        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 구매 예산, 공급면적, 입주 시기)을 지정하거나 공유 프로필 화면에서 수정하세요.',
+        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 구매 예산, 희망 평형, 입주 시기)을 지정하거나 공유 프로필 화면에서 수정하세요.',
       };
     }
     return {
-      error: '변경할 공유 프로필 항목(희망 지역, 구매 예산, 공급면적, 입주 시기)과 값을 함께 입력하세요. 예: 다음 검색부터 구매 예산을 7억 원으로 바꿔줘',
+      error: '변경할 공유 프로필 항목(희망 지역, 구매 예산, 희망 평형, 입주 시기)과 값을 함께 입력하세요. 예: 다음 검색부터 구매 예산을 7억 원으로 바꿔줘',
     };
   }
 
   const seenFields = new Set();
   for (const anchor of anchors) {
-    if (anchor.field === 'ambiguous_area') {
-      return {
-        error:
-          '공유 프로필 면적은 공급면적 기준만 저장합니다. 전용면적과 구분되도록 "공급면적"을 명시해 입력하세요. 예: 다음 검색부터 공급면적을 84㎡~100㎡로 바꿔줘',
-      };
-    }
-    if (seenFields.has(anchor.field)) {
+    const field = anchor.field === 'legacy_supply_area' ? 'area' : anchor.field;
+    if (seenFields.has(field)) {
       return { error: '같은 공유 프로필 항목을 한 번에 여러 값으로 지정할 수 없습니다. 하나의 값만 입력하세요.' };
     }
-    seenFields.add(anchor.field);
+    seenFields.add(field);
   }
 
   const prefix = plain.slice(0, anchors[0].start).trim();
@@ -581,6 +570,10 @@ export function parseSharedProfileMessage(message, regions = []) {
       if (current.field === 'budget') {
         patch.budget_max_won = null;
       } else if (current.field === 'area') {
+        patch.exclusive_area_class_min = null;
+        patch.exclusive_area_class_max = null;
+      } else if (current.field === 'legacy_supply_area') {
+        // 이전 기준(공급면적) 저장값의 해제만 허용한다.
         patch.supply_area_min_m2 = null;
         patch.supply_area_max_m2 = null;
       } else if (current.field === 'moveIn') {
@@ -592,6 +585,12 @@ export function parseSharedProfileMessage(message, regions = []) {
       continue;
     }
 
+    if (current.field === 'legacy_supply_area') {
+      return {
+        error: `공유 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. 공급면적은 부가 정보로만 표시합니다. ${AREA_CLASS_EXAMPLE}`,
+      };
+    }
+
     if (current.field === 'budget') {
       const sliceForRelative = consumedPrefixAsValue ? `${prefixRemainder} ${rawSlice}` : rawSlice;
       if (isRelativeBudgetDelta(sliceForRelative)) {
@@ -601,10 +600,10 @@ export function parseSharedProfileMessage(message, regions = []) {
       if (parsed.error) return { error: parsed.error };
       patch.budget_max_won = parsed.won;
     } else if (current.field === 'area') {
-      const parsed = parseSupplyAreaRange(valueExpr);
+      const parsed = parseAreaClassRange(valueExpr);
       if (parsed.error) return { error: parsed.error };
-      patch.supply_area_min_m2 = parsed.min;
-      patch.supply_area_max_m2 = parsed.max;
+      patch.exclusive_area_class_min = parsed.min;
+      patch.exclusive_area_class_max = parsed.max;
     } else if (current.field === 'moveIn') {
       const parsed = parseMoveInRange(valueExpr);
       if (parsed.error) return { error: parsed.error };

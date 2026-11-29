@@ -8,7 +8,7 @@
 
 | 요청 | 동작 | 응답과 주요 오류 |
 | --- | --- | --- |
-| `GET /api/v1/chats?before=<UUID>&limit=<1..50>` | 최근 활동 시각 내림차순으로 본인 채팅 목록을 조회 | 200 `chat-home/v1`. 제목, 최근 활동 시각(`lastActivityAt`), 연결된 분석 수(`analysisCount`), 최신 분석·실행 상태(`latestAnalysis`), 다음 커서(`nextCursor`). 잘못된 커서 404 |
+| `GET /api/v1/chats?before=<UUID>&limit=<1..50>` | 최근 활동 시각 내림차순으로 본인 채팅 목록을 조회 | 200 `chat-home/v1`. 제목, 최근 활동 시각(`lastActivityAt`), 연결된 분석 수(`analysisCount`), 최신 분석·실행 상태(`latestAnalysis`: 제목·`houseType`·`modelNo`·`areaClass` 포함), 다음 커서(`nextCursor`). 잘못된 커서 404 |
 | `POST /api/v1/chats` | 멱등 키(`requestId`)와 선택 제목(`title`, 생략 시 `새 채팅`)으로 새 채팅 생성 | 201 `chat-home/v1` + `Location`. 같은 키·같은 제목 재시도는 같은 채팅 반환, 같은 키·다른 제목은 409 `chat_conflict` |
 | `GET /api/v1/chats/{chatId}` | 본인 채팅의 메타데이터, 메시지(`messages`), 연결된 분석(`analyses`) 조회 | 200 `chat-detail/v1`. 에이전트 기능이 켜진 메시지는 `agentReply`(`status`, `model`, `intent`, `answer`, `citations`, `searchProposal`, `profileProposal`, `lookupQuery`, `completedAt`)를 함께 반환. 없거나 다른 계정의 채팅은 404 `chat_not_found` |
 | `PATCH /api/v1/chats/{chatId}` | 본인 채팅 제목(`title`, 1~200자) 변경 | 200 `chat-home/v1`. 빈 문자열·제어문자는 400 `invalid_chat_input`, 타인·없는 채팅은 404 `chat_not_found` |
@@ -30,7 +30,7 @@
 
 `private.agent_settings.enabled = true`이면 같은 메시지에 대해 비동기 에이전트 응답 작업(`private.chat_agent_replies`, 기준 모델 `gpt-6.2-sol`)을 대기열에 적재한다. [에이전트 코어](agent-core.md) · [맞춤 검색 계약](notice-search.md)
 
-- **확인 전 미실행(R-12·A-15·A-16)**: 에이전트는 맞춤 검색을 직접 실행하지 않는다. 공식 5자리 지역 코드·원 단위 예산(필수, A-19)과 공급면적·입주 시기(선택, A-18)를 추출해 확인 대기(`searchProposal.status = 'pending'`) 카드만 만든다. 동명 지역(예: 중구)이나 목록에 없는 지역은 코드를 지어내지 않고 확인 질문을 만든다. 공급면적과 전용면적을 섞지 않는다.
+- **확인 전 미실행(R-12·A-15·A-16)**: 에이전트는 맞춤 검색을 직접 실행하지 않는다. 공식 5자리 지역 코드·원 단위 예산(필수, A-19)과 희망 평형·입주 시기(선택, A-18)를 추출해 확인 대기(`searchProposal.status = 'pending'`) 카드만 만든다. 희망 평형은 `exclusiveArea: {basis: 'exclusive_area_class', min, max}`(주거전용면적 정수부, 정수 ㎡형, 양 끝 포함, Q-53)다. 공급면적·평 단위·소수 면적은 평형으로 환산하지 않고 확인 질문을 만든다. 이전 계약의 `supplyArea` 카드는 서버 검증이 거부하고(`legacy_supply_area_basis`), 이미 저장된 이전 카드는 화면에서 ‘이전 기준(공급면적)’ 안내와 다시 입력 버튼만 보인다. 동명 지역(예: 중구)이나 목록에 없는 지역은 코드를 지어내지 않고 확인 질문을 만든다.
 - **확인 시 기존 맞춤 검색 실행**: 사용자가 확인 카드에서 확인(또는 인라인 수정 후 확인)을 누르면 `POST /api/v1/chats/{chatId}/replies/{replyId}/decision`이 기존 `read_notice_search_index` + `evaluateNoticeSearch`를 실행해 결과 요약(`chat-search-summary/v1`, 조건 충족·확인 필요 건수 및 공고 카드 최대 10건씩)을 저장하고 채팅에 요약 메시지를 기록한다. 거절·취소·미응답은 아무것도 실행하지 않는다.
 - **공유 프로필 변경안(R-13·A-28)**: "다음에도 이 조건으로" 같은 요청은 `private.create_chat_profile_proposal`로 기존 `public.profile_change_requests`·`private.search_profile_proposals`에 `status = 'pending'`(`analysis_id = null`, `run_id = null`) 행만 생성한다. 승인은 기존 O-3(`decide_search_profile_change`)에서만 하며 에이전트는 승인하지 않는다.
 - **화면 표시와 폴백(A-58)**: 대기열 작업이 `queued`·`leased`일 때만 `AI 응답 작성 중`을 표시하고 폴링한다. `answered`가 도착하면 `AI 응답` 배지와 모델 이름을 표시하고, `null`·`rejected`·`failed`·`expired`에서는 `작성 중`을 표시하지 않고 규칙 기반 응답만 유지한다.
@@ -45,6 +45,8 @@
 - **조회 범위·관측 시각**: 응답의 `publicationWindow`, `observedAt`, `coverage`, `scopeIssues`, `outOfScopeNotice`를 화면에 표시한다. 일치하는 항목이 없으면 해당 모집공고일 구간과 관측 시각 안에서 찾지 못했으며 그 밖의 회차는 **조회 범위 밖**임을 안내한다.
 - **부분 수집 보류**: 색인의 `coverage.status`가 `complete`가 아니면 0건을 정상 0건으로 확정하지 않는다. 화면은 "수집이 완전하지 않아 0건으로 확정하지 않습니다"로 보류하고, 서버 함수가 기록하는 assistant 응답도 0건 확정 문구 대신 누락 가능성을 안내하며 찾은 건수에도 같은 단서를 붙인다.
 - **S-03 및 채팅 연결**: 사용자가 회차를 고르면 기존 주택형 선택 다이얼로그(`models[].analysisInput`·`selectionBlockers`)로 이어진다. 채팅 화면에서 분석을 시작하면 `start_chat_notice_workspace(p_chat_id, p_request_key, p_input)`가 새 분석을 해당 채팅에 연결하고 `enqueue_analysis_run`을 같은 트랜잭션에서 실행한다.
+- **분석 제목(Q-54)**: 새 분석의 제목은 게시 공고 목록의 단지명(청약홈 `HOUSE_NM`, 예: `청량리 롯데캐슬 하이루체`)이고, 단지명을 찾지 못하면 이전 자동 라벨 `공고 N · 주택형 M`이다. 마이그레이션 `20261128120000_exclusive_area_basis.sql`은 이전 자동 라벨과 정확히 같은 분석·채팅 제목만, 입력 스냅샷 카탈로그의 `HOUSE_NM` 보고값이나 연결 공고 행에서 확실히 얻은 단지명으로 바꾼다. 사용자가 바꾼 제목은 그대로 둔다. 목록에서는 제목 아래 `59㎡형 · 059.9314B`(평형·주택형) 보조 줄로 같은 단지의 분석을 구분한다.
+- **지역 칩(Q-54)**: 공고 찾기 결과와 검색 요약의 공고 카드에는 지역 칩을 항상 표시한다. 코드가 확인되지 않은 공고는 `addressRegion`(주소 기준, 표시 전용)을, 그것도 없으면 ‘지역 미확인’을 보인다.
 
 ## 4. DB 영속 구조와 삭제 범위 연동을 확인한다
 

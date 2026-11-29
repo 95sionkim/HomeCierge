@@ -988,6 +988,10 @@ export type Database = {
         Args: { p_before?: string; p_kind: string }
         Returns: Json
       }
+      list_recent_analyses: {
+        Args: { p_limit?: number }
+        Returns: Json
+      }
       list_saved_analysis_reports: {
         Args: { p_before?: string }
         Returns: Json

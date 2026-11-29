@@ -94,7 +94,7 @@ test('모호하거나 음수·범위·상대 증감·오버플로·비단위 예
   }
 });
 
-test('실제 보유 현금·잔액·이체·대출·출퇴근 목적지·분석 전용 조건·전용면적 요청은 거절한다', () => {
+test('실제 보유 현금·잔액·이체·대출·출퇴근 목적지·분석 전용 조건·공급면적·평 단위 희망 면적 요청은 거절한다', () => {
   const forbidden = [
     '공유 프로필의 보유 현금을 3억 원으로 바꿔줘',
     '다음 검색부터 보유 자금을 3억 원으로 저장해줘',
@@ -105,13 +105,10 @@ test('실제 보유 현금·잔액·이체·대출·출퇴근 목적지·분석 
     '공유 프로필의 출퇴근 목적지를 강남역으로 바꿔줘',
     '다음 검색부터 직장 주소를 판교역으로 변경해줘',
     '공유 프로필의 비교 기간을 최근 6개월로 바꿔줘',
-    '공유 프로필의 전용면적을 59㎡~84㎡로 바꿔줘',
+    // Q-53: 희망 면적은 주거전용면적 평형(㎡형)이다. 공급면적·평 단위 값은 새로 저장하지 않는다.
+    '공유 프로필의 공급면적을 84㎡~115㎡로 바꿔줘',
     '공유 프로필의 공급면적을 25평~34평으로 바꿔줘',
-    '다음 검색부터 면적을 84㎡~100㎡로 바꿔줘',
-    '공유 프로필의 면적을 84㎡~115㎡로 바꿔줘',
-    '공유 프로필의 희망 면적을 84㎡~100㎡로 바꿔줘',
-    '공유 프로필의 면적을 비워줘',
-    '공유 프로필의 희망 면적을 해제해줘',
+    '공유 프로필의 희망 면적을 25평~34평으로 바꿔줘',
     '공유 프로필의 구매 예산을 7억 원으로 바꾸고 보유 현금도 3억으로 저장해줘',
     '이번 분석만 공유 프로필 구매 예산을 7억 원으로 바꿔줘',
     '공유 프로필 변경해줘',
@@ -126,34 +123,52 @@ test('실제 보유 현금·잔액·이체·대출·출퇴근 목적지·분석 
   }
 });
 
-test('근거 있는 공급면적·입주월·희망 지역 쌍과 해제, 다중 항목을 검증한다', () => {
-  assert.deepEqual(parseSharedProfileMessage('다음 검색부터 공급면적을 84㎡~115㎡로 바꿔줘'), {
-    patch: { supply_area_min_m2: '84', supply_area_max_m2: '115' },
-    reason: '다음 검색부터 공급면적을 84㎡~115㎡로 바꿔줘',
+test('근거 있는 희망 평형·입주월·희망 지역 쌍과 해제, 다중 항목을 검증한다', () => {
+  // Q-53: 희망 면적은 주거전용면적 정수부(평형)의 양 끝 포함 정수 ㎡형 범위다.
+  const classPatch = (min: number | null, max: number | null) => ({
+    exclusive_area_class_min: min,
+    exclusive_area_class_max: max,
   });
-  assert.deepEqual(parseSharedProfileMessage('다음 검색부터 희망 공급면적을 84㎡~100㎡로 바꿔줘'), {
-    patch: { supply_area_min_m2: '84', supply_area_max_m2: '100' },
-    reason: '다음 검색부터 희망 공급면적을 84㎡~100㎡로 바꿔줘',
+  for (const [message, min, max] of [
+    ['다음 검색부터 희망 평형을 59㎡형~84㎡형으로 바꿔줘', 59, 84],
+    ['공유 프로필의 전용면적을 59㎡~84㎡로 바꿔줘', 59, 84],
+    ['공유 프로필의 희망 면적을 전용 59㎡~84㎡로 바꿔줘', 59, 84],
+    ['다음 검색부터 면적을 84㎡~100㎡로 바꿔줘', 84, 100],
+    ['공유 프로필의 희망 면적을 84㎡형으로 바꿔줘', 84, 84],
+  ] as const) {
+    assert.deepEqual(parseSharedProfileMessage(message), { patch: classPatch(min, max), reason: message }, message);
+  }
+  assert.deepEqual(parseSharedProfileMessage('공유 프로필의 희망 면적을 해제해줘'), {
+    patch: classPatch(null, null),
+    reason: '공유 프로필의 희망 면적을 해제해줘',
   });
-  assert.deepEqual(parseSharedProfileMessage('공유 프로필의 공급면적을 84.5m2부터 115.25m2까지로 변경해줘'), {
-    patch: { supply_area_min_m2: '84.5', supply_area_max_m2: '115.25' },
-    reason: '공유 프로필의 공급면적을 84.5m2부터 115.25m2까지로 변경해줘',
-  });
+  // 이전 기준(공급면적) 저장값은 해제만 받는다.
   assert.deepEqual(parseSharedProfileMessage('공유 프로필의 공급면적을 비워줘'), {
     patch: { supply_area_min_m2: null, supply_area_max_m2: null },
     reason: '공유 프로필의 공급면적을 비워줘',
   });
 
   for (const badArea of [
-    '공유 프로필의 공급면적을 115㎡~84㎡로 바꿔줘',
-    '공유 프로필의 공급면적을 0㎡~84㎡로 바꿔줘',
-    '공유 프로필의 공급면적을 -10㎡~84㎡로 바꿔줘',
-    '공유 프로필의 공급면적을 84㎡ 이상으로 바꿔줘',
-    '공유 프로필의 공급면적을 84㎡로 바꿔줘',
+    '공유 프로필의 희망 평형을 84㎡형~59㎡형으로 바꿔줘',
+    '공유 프로필의 희망 평형을 0㎡형~84㎡형으로 바꿔줘',
+    '공유 프로필의 희망 평형을 59㎡형~1000㎡형으로 바꿔줘',
+    '공유 프로필의 희망 평형을 59.5㎡~84㎡로 바꿔줘',
+    '공유 프로필의 희망 평형을 -10㎡~84㎡로 바꿔줘',
+    '공유 프로필의 희망 평형을 84㎡ 이상으로 바꿔줘',
+    '공유 프로필의 희망 평형을 59~84로 바꿔줘',
+    '공유 프로필의 공급면적을 84.5m2부터 115.25m2까지로 변경해줘',
   ]) {
     const parsed = parseSharedProfileMessage(badArea);
     assert.ok(parsed && 'error' in parsed, badArea);
   }
+
+  assert.deepEqual(
+    parseSharedProfileMessage('다음 검색부터 희망 평형을 59㎡형~84㎡형으로 하고 구매 예산은 7억 원으로 바꿔줘'),
+    {
+      patch: { ...classPatch(59, 84), budget_max_won: '700000000' },
+      reason: '다음 검색부터 희망 평형을 59㎡형~84㎡형으로 하고 구매 예산은 7억 원으로 바꿔줘',
+    },
+  );
 
   assert.deepEqual(parseSharedProfileMessage('다음 검색부터 입주 시기를 2027-01~2027-06으로 바꿔줘'), {
     patch: { move_in_start_month: '2027-01', move_in_end_month: '2027-06' },

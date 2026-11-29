@@ -40,6 +40,18 @@ export async function checkSharedProfile({ owner, peer, reopened, openNewOwnerSe
   result(await propose(reopened, { ...input, p_request_id: rejectedId, p_base_revision: retry.revision,
     p_analysis_id: null, p_run_id: null, p_patch: { budget_max_won: null } }), 'shared_profile_stage_clear');
   result(await decide(reopened, rejectedId, 'reject'), 'shared_profile_reject');
+  // Q-53: 희망 면적은 주거전용면적 평형(정수 ㎡형) 범위로만 새로 저장하고 공급면적 값은 받지 않는다.
+  const areaArgs = { ...input, p_base_revision: retry.revision, p_analysis_id: null, p_run_id: null };
+  const legacyArea = await propose(reopened, { ...areaArgs, p_request_id: randomUUID(),
+    p_patch: { supply_area_min_m2: 84, supply_area_max_m2: 115 } });
+  check(legacyArea.error?.code === '22023', 'shared_profile_legacy_area_rejected');
+  const areaId = randomUUID();
+  const areaPending = result(await propose(reopened, { ...areaArgs, p_request_id: areaId,
+    p_patch: { exclusive_area_class_min: 59, exclusive_area_class_max: 84 } }), 'shared_profile_area_class_propose');
+  const areaChange = areaPending.proposals.find(row => row.id === areaId);
+  check(areaChange?.status === 'pending' && areaChange.patch.exclusive_area_class_min === 59
+    && areaChange.patch.exclusive_area_class_max === 84, 'shared_profile_area_class_pending');
+  result(await decide(reopened, areaId, 'cancel'), 'shared_profile_area_class_cancel');
 
   const after = result(await read(await openNewOwnerSession()), 'shared_profile_relogin');
   const status = id => after.proposals.find(row => row.id === id)?.status;

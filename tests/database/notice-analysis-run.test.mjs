@@ -409,6 +409,50 @@ test('the fresh capture is checked against the frozen request and the real notic
   assert.deepEqual(comparison.comparables, []);
 });
 
+test('Q-54 backfill renames only exact automatic titles to the captured complex name and lists the area class sub line', async () => {
+  const owner = await createAnalysis(), renamed = await createAnalysis(), peer = await createAnalysis();
+  const finished = [];
+  for (const account of [owner, renamed]) {
+    const { input, run, job, captureWork } = await start(account, listing(), fixtureBasis);
+    const valid = capture(input, captureWork);
+    await finishComparison(job, valid);
+    finished.push({ account, input, run });
+  }
+  const label = `공고 ${identity.noticeNo} · 주택형 ${modelNo}`;
+  await db.exec('reset role');
+  // 기존 자동 라벨(오늘의 청약 경로)과 사용자가 바꾼 제목을 재현한다. 채팅 제목도 같은 자동 라벨이다.
+  await db.query('update public.analyses set title=$2 where id=$1', [owner.analysisId, label]);
+  await db.query('update public.chats set title=$2 where id=(select chat_id from public.analyses where id=$1)', [owner.analysisId, label]);
+  await db.query('update public.analyses set title=$2 where id=$1', [renamed.analysisId, '내가 정한 제목']);
+  const captured = await one(`select result_snapshot#>>'{catalog,notice,fields,HOUSE_NM,value}' as name
+    from public.analysis_input_snapshots where analysis_id=$1`, [owner.analysisId]);
+  assert.equal(captured.name, '합성 가람 아파트');
+
+  assert.ok(await one('select private.backfill_notice_workspace_titles() as n'));
+  const titles = await one(`select (select title from public.analyses where id=$1) as owner_title,
+    (select c.title from public.chats c join public.analyses a on a.chat_id=c.id where a.id=$1) as chat_title,
+    (select title from public.analyses where id=$2) as renamed_title`, [owner.analysisId, renamed.analysisId]);
+  assert.deepEqual(titles, { owner_title: '합성 가람 아파트', chat_title: '합성 가람 아파트', renamed_title: '내가 정한 제목' });
+  // 다시 실행해도 바뀌지 않는다.
+  assert.equal((await one('select private.backfill_notice_workspace_titles() as n')).n, 0);
+  await assert.rejects((async () => { await as('authenticated', owner.userId); await one('select private.backfill_notice_workspace_titles()'); })(),
+    forbidden);
+
+  // 최근 분석: 단지명 제목 아래 평형·주택형 보조 줄을 같은 계정에서만 읽는다.
+  await as('authenticated', owner.userId);
+  const recent = await rpc('list_recent_analyses', 30);
+  assert.equal(recent.length, 1);
+  assert.deepEqual({ ...recent[0], updatedAt: undefined }, {
+    analysisId: owner.analysisId, runId: finished[0].run.runId, title: '합성 가람 아파트', status: recent[0].status,
+    updatedAt: undefined, modelNo, houseType, areaClass: 84,
+  });
+  await assert.rejects(rpc('list_recent_analyses', 51), { code: '22023' });
+  await as('authenticated', peer.userId);
+  assert.deepEqual(await rpc('list_recent_analyses', 30), []);
+  await as('anon');
+  await assert.rejects(rpc('list_recent_analyses', 30), forbidden);
+});
+
 test('a leap-day default period keeps the unresolved scope and the pinned housing choice', async () => {
   const owner = await createAnalysis();
   const { input, run, job, captureWork } = await start(owner, listing(), '2028-02-29');
@@ -554,15 +598,30 @@ test('directory start creates one owned workspace, reopens on retry, and isolate
   assert.deepEqual(run.input, input);
   assert.equal((await open(input)).runId, run.runId);
   await assert.rejects(open({ ...input, modelNo: '02' }), { code: 'PT409' });
-  const workspace = await one('select latest_run_id, title from public.analyses where directory_request_key=$1', [key]);
+  const workspace = await one('select latest_run_id, title, chat_id from public.analyses where directory_request_key=$1', [key]);
   assert.equal(workspace.latest_run_id, run.runId);
-  assert.match(workspace.title, /9900000042/);
+  // Q-54: 새 분석과 새 채팅 제목은 공고의 단지명(HOUSE_NM)이다.
+  assert.equal(workspace.title, '합성 가람 아파트');
+  assert.equal((await one('select title from public.chats where id=$1', [workspace.chat_id])).title, '합성 가람 아파트');
   assert.equal((await one('select count(*)::int as n from public.chats')).n, 2);
   await as('authenticated', peer.userId);
   assert.equal(await one('select id from public.analyses where id=$1', [run.analysisId]), undefined);
   const peerRun = await open(input);
   assert.notEqual(peerRun.analysisId, run.analysisId);
   assert.notEqual(peerRun.runId, run.runId);
+});
+
+test('directory start keeps the automatic label when the published notice has no complex name', async () => {
+  const owner = await createAnalysis();
+  const index = listing();
+  index.notices[0].title = null;
+  const input = choice(index), key = randomUUID();
+  await as('service_role');
+  await publish(index);
+  await as('authenticated', owner.userId);
+  await rpc('start_notice_workspace', key, JSON.stringify(input));
+  const workspace = await one('select title from public.analyses where directory_request_key=$1', [key]);
+  assert.equal(workspace.title, `공고 ${input.noticeNo} · 주택형 ${input.modelNo}`);
 });
 
 test('refused notice selection rolls back both drafts and requires a verified authenticated owner', async () => {

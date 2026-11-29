@@ -94,6 +94,7 @@ function createAgentChatStore() {
   let tick = Date.parse('2026-11-22T01:00:00Z');
   const nextIso = () => new Date((tick += 1000)).toISOString();
   let searchExecutions = 0;
+  let lastConfirmedConditions = null;
 
   const profileChangeId = randomUUID();
   const profileState = {
@@ -260,7 +261,7 @@ function createAgentChatStore() {
                   status: 'answered',
                   model: 'gpt-6.2-sol',
                   intent: 'search_confirm',
-                  answer: '희망 지역 서울특별시 성동구·서울특별시 광진구, 최대 예산 700,000,000원, 공급면적 84㎡로 정리했습니다. 아래 확인 카드에서 조건을 확인하시면 맞춤 검색을 실행합니다.',
+                  answer: '희망 지역 서울특별시 성동구·서울특별시 광진구, 최대 예산 700,000,000원, 희망 평형 전용 84㎡형으로 정리했습니다. 아래 확인 카드에서 조건을 확인하시면 맞춤 검색을 실행합니다.',
                   citations: [
                     { kind: 'region', reference: '11200,11215', label: '공식 지역 코드' },
                     { kind: 'search_condition', reference: 'notice-search', label: '확인 대기 탐색 조건' },
@@ -270,7 +271,10 @@ function createAgentChatStore() {
                     conditions: {
                       regionCodes: ['11200', '11215'],
                       budgetMaxWon: '700000000',
-                      supplyArea: { min: '84', max: '84', unit: 'm2' },
+                      // Q-53: 새 카드는 전용 평형 범위다. legacy_supply_area는 이전 기준으로 저장된 카드를 재현한다(합성).
+                      ...(mode === 'legacy_supply_area'
+                        ? { supplyArea: { min: '84', max: '84', unit: 'm2' } }
+                        : { exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 84 } }),
                       includeClosed: false,
                     },
                     regionLabels: { '11200': '서울특별시 성동구', '11215': '서울특별시 광진구' },
@@ -347,6 +351,7 @@ function createAgentChatStore() {
           messages.get(chat.chatId).push(summaryMsg);
           r.searchProposal.status = 'confirmed';
           r.searchProposal.confirmedConditions = op.conditions;
+          lastConfirmedConditions = structuredClone(op.conditions);
           r.searchProposal.resultSummary = op.resultSummary;
           r.searchProposal.resultMessageId = summaryMsg.id;
           r.searchProposal.decidedAt = summaryMsg.createdAt;
@@ -382,6 +387,7 @@ function createAgentChatStore() {
       for (const id of [...pendingSettlements.keys()]) settleReply(id);
     },
     getSearchExecutions: () => searchExecutions,
+    getConfirmedConditions: () => lastConfirmedConditions,
     resetSearchExecutions: () => { searchExecutions = 0; },
     approveProfileProposal: () => {
       profileState.revision += 1;
@@ -497,14 +503,23 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
   assert.match(aiText, /공유 프로필 변경안/);
   assert.equal(store.getSearchExecutions(), 0);
 
+  assert.match(aiText, /희망 면적 \(선택\)\s*전용 84㎡형/);
+  assert.doesNotMatch(aiText, /공급면적 \(선택\)/);
+
   // 3) 확인 카드 조건 수정 -> 확인 실행 -> 결과 요약(조건 충족 1건 · 확인 필요 1건) + 공고 카드 링크
   await aiCard.locator('[data-chat-agent="edit-search"]').click();
   await page.waitForSelector('[data-chat-edit-form]');
+  assert.equal(await page.inputValue('#chat-edit-area-min'), '84');
+  assert.equal(await page.inputValue('#chat-edit-area-max'), '84');
+  assert.equal(await page.locator('[data-chat-edit-form] select[name="supplyAreaUnit"]').count(), 0);
+  await page.fill('#chat-edit-area-min', '59');
   await page.fill('#chat-edit-budget', '750000000');
   await page.click('[data-chat-edit-form] button[type="submit"]');
 
   await page.waitForSelector('[data-chat-search-summary]');
   assert.equal(store.getSearchExecutions(), 1);
+  assert.deepEqual(store.getConfirmedConditions()?.exclusiveArea, { basis: 'exclusive_area_class', min: 59, max: 84 });
+  assert.equal(store.getConfirmedConditions()?.supplyArea, undefined);
   const summaryText = await page.locator('[data-chat-search-summary]').innerText();
   assert.match(summaryText, /조건 충족 1건/);
   assert.match(summaryText, /확인 필요 1건/);
@@ -534,6 +549,25 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
   await page.locator('[data-agent-reply="answered"]').nth(1).locator('[data-chat-agent="reject-search"]').click();
   await page.waitForSelector('[data-search-proposal-status="rejected"]');
   assert.equal(store.getSearchExecutions(), 0);
+
+  // 5-1) Q-53: 이전 기준(공급면적)으로 저장된 확인 카드는 읽을 수 있게 두되 그대로 실행하지 않고 다시 입력을 안내한다.
+  store.setBehavior('legacy_supply_area');
+  await page.fill('#chat-message-input', '광진구 7억 이하 찾아줘');
+  await page.click('#chat-message-form button[type="submit"]');
+  await page.waitForSelector('[data-agent-reply="queued"]');
+  store.settleAllPending();
+  await page.waitForFunction(() => document.querySelectorAll('[data-agent-reply="answered"]').length === 3, { timeout: 6000 });
+  const legacyCard = page.locator('[data-agent-reply="answered"]').nth(2);
+  assert.match(await legacyCard.innerText(), /이전 기준\(공급면적 84–84㎡\)으로 만든 희망 면적입니다\. 이 조건은 적용하지 않으니/);
+  assert.equal(await legacyCard.locator('[data-chat-agent="confirm-search"]').count(), 0);
+  assert.equal(await legacyCard.locator('[data-chat-agent="edit-search"]').count(), 1);
+  await legacyCard.locator('[data-chat-agent="edit-search"]').click();
+  await page.waitForSelector('[data-chat-edit-form]');
+  assert.match(await page.locator('[data-chat-edit-form]').innerText(), /이전 기준\(공급면적/);
+  assert.equal(await page.inputValue('#chat-edit-area-min'), '');
+  assert.equal(store.getSearchExecutions(), 0);
+  await page.click('[data-chat-agent="cancel-edit"]');
+  await page.waitForSelector('[data-chat-edit-form]', { state: 'detached' });
 
   // 6) rejected / expired / disabled(null) 상태에서는 '작성 중'이 절대 표시되지 않는다.
   for (const mode of ['rejected', 'expired', 'disabled']) {

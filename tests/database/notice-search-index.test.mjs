@@ -387,6 +387,30 @@ test('a collected catalog preserves its registered distinct parent municipality'
   assert.deepEqual(await read(), index);
 });
 
+test('an address region display value is published only for a notice without a verified region code (Q-54)', async () => {
+  const index = fixture();
+  index.notices[0].regionCode = null;
+  index.notices[0].reasonCodes = [...new Set([...index.notices[0].reasonCodes, 'region_unverified'])].sort();
+  index.notices[0].addressRegion = '합성도 나시';
+  await as('service_role');
+  await publish(index);
+  await as('authenticated', users.verified);
+  assert.deepEqual(await read(), index);
+  assert.equal((await directory()).notices[0].addressRegion, '합성도 나시');
+  await as('service_role');
+  for (const [name, corrupt] of [
+    ['with a verified code', notice => { notice.regionCode = '99999'; }],
+    ['null value', notice => { notice.addressRegion = null; }],
+    ['numeric value', notice => { notice.addressRegion = 41590; }],
+    ['link value', notice => { notice.addressRegion = 'https://example.invalid'; }],
+    ['overlong value', notice => { notice.addressRegion = '가'.repeat(121); }],
+  ]) {
+    const corrupt_index = structuredClone(index);
+    corrupt(corrupt_index.notices[0]);
+    await assert.rejects(publish(corrupt_index), invalid, name);
+  }
+});
+
 test('a region dictionary must be sorted, bounded, unique, and cover every specified district and parent', async () => {
   const corruptions = [
     ['missing dictionary', (index) => { delete index.regionCodes; }],

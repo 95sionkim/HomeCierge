@@ -20,7 +20,8 @@ type FixtureModel = {
 };
 type FixtureNotice = {
   houseManageNo: string; noticeNo: string; edition: string; title: string | null; kind: string;
-  regionCode: string | null; parentRegionCode?: string; application: Range | null; applicationSegments?: Range[];
+  regionCode: string | null; parentRegionCode?: string; addressRegion?: string; application: Range | null;
+  applicationSegments?: Range[];
   moveIn: { start: string; end: string } | null; inventoryComplete: boolean; models: FixtureModel[];
   sourceIds: string[]; reasonCodes: string[];
 };
@@ -318,7 +319,9 @@ test('publishes only notice identity, schedule, location and house type selectio
   assert.deepEqual(Object.keys(result), ['contractVersion', 'dataOrigin', 'asOf', 'observedAt', 'observedKstDate',
     'publicationWindow', 'coverage', 'officialPortal', 'appliedQuery', 'scopeIssues', 'counts', 'zeroStatus', 'notices', 'page']);
   assert.deepEqual(Object.keys(item), ['houseManageNo', 'noticeNo', 'edition', 'title', 'kind', 'sourceIds', 'regionCode',
-    'regionName', 'parentRegionCode', 'application', 'applicationSegments', 'applicationStatus', 'checks', 'reasonCodes', 'models']);
+    'regionName', 'parentRegionCode', 'addressRegion', 'application', 'applicationSegments', 'applicationStatus', 'checks',
+    'reasonCodes', 'models']);
+  assert.equal(item.addressRegion, null);
   assert.deepEqual(Object.keys(item.models[0]), ['modelNo', 'houseType', 'selectionBlockers', 'analysisInput']);
   assert.deepEqual(item.reasonCodes, ['source_restricted']);
   assert.deepEqual(item.sourceIds, ['applyhome_apt', 'applyhome_apt_model']);
@@ -348,13 +351,15 @@ test('builds the analysis input for each model only when the capture identity is
   const unnamed = notice(4);
   unnamed.models.push({ ...unnamed.models[0], modelNo: '02', houseType: null });
   const noRegion = notice(5, { regionCode: null, reasonCodes: ['region_unverified'] });
+  // 지역 코드 미확인 공고는 주소 기준 표시값만 싣고 선택은 계속 막는다(Q-54).
+  const addressOnly = notice(11, { regionCode: null, addressRegion: '합성도 나시', reasonCodes: ['region_unverified'] });
   const regionConflict = notice(6, { reasonCodes: ['region_unverified'] });
   const noEdition = notice(7, { edition: 'public', application: null, reasonCodes: ['publication_date_unverified'] });
   const conflict = notice(8, { reasonCodes: ['notice_metadata_conflict'] });
   const restricted = listOnly(9, { models: [], sourceIds: ['applyhome_apt'], reasonCodes: ['inventory_incomplete'] });
   const partialModels = listOnly(10, { reasonCodes: ['detail_page_limit_reached', 'inventory_incomplete'] });
   const result = list(index([apt, remainder, bothFeeds, unnamed, noRegion, regionConflict, noEdition, conflict, restricted,
-    partialModels], { regionNames: { 11111: '합성시 가구' } }), { includeClosed: true, limit: 50 });
+    partialModels, addressOnly], { regionNames: { 11111: '합성시 가구' } }), { includeClosed: true, limit: 50 });
   const byNo = new Map(result.notices.map(item => [item.noticeNo, item]));
   const selection = (item: typeof apt, modelNo = '01') => byNo.get(item.noticeNo)!.models.find(model => model.modelNo === modelNo)!;
 
@@ -365,6 +370,7 @@ test('builds the analysis input for each model only when the capture identity is
   for (const [item, blockers, modelNo] of [
     [bothFeeds, ['notice_source_ambiguous'], '01'], [unnamed, ['house_type_unverified'], '02'],
     [noRegion, ['region_unverified'], '01'], [regionConflict, ['region_unverified'], '01'],
+    [addressOnly, ['region_unverified'], '01'],
     [noEdition, ['edition_unverified'], '01'], [conflict, ['notice_metadata_conflict'], '01'],
   ] as const) {
     assert.deepEqual(selection(item, modelNo).selectionBlockers, blockers, item.noticeNo);
@@ -375,6 +381,11 @@ test('builds the analysis input for each model only when the capture identity is
   assert.equal(byNo.get(regionConflict.noticeNo)!.regionName, null);
   assert.equal(byNo.get(apt.noticeNo)!.regionName, '합성시 가구');
   assert.equal(byNo.get(noRegion.noticeNo)!.regionName, null);
+  assert.equal(byNo.get(noRegion.noticeNo)!.addressRegion, null);
+  assert.equal(byNo.get(addressOnly.noticeNo)!.regionName, null);
+  assert.equal(byNo.get(addressOnly.noticeNo)!.addressRegion, '합성도 나시');
+  assert.equal(byNo.get(addressOnly.noticeNo)!.checks.region, 'unverified');
+  assert.equal(byNo.get(apt.noticeNo)!.addressRegion, null);
   assert.deepEqual(byNo.get(restricted.noticeNo)!.models, []);
   assert.equal(byNo.get(restricted.noticeNo)!.checks.models, 'unavailable');
   assert.ok(byNo.get(restricted.noticeNo)!.reasonCodes.includes('model_unverified'));

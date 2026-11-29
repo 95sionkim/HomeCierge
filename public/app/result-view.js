@@ -12,6 +12,7 @@ import {
   supplyLabel,
   exclusiveAreaClass,
   comparisonAreaCriterion,
+  houseTypeArea,
 } from './display.js';
 import { emptyState } from './directory-view.js';
 import { evidence } from './planning-fields.js';
@@ -31,11 +32,14 @@ export function comparisonEvidenceItems(data) {
   const items = [];
   const supply = data.target?.supplyArea;
   if (supply?.evidence?.length) {
+    // Q-53: 근거 보기에서도 주거전용면적 평형을 먼저 밝히고 공급면적은 부가 정보로 둔다.
+    const area = houseTypeArea(data.target?.houseType, { exclusiveM2: data.target?.exclusiveAreaM2, areaClass: data.target?.areaClass });
     items.push({
       id: 'target:supplyArea',
-      label: '대상 주택형 공급면적',
+      label: '대상 주택형 공급면적(부가 정보)',
       displayValue: supply.status === 'confirmed' ? '공급 ' + supplyLabel(supply.m2) : '면적 미확인',
       rawValue: supply.m2 ? supply.m2 + '㎡' : null,
+      context: `주거전용면적 ${area.primary}${data.target?.houseType ? ` · 주택형 ${data.target.houseType}` : ''}`,
       status: supply.status ?? 'unverified',
       refs: supply.evidence,
     });
@@ -75,7 +79,7 @@ function scopeLabel(data) {
   };
 }
 
-export function analysisConditionBar(data, input, open, lookup = null, { canEdit = false } = {}) {
+export function analysisConditionBar(data, input, open, lookup = null, { canEdit = false, regionChip = '' } = {}) {
   const target = data?.target;
   const notice = target?.noticeNo || input?.noticeNo;
   const model = target?.houseType || (input?.modelNo ? '모델 ' + input.modelNo : '주택형 미확인');
@@ -85,6 +89,7 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
   const criterion = comparisonAreaCriterion(data);
   const isAreaClass = criterion.basis === 'exclusive_area_class';
   const areaBase = target?.supplyArea?.status === 'confirmed' ? supplyLabel(target.supplyArea.m2) : '면적 미확인';
+  const exclusive = houseTypeArea(target?.houseType, { exclusiveM2: target?.exclusiveAreaM2, areaClass: target?.areaClass });
   const tol = !isAreaClass && c?.area?.tolerancePercent != null ? '±' + c.area.tolerancePercent + '%' : null;
   const areaSummary = isAreaClass
     ? criterion.full
@@ -100,17 +105,18 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
     const note = lookup?.error ? errorText(lookup.error) : lookup?.loading ? '분석 조건을 불러오고 있습니다.' :
       lookup ? '펼치면 이 결과에 적용한 비교 조건을 조회합니다.' : '현재 확인할 수 있는 비교 조건이 없습니다.';
     return `<details class="condition-bar"${open ? ' open' : ''}><summary id="analysis-conditions">
-      <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${known}${icon('chevron-down', 'condition-chevron')}</summary>
+      <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${regionChip}${known}${icon('chevron-down', 'condition-chevron')}</summary>
       <div class="condition-message" role="status">${esc(note)}${lookup?.error && lookup.error.code !== 'comparison_source_restricted' ? '<button type="button" class="text-button" data-action="reload-conditions">조건 다시 조회</button>' : ''}</div></details>`;
   }
   const detailRows = isAreaClass
     ? [
         ['공고 번호', notice || '미확인'],
         ['주택형', model],
+        ['주거전용면적', exclusive.primary],
         ['비교 기준', criterion.full],
         ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')],
         ['계약 기간', period],
-        ['공고 공급면적 (참고)', areaBase],
+        ['공급면적 (부가 정보)', areaBase],
         ['거래 유형', kinds || '미확인'],
         ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '직선거리순 자동 선정'],
       ]
@@ -125,7 +131,7 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
         ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '자동 선정'],
       ];
   const bar = `<details class="condition-bar"${open ? ' open' : ''}><summary id="analysis-conditions">
-    <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>
+    <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${regionChip}
     ${cell('공고 번호', notice || '미확인', 'condition-notice')}${cell('주택형', model, 'condition-model')}${cell('비교 범위', scope.name + (scope.expanded ? ' · 확대' : scope.pending ? ' · 판정 보류' : ''), 'condition-scope')}${cell('계약 기간', period, 'condition-period')}${cell(isAreaClass ? '비교 기준' : '공급면적', areaSummary, 'condition-area')}${icon('chevron-down', 'condition-chevron')}</summary>
     <dl class="condition-detail">
       ${detailRows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}
@@ -160,6 +166,7 @@ function priceView(data, evidenceDetail = null) {
 function evidenceView(data) {
   const target = data.target;
   const supply = target?.supplyArea;
+  const area = houseTypeArea(target?.houseType, { exclusiveM2: target?.exclusiveAreaM2, areaClass: target?.areaClass });
   const records = data.collections ?? [];
   const feed = { apt_trade: '아파트 매매', apt_rights: '분양·입주권' };
   const states = {
@@ -167,7 +174,8 @@ function evidenceView(data) {
     partial: ['partial', 'circle-pause', '일부 수집'], failed: ['failed', 'triangle-alert', '조회 실패'],
   };
   return `<section class="panel result-evidence"><div class="panel-title">${icon('file-text')}<h2>자료 근거</h2></div>
-    <dl><div><dt>공급면적</dt><dd>${supply?.status === 'confirmed' ? `<strong>${esc(supplyLabel(supply.m2))}</strong>${supply.evidence?.length ? `<div class="evidence-action-row">${evidenceChip(supply.evidence, 'target:supplyArea', '공급면적')}${evidence(supply.evidence, '공급면적 근거')}</div>` : ''}` : '근거 미확인'}</dd></div>
+    <dl><div><dt>주거전용면적</dt><dd><strong>${esc(area.areaClass !== null ? `${area.areaClass}㎡형` : area.primary)}</strong>${area.exclusiveM2 !== null ? `<small>전용 ${esc(area.exclusiveM2)}㎡</small>` : ''}${target?.houseType ? `<small>주택형 ${esc(target.houseType)} 표기 기준</small>` : ''}</dd></div>
+    <div><dt>공급면적 <small>(부가 정보)</small></dt><dd>${supply?.status === 'confirmed' ? `<span>${esc(supplyLabel(supply.m2))}</span>${supply.evidence?.length ? `<div class="evidence-action-row">${evidenceChip(supply.evidence, 'target:supplyArea', '공급면적')}${evidence(supply.evidence, '공급면적 근거')}</div>` : ''}` : '근거 미확인'}</dd></div>
     <div><dt>분석 기준일</dt><dd>${esc(dateText(data.conditions?.asOf))}</dd></div>
     </dl>${records.length ? `<details class="collection-disclosure"><summary>${icon('database')}실거래 수집 기록 ${records.length}개${icon('chevron-down')}</summary><ul>${records.map(record => {
       const status = states[record.status] || ['unknown', 'circle-help', '미확인'];
@@ -201,9 +209,12 @@ function holdPanel(data) {
   if (holds.some(h => h.subject === 'collection')) needed.push('누락된 지역·계약월의 수집 자료');
   if (codes.has('contract_period_unverified')) needed.push('양 끝 날짜가 확인된 계약 기간');
   const kept = [];
-  if (data.target?.houseType) kept.push('선택 주택형 ' + data.target.houseType);
+  if (data.target?.houseType) {
+    const area = houseTypeArea(data.target.houseType, { exclusiveM2: data.target.exclusiveAreaM2, areaClass: data.target.areaClass });
+    kept.push('선택 주택형 ' + data.target.houseType + (area.areaClass !== null ? ` (${area.primary})` : ''));
+  }
   if (noticeRange(data.noticePrice)) kept.push(`근거가 확인된 ${noun} 소계`);
-  if (data.target?.supplyArea?.status === 'confirmed') kept.push('확인된 공급면적');
+  if (data.target?.supplyArea?.status === 'confirmed') kept.push('확인된 공급면적(부가 정보)');
   if (data.comparables?.length) kept.push('근거가 확인된 거래 통계');
   return `<section class="panel hold-panel"><div class="panel-title">${icon('circle-pause')}<h2>${data.completeness === 'unavailable' ? '가격 비교를 보류했습니다' : '일부 항목의 비교를 보류했습니다'}</h2></div>
     <div class="hold-columns"><div><h3>확인하지 못한 항목</h3><ul>${(reasons.length ? reasons : ['현재 자료로 비교에 필요한 근거를 모두 확인할 수 없습니다.']).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
@@ -322,5 +333,5 @@ export function runView(state, conversationHtml = '', originRun = null, suppleme
       cancelled: '요청에 따라 실행을 취소했습니다.',
       failed: reasonText(run.errorCode) ?? '실행을 마치지 못했습니다.',
     }[run.status] ?? '현재 실행 상태를 확인할 수 없습니다.';
-  return `<section data-run-status="${esc(run.status)}"><div class="section-header"><div class="tag-row">${runBadge(run.status)}</div><h1>${esc(title)}</h1><p>${esc(caption)}</p></div><div class="result-layout"><section class="panel"><h2>실행 상태</h2><ul class="detail-list"><li><span>접수일</span><strong>${esc(dateText(todayKst(run.submittedAt)))}</strong></li><li><span>공고 번호</span><strong class="code">${esc(run.input?.noticeNo ?? '—')}</strong></li><li><span>모델 번호</span><strong class="code">${esc(run.input?.modelNo ?? '—')}</strong></li></ul><div class="form-actions">${active ? '<button class="action secondary" data-action="cancel">실행 취소</button>' : ''}${originLink}<button class="text-button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></div></section></div></section>`;
+  return `<section data-run-status="${esc(run.status)}"><div class="section-header"><div class="tag-row">${runBadge(run.status)}${state.runRegionChip ?? ''}</div><h1>${esc(title)}</h1><p>${esc(caption)}</p></div><div class="result-layout"><section class="panel"><h2>실행 상태</h2><ul class="detail-list"><li><span>접수일</span><strong>${esc(dateText(todayKst(run.submittedAt)))}</strong></li><li><span>공고 번호</span><strong class="code">${esc(run.input?.noticeNo ?? '—')}</strong></li><li><span>모델 번호</span><strong class="code">${esc(run.input?.modelNo ?? '—')}</strong></li></ul><div class="form-actions">${active ? '<button class="action secondary" data-action="cancel">실행 취소</button>' : ''}${originLink}<button class="text-button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></div></section></div></section>`;
 }

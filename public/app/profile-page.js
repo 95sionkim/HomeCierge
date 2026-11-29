@@ -9,14 +9,18 @@ const MONTH_RE = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/;
 const ANY_BUDGET_RE = /^(?:0|[1-9]\d*)$/;
 const NEW_BUDGET_MAX_DIGITS = 20;
 const AREA_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+// Q-53: 희망 면적은 주거전용면적 평형(정수 ㎡형)이다. 이전 공급면적 키는 읽기와 해제(null)에만 쓴다.
 const PUBLIC_KEYS = [
   'region_codes',
   'budget_max_won',
+  'exclusive_area_class_min',
+  'exclusive_area_class_max',
   'supply_area_min_m2',
   'supply_area_max_m2',
   'move_in_start_month',
   'move_in_end_month',
 ];
+const AREA_CLASS_RE = /^[1-9]\d{0,2}$/;
 const PUBLIC_KEY_SET = new Set(PUBLIC_KEYS);
 const MAX_REASON_CODE_POINTS = 800;
 const MAX_REGIONS = 50;
@@ -47,15 +51,6 @@ function exactArea(value) {
   return typeof value === 'string' && AREA_RE.test(value) && value.length <= 24 && /[1-9]/.test(value);
 }
 
-function compareDecimals(a, b) {
-  const [aWhole, aFrac = ''] = a.split('.');
-  const [bWhole, bFrac = ''] = b.split('.');
-  const scale = Math.max(aFrac.length, bFrac.length);
-  const av = BigInt(aWhole + aFrac.padEnd(scale, '0'));
-  const bv = BigInt(bWhole + bFrac.padEnd(scale, '0'));
-  return av < bv ? -1 : av > bv ? 1 : 0;
-}
-
 function formatWonExact(value) {
   if (typeof value !== 'string' || !ANY_BUDGET_RE.test(value)) return '—';
   if (value.length <= 21) return won(value);
@@ -70,20 +65,8 @@ function formatWonExact(value) {
   return parts.join(' ') + (units || (!hundredMillion && !tenThousand) ? '원' : ' 원');
 }
 
-function toPyeongHint(minStr, maxStr) {
-  if (minStr && maxStr) {
-    const min = Number(minStr);
-    const max = Number(maxStr);
-    if (!Number.isFinite(min) || !Number.isFinite(max) || min <= 0 || max <= 0) return '';
-    const pMin = (min / 3.305785).toFixed(1);
-    const pMax = (max / 3.305785).toFixed(1);
-    return minStr === maxStr ? `약 ${pMin}평` : `약 ${pMin}–${pMax}평`;
-  }
-  const single = minStr || maxStr;
-  if (!single) return '';
-  const num = Number(single);
-  if (!Number.isFinite(num) || num <= 0) return '';
-  return `약 ${(num / 3.305785).toFixed(1)}평`;
+function isAreaClass(value) {
+  return Number.isSafeInteger(value) && value >= 1 && value <= 999;
 }
 
 function formatMonth(value) {
@@ -117,6 +100,9 @@ function readStoredConditions(raw) {
     typeof c.budget_max_won === 'string' && ANY_BUDGET_RE.test(c.budget_max_won)
       ? c.budget_max_won
       : null;
+  const classMin = isAreaClass(c.exclusive_area_class_min) ? c.exclusive_area_class_min : null;
+  const classMax = isAreaClass(c.exclusive_area_class_max) ? c.exclusive_area_class_max : null;
+  // 이전 기준(공급면적) 저장값은 환산하지 않고 그대로 읽어 다시 입력을 안내한다.
   const areaMin =
     c.supply_area_min_m2 != null && exactArea(String(c.supply_area_min_m2))
       ? String(c.supply_area_min_m2)
@@ -136,6 +122,8 @@ function readStoredConditions(raw) {
   return {
     region_codes: regions,
     budget_max_won: budget,
+    exclusive_area_class_min: classMin,
+    exclusive_area_class_max: classMax,
     supply_area_min_m2: areaMin,
     supply_area_max_m2: areaMax,
     move_in_start_month: moveStart,
@@ -168,24 +156,27 @@ function sanitizeDraftPatch(rawPatch) {
       if (typeof value !== 'string' || !ANY_BUDGET_RE.test(value) || value.length > NEW_BUDGET_MAX_DIGITS)
         return null;
       clean[key] = value;
+    } else if (key === 'exclusive_area_class_min' || key === 'exclusive_area_class_max') {
+      if (!isAreaClass(value)) return null;
+      clean[key] = value;
     } else if (key === 'supply_area_min_m2' || key === 'supply_area_max_m2') {
-      const str = typeof value === 'string' ? value : null;
-      if (!exactArea(str)) return null;
-      clean[key] = str;
+      // 이전 기준 공급면적은 새 값으로 저장하지 않는다(해제만 허용).
+      return null;
     } else if (key === 'move_in_start_month' || key === 'move_in_end_month') {
       if (typeof value !== 'string' || !MONTH_RE.test(value)) return null;
       clean[key] = value;
     }
   }
-  const hasAreaMin = Object.hasOwn(clean, 'supply_area_min_m2');
-  const hasAreaMax = Object.hasOwn(clean, 'supply_area_max_m2');
-  if (hasAreaMin !== hasAreaMax) return null;
-  if (hasAreaMin) {
-    const minVal = clean.supply_area_min_m2;
-    const maxVal = clean.supply_area_max_m2;
+  const hasClassMin = Object.hasOwn(clean, 'exclusive_area_class_min');
+  const hasClassMax = Object.hasOwn(clean, 'exclusive_area_class_max');
+  if (hasClassMin !== hasClassMax) return null;
+  if (hasClassMin) {
+    const minVal = clean.exclusive_area_class_min;
+    const maxVal = clean.exclusive_area_class_max;
     if ((minVal === null) !== (maxVal === null)) return null;
-    if (minVal !== null && compareDecimals(minVal, maxVal) > 0) return null;
+    if (minVal !== null && minVal > maxVal) return null;
   }
+  if (Object.hasOwn(clean, 'supply_area_min_m2') !== Object.hasOwn(clean, 'supply_area_max_m2')) return null;
   const hasMoveStart = Object.hasOwn(clean, 'move_in_start_month');
   const hasMoveEnd = Object.hasOwn(clean, 'move_in_end_month');
   if (hasMoveStart !== hasMoveEnd) return null;
@@ -234,6 +225,12 @@ function formatAreaDisplay(min, max) {
   return min ? `${min}㎡ 이상` : `${max}㎡ 이하`;
 }
 
+function formatAreaClassDisplay(min, max) {
+  if (min == null && max == null) return '미설정';
+  if (min != null && max != null) return min === max ? `${min}㎡형` : `${min}㎡형 – ${max}㎡형`;
+  return min != null ? `${min}㎡형 이상` : `${max}㎡형 이하`;
+}
+
 function formatMoveInDisplay(start, end) {
   if (!start && !end) return '미설정';
   if (start && end) return start === end ? formatMonth(start) : `${formatMonth(start)} – ${formatMonth(end)}`;
@@ -273,6 +270,36 @@ function buildDiffRows(previous, patch, regionMap) {
     rows.push({ field: '최대 구매 예산', from: fromVal, to: toVal, clearing: next.budget_max_won === null });
   }
 
+  const hasClassMin = Object.hasOwn(next, 'exclusive_area_class_min');
+  const hasClassMax = Object.hasOwn(next, 'exclusive_area_class_max');
+  if (hasClassMin || hasClassMax) {
+    const value = (source, key) => (isAreaClass(source[key]) ? source[key] : null);
+    const prevMin = value(prev, 'exclusive_area_class_min');
+    const prevMax = value(prev, 'exclusive_area_class_max');
+    const nextMin = hasClassMin ? value(next, 'exclusive_area_class_min') : prevMin;
+    const nextMax = hasClassMax ? value(next, 'exclusive_area_class_max') : prevMax;
+    if (hasClassMin && hasClassMax) {
+      const clearing = next.exclusive_area_class_min === null && next.exclusive_area_class_max === null;
+      rows.push({
+        field: '희망 평형(전용면적)',
+        from: formatAreaClassDisplay(prevMin, prevMax),
+        to: clearing ? '설정 해제' : formatAreaClassDisplay(nextMin, nextMax),
+        clearing,
+      });
+    } else {
+      // 저장된 변경 기록은 실제로 바뀐 한쪽 경계만 담을 수 있다. 바뀐 경계만 정확히 표시한다.
+      const key = hasClassMin ? 'exclusive_area_class_min' : 'exclusive_area_class_max';
+      const from = hasClassMin ? prevMin : prevMax;
+      const to = hasClassMin ? nextMin : nextMax;
+      rows.push({
+        field: hasClassMin ? '희망 평형 최소(전용)' : '희망 평형 최대(전용)',
+        from: from !== null ? `${from}㎡형` : '미설정',
+        to: next[key] === null ? '설정 해제' : to !== null ? `${to}㎡형` : '미확인',
+        clearing: next[key] === null,
+      });
+    }
+  }
+
   const hasAreaMin = Object.hasOwn(next, 'supply_area_min_m2');
   const hasAreaMax = Object.hasOwn(next, 'supply_area_max_m2');
   if (hasAreaMin || hasAreaMax) {
@@ -286,7 +313,7 @@ function buildDiffRows(previous, patch, regionMap) {
     if (hasAreaMin && hasAreaMax && minChanged && maxChanged) {
       const clearing = next.supply_area_min_m2 === null && next.supply_area_max_m2 === null;
       rows.push({
-        field: '희망 공급면적',
+        field: '이전 기준 공급면적',
         from: formatAreaDisplay(prevMin, prevMax),
         to: clearing ? '설정 해제' : formatAreaDisplay(nextMin, nextMax),
         clearing,
@@ -294,7 +321,7 @@ function buildDiffRows(previous, patch, regionMap) {
     } else {
       if (minChanged || (hasAreaMin && !hasAreaMax)) {
         rows.push({
-          field: '최소 공급면적',
+          field: '이전 기준 최소 공급면적',
           from: prevMin ? `${prevMin}㎡` : '미설정',
           to: next.supply_area_min_m2 === null ? '설정 해제' : `${nextMin}㎡`,
           clearing: next.supply_area_min_m2 === null,
@@ -302,7 +329,7 @@ function buildDiffRows(previous, patch, regionMap) {
       }
       if (maxChanged || (hasAreaMax && !hasAreaMin)) {
         rows.push({
-          field: '최대 공급면적',
+          field: '이전 기준 최대 공급면적',
           from: prevMax ? `${prevMax}㎡` : '미설정',
           to: next.supply_area_max_m2 === null ? '설정 해제' : `${nextMax}㎡`,
           clearing: next.supply_area_max_m2 === null,
@@ -487,6 +514,7 @@ function blank() {
     formBudget: '',
     formAreaMin: '',
     formAreaMax: '',
+    formClearLegacyArea: false,
     formMoveInStart: '',
     formMoveInEnd: '',
     formReason: '',
@@ -554,8 +582,10 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     s.formCodes = c.region_codes ? c.region_codes.slice() : [];
     s.formRegionInput = '';
     s.formBudget = c.budget_max_won ?? '';
-    s.formAreaMin = c.supply_area_min_m2 ?? '';
-    s.formAreaMax = c.supply_area_max_m2 ?? '';
+    // 평형 입력란은 전용 평형 저장값만 채운다. 이전 공급면적 값은 옮기지 않는다.
+    s.formAreaMin = c.exclusive_area_class_min !== null ? String(c.exclusive_area_class_min) : '';
+    s.formAreaMax = c.exclusive_area_class_max !== null ? String(c.exclusive_area_class_max) : '';
+    s.formClearLegacyArea = false;
     s.formMoveInStart = c.move_in_start_month ?? '';
     s.formMoveInEnd = c.move_in_end_month ?? '';
     s.formReason = '';
@@ -584,7 +614,9 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     const areaMin = s.formAreaMin.trim();
     const areaMax = s.formAreaMax.trim();
     const areaChanged =
-      areaMin !== (saved.supply_area_min_m2 ?? '') || areaMax !== (saved.supply_area_max_m2 ?? '');
+      areaMin !== (saved.exclusive_area_class_min !== null ? String(saved.exclusive_area_class_min) : '') ||
+      areaMax !== (saved.exclusive_area_class_max !== null ? String(saved.exclusive_area_class_max) : '') ||
+      Boolean(s.formClearLegacyArea);
 
     const moveStart = s.formMoveInStart.trim();
     const moveEnd = s.formMoveInEnd.trim();
@@ -854,30 +886,34 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       }
     }
 
-    // 3. 희망 공급면적 (한쪽만 저장된 기존 값을 건드리지 않았으면 그대로 보존, 수정 시 양쪽 함께 제출)
+    // 3. 희망 평형(전용면적 정수부 ㎡형). 새 평형을 저장하면 서버가 이전 공급면적 값을 함께 비운다(Q-53).
     const minStr = s.formAreaMin.trim();
     const maxStr = s.formAreaMax.trim();
-    const areaTouched =
-      minStr !== (saved.supply_area_min_m2 ?? '') || maxStr !== (saved.supply_area_max_m2 ?? '');
-    if (areaTouched) {
+    const savedMin = saved.exclusive_area_class_min !== null ? String(saved.exclusive_area_class_min) : '';
+    const savedMax = saved.exclusive_area_class_max !== null ? String(saved.exclusive_area_class_max) : '';
+    if (minStr !== savedMin || maxStr !== savedMax) {
       if (!minStr && !maxStr) {
-        if (saved.supply_area_min_m2 !== null || saved.supply_area_max_m2 !== null) {
-          patch.supply_area_min_m2 = null;
-          patch.supply_area_max_m2 = null;
+        if (saved.exclusive_area_class_min !== null || saved.exclusive_area_class_max !== null) {
+          patch.exclusive_area_class_min = null;
+          patch.exclusive_area_class_max = null;
         }
       } else {
         if (!minStr || !maxStr) {
-          throw new Error('공급면적은 최소·최대 값을 함께 입력하거나 둘 다 비워 해제해 주세요.');
+          throw new Error('희망 평형은 최소·최대 값을 함께 입력하거나 둘 다 비워 해제해 주세요.');
         }
-        if (!exactArea(minStr) || !exactArea(maxStr)) {
-          throw new Error('공급면적은 0보다 큰 소수 또는 정수(㎡)로 입력해 주세요.');
+        if (!AREA_CLASS_RE.test(minStr) || !AREA_CLASS_RE.test(maxStr)) {
+          throw new Error('희망 평형은 1~999 사이의 정수 ㎡형으로 입력해 주세요. 예: 59, 84');
         }
-        if (compareDecimals(minStr, maxStr) > 0) {
-          throw new Error('최대 공급면적은 최소 공급면적 이상이어야 합니다.');
+        if (Number(minStr) > Number(maxStr)) {
+          throw new Error('최대 평형은 최소 평형 이상이어야 합니다.');
         }
-        patch.supply_area_min_m2 = minStr;
-        patch.supply_area_max_m2 = maxStr;
+        patch.exclusive_area_class_min = Number(minStr);
+        patch.exclusive_area_class_max = Number(maxStr);
       }
+    }
+    if (s.formClearLegacyArea && (saved.supply_area_min_m2 !== null || saved.supply_area_max_m2 !== null)) {
+      patch.supply_area_min_m2 = null;
+      patch.supply_area_max_m2 = null;
     }
 
     // 4. 희망 입주월 (한쪽만 저장된 기존 값을 건드리지 않았으면 그대로 보존, 수정 시 양쪽 함께 제출)
@@ -1139,7 +1175,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (s.draftAutoParse && s.regionsLoading) {
       parseOutput = `<p class="profile-draft-status" role="status">${icon('loader-circle', 'spin')}공식 지역 목록을 불러와 초안을 해석하고 있습니다.</p>`;
     } else if (parsed?.kind === 'ordinary') {
-      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 공유 프로필 변경 요청을 찾지 못했습니다. 희망 지역·최대 예산·공급면적·입주 예정월 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
+      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 공유 프로필 변경 요청을 찾지 못했습니다. 희망 지역·최대 예산·희망 평형(전용 ㎡형)·입주 예정월 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
     } else if (parsed?.kind === 'error') {
       parseOutput = `<div class="profile-inline-error" role="alert">${icon('triangle-alert')}<div><p>${esc(parsed.message)}</p></div></div>`;
     } else if (parsed?.kind === 'parsed' && saved) {
@@ -1230,15 +1266,15 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     const { dirtyCount } = computeFormDiffMeta();
     const hasRegions = Boolean(c.region_codes?.length);
     const hasBudget = c.budget_max_won !== null;
-    const hasAreaMin = Boolean(c.supply_area_min_m2);
-    const hasAreaMax = Boolean(c.supply_area_max_m2);
+    const hasAreaMin = c.exclusive_area_class_min !== null;
+    const hasAreaMax = c.exclusive_area_class_max !== null;
     const hasAnyArea = hasAreaMin || hasAreaMax;
     const areaPartial = hasAreaMin !== hasAreaMax;
+    const legacyArea = Boolean(c.supply_area_min_m2 || c.supply_area_max_m2);
     const hasMoveStart = Boolean(c.move_in_start_month);
     const hasMoveEnd = Boolean(c.move_in_end_month);
     const hasAnyMove = hasMoveStart || hasMoveEnd;
     const movePartial = hasMoveStart !== hasMoveEnd;
-    const pyeong = hasAnyArea ? toPyeongHint(c.supply_area_min_m2, c.supply_area_max_m2) : '';
 
     const editLabel = s.editOpen
       ? '수정 닫기'
@@ -1274,12 +1310,13 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           <span class="profile-row-badge">${hasBudget ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
         <div class="profile-saved-row">
-          <dt>희망 공급면적</dt>
+          <dt>희망 평형(전용)</dt>
           <dd>
-            <strong class="num${hasAnyArea ? '' : ' is-empty'}">${hasAnyArea ? esc(formatAreaDisplay(c.supply_area_min_m2, c.supply_area_max_m2)) : '—'}</strong>
-            <small>${areaPartial ? '한쪽 값만 저장되어 있습니다. 직접 수정에서 양쪽을 채우거나 둘 다 비울 수 있습니다.' : `${hasAnyArea && pyeong ? esc(pyeong) + ' · ' : ''}공급면적 기준 (전용면적과 구분)`}</small>
+            <strong class="num${hasAnyArea ? '' : ' is-empty'}">${hasAnyArea ? esc(formatAreaClassDisplay(c.exclusive_area_class_min, c.exclusive_area_class_max)) : '—'}</strong>
+            <small>${areaPartial ? '한쪽 값만 저장되어 있습니다. 직접 수정에서 양쪽을 채우거나 둘 다 비울 수 있습니다.' : '주택형의 주거전용면적 정수부(평형) 기준 · 양 끝 포함'}</small>
+            ${legacyArea ? `<p class="profile-legacy-area" role="status">${icon('triangle-alert')}<span>이전 기준(공급면적)으로 저장된 희망 면적 ${esc(formatAreaDisplay(c.supply_area_min_m2, c.supply_area_max_m2))} — 다시 입력해 주세요. 이 값은 맞춤 검색에 적용하지 않습니다.</span></p>` : ''}
           </dd>
-          <span class="profile-row-badge">${areaPartial ? badge('partial', 'triangle-alert', '한쪽만 저장됨 · 범위 확인') : hasAnyArea ? '' : badge('unknown', 'circle-help', '미설정')}</span>
+          <span class="profile-row-badge">${areaPartial ? badge('partial', 'triangle-alert', '한쪽만 저장됨 · 범위 확인') : legacyArea && !hasAnyArea ? badge('partial', 'triangle-alert', '이전 기준 · 다시 입력') : hasAnyArea ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
         <div class="profile-saved-row">
           <dt>희망 입주월</dt>
@@ -1309,7 +1346,8 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           ? formatWonExact(budgetDigits)
           : '20자리 이하의 원 단위 정수로 입력하세요.';
 
-    const areaPartial = Boolean(saved.supply_area_min_m2) !== Boolean(saved.supply_area_max_m2);
+    const areaPartial = (saved.exclusive_area_class_min !== null) !== (saved.exclusive_area_class_max !== null);
+    const legacyArea = Boolean(saved.supply_area_min_m2 || saved.supply_area_max_m2);
     const movePartial = Boolean(saved.move_in_start_month) !== Boolean(saved.move_in_end_month);
     const reasonLen = codePointLength(s.formReason.trim());
 
@@ -1342,7 +1380,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           </div>
           ${
             s.regionsError
-              ? `<div class="profile-region-warn" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(s.regionsError))} 예산·공급면적·입주 예정월 변경안은 그대로 제안할 수 있습니다.</p><button type="button" class="text-action" data-profile="retry-regions"${s.regionsLoading ? ' disabled' : ''}>${icon('refresh-cw')}지역 목록 다시 불러오기</button></div></div>`
+              ? `<div class="profile-region-warn" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(s.regionsError))} 예산·희망 평형·입주 예정월 변경안은 그대로 제안할 수 있습니다.</p><button type="button" class="text-action" data-profile="retry-regions"${s.regionsLoading ? ' disabled' : ''}>${icon('refresh-cw')}지역 목록 다시 불러오기</button></div></div>`
               : ''
           }
           <div class="input-action">
@@ -1376,19 +1414,20 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
 
         <fieldset class="profile-field-group">
           <div class="profile-field-head">
-            <legend>희망 공급면적 (㎡) ${groupStatusTag(groups.area)}</legend>
-            ${s.formAreaMin.trim() || s.formAreaMax.trim() ? `<button type="button" class="text-action" data-profile="clear-area"${busy ? ' disabled' : ''}>공급면적 모두 비우기</button>` : ''}
+            <legend>희망 평형 (전용 ㎡형) ${groupStatusTag(groups.area)}</legend>
+            ${s.formAreaMin.trim() || s.formAreaMax.trim() || (legacyArea && !s.formClearLegacyArea) ? `<button type="button" class="text-action" data-profile="clear-area"${busy ? ' disabled' : ''}>희망 면적 모두 비우기</button>` : ''}
           </div>
           ${areaPartial ? '<p class="profile-partial-hint">한쪽 값만 저장되어 있습니다. 다른 항목만 바꾸면 그대로 유지되며, 수정할 때는 양쪽을 채우거나 둘 다 비울 수 있습니다.</p>' : ''}
+          ${legacyArea ? `<p class="profile-partial-hint" role="status">이전 기준(공급면적)으로 저장된 희망 면적 ${esc(formatAreaDisplay(saved.supply_area_min_m2, saved.supply_area_max_m2))} — 다시 입력해 주세요. 맞춤 검색에는 적용하지 않으며, 새 평형을 저장하면 함께 지워집니다.${s.formClearLegacyArea ? ' (해제 예정)' : ''}</p>` : ''}
           <div class="paired">
-            <label for="profile-area-min">최소 (㎡)
-              <input id="profile-area-min" name="formAreaMin" inputmode="decimal" autocomplete="off" placeholder="예: 84.5" value="${esc(s.formAreaMin)}" aria-describedby="profile-area-help"${busy ? ' readonly' : ''}>
+            <label for="profile-area-min">최소 (㎡형)
+              <input id="profile-area-min" name="formAreaMin" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="예: 59" value="${esc(s.formAreaMin)}" aria-describedby="profile-area-help"${busy ? ' readonly' : ''}>
             </label>
-            <label for="profile-area-max">최대 (㎡)
-              <input id="profile-area-max" name="formAreaMax" inputmode="decimal" autocomplete="off" placeholder="예: 115" value="${esc(s.formAreaMax)}" aria-describedby="profile-area-help"${busy ? ' readonly' : ''}>
+            <label for="profile-area-max">최대 (㎡형)
+              <input id="profile-area-max" name="formAreaMax" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="예: 84" value="${esc(s.formAreaMax)}" aria-describedby="profile-area-help"${busy ? ' readonly' : ''}>
             </label>
           </div>
-          <p id="profile-area-help" class="field-help">전용면적이 아닌 공급면적 기준입니다. 최소·최대를 함께 입력하거나 둘 다 비워 해제합니다.</p>
+          <p id="profile-area-help" class="field-help">주택형의 주거전용면적 정수부(평형)입니다. 예: 059.9314B는 59㎡형이며 양 끝 평형을 포함합니다. 공급면적은 결과에 부가 정보로 표시합니다.</p>
         </fieldset>
 
         <fieldset class="profile-field-group">
@@ -1539,7 +1578,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
         <header class="section-header profile-header">
           <div class="profile-header-copy">
             <h1>공유 프로필</h1>
-            <p>희망 지역, 최대 구매 예산, 공급면적, 입주 예정월을 계정에 저장해 다음 맞춤 검색에 사용합니다.</p>
+            <p>희망 지역, 최대 구매 예산, 희망 평형(주거전용면적), 입주 예정월을 계정에 저장해 다음 맞춤 검색에 사용합니다.</p>
           </div>
         </header>
         <section class="empty-state profile-guest" aria-labelledby="profile-guest-heading">
@@ -1741,6 +1780,10 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (action === 'clear-area') {
       s.formAreaMin = '';
       s.formAreaMax = '';
+      if (s.profile) {
+        const saved = readStoredConditions(s.profile.conditions);
+        s.formClearLegacyArea = Boolean(saved.supply_area_min_m2 || saved.supply_area_max_m2);
+      }
       s.formEdited = true;
       s.formError = '';
       s.formRetry = null;
