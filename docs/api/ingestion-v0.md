@@ -47,6 +47,8 @@ npm run test:ingestion
 
 문서 근거 한 건은 `document`의 식별자·버전·출처(`official` 또는 `upload`)·공고 번호쌍·회차, PDF의 `page`, `modelNo`·`houseType`, 항목(`item`)과 점검 상태(`check`)를 연결한다. 주택형 공급면적에는 `basis: "supply"`, `unit: "m2"`, `m2`가 필요하다. 호실 금액에는 `room`·`won`을 사용한다. 필수 옵션이 없다고 확인한 경우에만 `required_options`에 `confirmed`와 `"0"`을 함께 쓴다. 소비자는 `rooms[].subtotal`의 상태와 `housingTypes[].subtotalRange`의 확인·보류 호실 수를 함께 읽는다.
 
+공고 PDF를 자동 점검한 카탈로그에는 선택 키가 더 붙을 수 있다(Q-54). 근거 한 건의 `components`(확인 금액의 구성)와 `crosscheck`(공고 ‘분양가 총액’ 일치 쪽)는 확인(`confirmed`) 기록에만 붙고, 카탈로그에서는 `rooms[].salePrice.components`·`rooms[].requiredOptions.components`·`rooms[].subtotal.crosscheck`로, 공고 첫머리 단지 주요정보는 `complexInfo`로 전달된다. 이전 카탈로그에는 이 키가 없으며 그대로 유효하다. 형식과 합계 규칙은 [공고 문서 작업자](notice-documents.md#화면이-읽을-값을-구분한다)와 DB 검증(`private.check_ingestion_v0_catalog`)이 같다.
+
 `document.source`는 확보 경로다. 공식 경로에서 확인한 원본은 `official`로 입력한다. 사용자 업로드는 공식 원본과 출처를 대조한 결과를 `document.originCheck`에 기록한다. `confirmed`인 업로드는 공고·회차·페이지·항목 점검을 거쳐 사용할 수 있다. 출처 확인이 보류된 문서에서 같은 공고·회차·주택형에 속한 호실을 식별하면, 그 호실은 독립적으로 확인한 금액이 생길 때까지 사유와 함께 보류 건수에 포함한다.
 
 매매 3행 가운데 10월 20일 계약은 5억 1,500만 원으로 정규화되어 지역·단지·공급면적의 후속 확인 대상으로 남는다. 10월 21일 계약은 해제 근거로, 10월 9일 계약은 요청 시작일(10월 10일) 전 거래로 각각 제외된다. 권리 거래 2행에서는 분양권과 입주권이 한 건씩 관측된다.
