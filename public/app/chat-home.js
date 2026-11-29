@@ -113,41 +113,83 @@ function pdfGuideMarkup(open, signedIn) {
   </div>`;
 }
 
-function startCardsMarkup(pdfOpen, signedIn) {
-  return `<section class="chat-start-grid" aria-label="시작 방법">
-    <button type="button" class="chat-start-card" data-chat-home="start-name">
-      <span class="chat-start-icon">${icon('building-2')}</span>
-      <strong>공고명으로 찾기</strong>
-      <span>같은 이름의 공고가 여러 건이면 공고일·공고번호·유형으로 회차를 구분해 고릅니다.</span>
-    </button>
-    <button type="button" class="chat-start-card" data-chat-home="start-number">
-      <span class="chat-start-icon">${icon('database')}</span>
-      <strong>공고번호로 찾기</strong>
-      <span>청약홈 공고번호(최대 10자리 숫자)로 공유 색인에서 바로 찾습니다.</span>
-    </button>
-    <button type="button" class="chat-start-card${pdfOpen ? ' active' : ''}" data-chat-home="start-pdf" aria-expanded="${pdfOpen}" aria-controls="pdf-supplement-guide">
-      <span class="chat-start-icon">${icon('file-text')}</span>
-      <strong>PDF로 보완</strong>
-      <span>공고를 먼저 고른 뒤 분석 화면에서 PDF로 보완할 수 있습니다.</span>
-    </button>
-  </section>${pdfGuideMarkup(pdfOpen, signedIn)}`;
+// 예시 질문 카드: 조건 예시는 입력창에 채우기만 하고(자동 전송하지 않는다), 공고명·공고번호 찾기는 기존 찾기 화면을 연다.
+const CONDITION_EXAMPLE = '광진구나 성동구에서 7억 이하, 59㎡형 정도로 찾아줘';
+
+function promptCardsMarkup(pdfOpen, signedIn) {
+  return `<section class="home-prompts" aria-labelledby="home-prompts-heading">
+    <h2 id="home-prompts-heading" class="home-section-label">이렇게 대화를 시작해 보세요</h2>
+    <div class="chat-start-grid">
+      <button type="button" class="chat-start-card" data-home-prompt="conditions">
+        <span class="chat-start-icon">${icon('search')}</span>
+        <strong>내 조건에 맞는 청약을 찾고 싶어요</strong>
+        <span>지역·예산·희망 평형을 말하면 확인한 뒤 검색해요.</span>
+        <small class="chat-start-go">입력창에 예시 채우기</small>
+      </button>
+      <button type="button" class="chat-start-card" data-chat-home="start-name">
+        <span class="chat-start-icon">${icon('building-2')}</span>
+        <strong>눈여겨본 공고를 이름으로 찾을래요</strong>
+        <span>같은 이름의 공고가 여러 건이면 공고일·공고번호·유형으로 회차를 구분해 고릅니다.</span>
+        <small class="chat-start-go">공고명으로 찾기 ${icon('arrow-up-right')}</small>
+      </button>
+      <button type="button" class="chat-start-card" data-chat-home="start-number">
+        <span class="chat-start-icon">${icon('database')}</span>
+        <strong>공고번호로 바로 찾을래요</strong>
+        <span>청약홈 공고번호(최대 10자리 숫자)로 공유 색인에서 바로 찾습니다.</span>
+        <small class="chat-start-go">공고번호로 찾기 ${icon('arrow-up-right')}</small>
+      </button>
+    </div>
+    <button type="button" class="text-button home-pdf-toggle${pdfOpen ? ' active' : ''}" data-chat-home="start-pdf" aria-expanded="${pdfOpen}" aria-controls="pdf-supplement-guide">${icon('file-text')}PDF로 보완</button>
+    ${pdfGuideMarkup(pdfOpen, signedIn)}
+  </section>`;
+}
+
+// 시안 v1.0 홈의 3단계 흐름 줄.
+function flowMarkup() {
+  return `<ol class="home-flow" aria-label="홈시어지 검토 흐름">
+    <li><b>01</b>질문을 조건으로</li>
+    <li><b>02</b>조건에 맞는 공고로</li>
+    <li><b>03</b>근거 있는 검토로</li>
+  </ol>`;
+}
+
+// 시안 v1.0 홈 머리: 안내 칩 → 캐릭터 → 두 줄 제목(둘째 줄 그라데이션) → 짧은 설명 → 큰 입력창.
+function heroMarkup({ composer, after = '' }) {
+  return `<section class="home-hero" aria-labelledby="page-heading">
+    <span class="home-chip"><i aria-hidden="true"></i>대화로 찾는 나의 첫 집</span>
+    <div class="home-visual" aria-hidden="true">
+      <span class="home-halo"></span><span class="home-ring"></span>
+      ${mascot('welcome', { size: 128, className: 'home-mascot' })}
+      <span class="orbit-label orbit-one">${icon('search')}청약 공고</span>
+      <span class="orbit-label orbit-two">${icon('chart-line')}가격 근거</span>
+      <span class="orbit-label orbit-three">${icon('wallet')}자금 계획</span>
+    </div>
+    <h1 id="page-heading">조건을 이야기하면, <span class="gradient-text">맞는 공고를 근거와 함께 찾아요.</span></h1>
+    <p class="home-lead">청약 공고부터 가격, 자금, 출퇴근까지 한곳에서 살펴봐요. 확인한 값은 출처와 함께, 확인하지 못한 값은 이유와 함께 보여 드려요.</p>
+    ${composer}
+    ${after}
+  </section>`;
 }
 
 function guestView(s) {
-  return `<div class="chat-home-wrap">
-    <header class="chat-home-head">
-      <div class="chat-home-title-row">
-        <div>
-          <div class="chat-eyebrow">${badge('closed', 'layers', '합성 자료')}<span>로그인 전 예시 화면</span></div>
-          <h1 id="page-heading">어떤 청약 공고를 검토할까요?</h1>
-          <p class="chat-home-sub">공고와 주택형을 정하면 같은 법정동·읍·면 아파트 실거래부터 같은 기준으로 비교합니다. 확인하지 못한 내용은 이유와 함께 따로 보여줍니다.</p>
-        </div>
-        <div class="chat-head-actions">
-          <button type="button" class="action primary" data-action="auth">${icon('log-in')}로그인</button>
-          <a class="action secondary" href="#notices">${icon('calendar-days')}오늘의 청약</a>
-        </div>
+  const composer = `<form id="chat-home-form" class="chat-composer-card home-composer" novalidate>
+      <label class="sr-only" for="chat-home-input">공고명 또는 공고번호 입력</label>
+      <textarea id="chat-home-input" name="message" rows="2" placeholder="로그인 후 공고명·10자리 공고번호 또는 지역·예산 조건을 입력하세요." autocomplete="off">${esc(s.composerText)}</textarea>
+      <div class="chat-composer-foot">
+        <span class="small muted">로그인한 뒤 공고명·공고번호 찾기와 채팅 저장을 시작합니다.</span>
+        <button type="submit" class="action primary compact">${icon('log-in')}로그인하고 시작</button>
       </div>
-    </header>
+    </form>`;
+  const after = `${s.guestNotice ? `<p class="chat-inline-feedback" role="status">${esc(s.guestNotice)}</p>` : ''}
+    <div class="home-quick-actions">
+      <button type="button" class="action secondary compact" data-action="auth">${icon('log-in')}로그인</button>
+      <a class="action secondary compact" href="#notices">${icon('calendar-days')}오늘의 청약</a>
+    </div>`;
+  return `<div class="chat-home-wrap aurora-home">
+    ${heroMarkup({ composer, after })}
+
+    ${promptCardsMarkup(s.pdfNoticeOpen, false)}
+    ${flowMarkup()}
 
     <div class="chat-auth-notice" role="note">
       <div>
@@ -157,22 +199,12 @@ function guestView(s) {
       <button type="button" class="action primary compact" data-action="auth">로그인하기</button>
     </div>
 
-    <form id="chat-home-form" class="chat-composer-card" novalidate>
-      <label class="sr-only" for="chat-home-input">공고명 또는 공고번호 입력</label>
-      <textarea id="chat-home-input" name="message" rows="2" placeholder="로그인 후 공고명이나 10자리 공고번호를 입력하세요." autocomplete="off">${esc(s.composerText)}</textarea>
-      <div class="chat-composer-foot">
-        <span class="small muted">로그인한 뒤 공고명·공고번호 찾기와 채팅 저장을 시작합니다.</span>
-        <button type="submit" class="action primary compact">${icon('log-in')}로그인하고 시작</button>
-      </div>
-    </form>
-
-    ${s.guestNotice ? `<p class="chat-inline-feedback" role="status">${esc(s.guestNotice)}</p>` : ''}
-
-    ${startCardsMarkup(s.pdfNoticeOpen, false)}
-
     <section class="chat-home-section" aria-labelledby="guest-chat-heading">
       <div class="section-top">
-        <h2 id="guest-chat-heading">예시 채팅 <small>합성 자료</small></h2>
+        <div>
+          <div class="chat-eyebrow">${badge('closed', 'layers', '합성 자료')}<span>로그인 전 예시 화면</span></div>
+          <h2 id="guest-chat-heading">예시 채팅</h2>
+        </div>
         <a class="text-button" href="#notices">오늘의 청약 보기 ${icon('arrow-right')}</a>
       </div>
       <div class="chat-list-grid">
@@ -246,31 +278,24 @@ function recentChatsMarkup(s) {
 
 function signedInView(s) {
   const profile = summarizeProfile(s.profile);
-  return `<div class="chat-home-wrap">
-    <header class="chat-home-head">
-      <div class="chat-home-title-row">
-        <div>
-          <h1 id="page-heading">어떤 청약 공고를 검토할까요?</h1>
-          <p class="chat-home-sub">공고명이나 공고번호로 회차를 구분해 고르고, 같은 동 실거래 비교와 구매 준비 검토를 채팅별로 이어서 관리합니다.</p>
-        </div>
-        <div class="chat-head-actions">
-          <button type="button" class="action primary" data-chat-home="new-chat" ${s.busy ? 'disabled' : ''}>${icon('message-square')}${s.busy ? '생성 중' : '새 채팅'}</button>
-          <a class="action secondary" href="#notices">${icon('calendar-days')}오늘의 청약</a>
-        </div>
-      </div>
-    </header>
-
-    <form id="chat-home-form" class="chat-composer-card" novalidate>
+  const composer = `<form id="chat-home-form" class="chat-composer-card home-composer" novalidate>
       <label class="sr-only" for="chat-home-input">공고명, 공고번호 또는 탐색 조건 입력</label>
-      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="공고명·10자리 공고번호 또는 탐색 조건(예: 광진구랑 성동구에서 7억 이하, 84㎡ 정도로 찾아줘)을 입력하세요." ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
+      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="예: ${esc(CONDITION_EXAMPLE)} · 공고명 · 10자리 공고번호" ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
       <div class="chat-composer-foot">
         <span class="small muted">${profile ? `확인된 프로필 v${profile.revision}${profile.pending ? ` · 변경안 ${profile.pending}건 대기` : ''}` : '공고명·공고번호 또는 지역·예산 조건을 입력하면 새 채팅에서 확인 후 검색합니다.'}</span>
         <button type="submit" class="action primary compact" ${s.busy ? 'disabled' : ''}>${icon('send')}${s.busy ? '시작 중' : '채팅 시작'}</button>
       </div>
-    </form>
-    ${s.submitError ? `<p class="plan-error" role="alert">${esc(s.submitError)}</p>` : ''}
+    </form>`;
+  const after = `${s.submitError ? `<p class="plan-error" role="alert">${esc(s.submitError)}</p>` : ''}
+    <div class="home-quick-actions">
+      <button type="button" class="action secondary compact" data-chat-home="new-chat" ${s.busy ? 'disabled' : ''}>${icon('message-square')}${s.busy ? '생성 중' : '새 채팅'}</button>
+      <a class="action secondary compact" href="#notices">${icon('calendar-days')}오늘의 청약</a>
+    </div>`;
+  return `<div class="chat-home-wrap aurora-home">
+    ${heroMarkup({ composer, after })}
 
-    ${startCardsMarkup(s.pdfNoticeOpen, true)}
+    ${promptCardsMarkup(s.pdfNoticeOpen, true)}
+    ${flowMarkup()}
 
     <section class="chat-home-section" aria-labelledby="recent-chats-heading">
       <div class="section-top">
@@ -493,6 +518,23 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
   }
 
   root.addEventListener('click', (event) => {
+    const prompt = event.target.closest('[data-home-prompt]');
+    if (prompt && root.contains(prompt)) {
+      if (s.busy) return;
+      s.composerText = CONDITION_EXAMPLE;
+      s.pendingQuickCreateKey = null;
+      s.pendingQuickMessageKey = null;
+      s.submitError = '';
+      render();
+      const input = document.getElementById('chat-home-input');
+      if (input && !input.disabled) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+      }
+      announce('입력창에 조건 예시를 채웠습니다. 내용을 고친 뒤 보내세요.');
+      return;
+    }
     const control = event.target.closest('[data-chat-home]');
     if (!control) return;
     const action = control.dataset.chatHome;
