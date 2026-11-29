@@ -10,19 +10,31 @@
   font-weight: 400;
   font-display: swap;
 }
+/* Aurora 시각 체계(디자인 시안 v1.0, 2026-11-30 적용). 상태 색은 디자인 시스템 값을 그대로 쓴다.
+   대비: 본문·보조 글자는 흰색·캔버스·카드·옅은 라벤더 바탕에서 4.5:1 이상, 컨트롤 경계·포커스 링은 3:1 이상. */
 :root {
-  --background: oklch(0.9232 0.0026 48.7171);
-  --foreground: oklch(0.2795 0.0368 260.031);
-  --card: oklch(0.9699 0.0013 106.424);
+  --background: #eceef7;
+  --foreground: #242534;
+  --card: #f4f4fb;
   --surface: #fff;
-  --primary: oklch(0.5106 0.2301 276.966);
-  --primary-soft: oklch(0.95 0.03 277);
+  --primary: #5053cc;
+  --primary-soft: #eef0ff;
   --primary-foreground: #fff;
   --secondary: oklch(0.8687 0.0043 56.366);
-  --muted: oklch(0.47 0.0234 264.364);
-  --border: oklch(0.8687 0.0043 56.366);
-  --input: oklch(0.63 0.012 260);
-  --ring: oklch(0.5854 0.2041 277.117);
+  --muted: #5d6378;
+  --border: #dfe1ee;
+  --input: #7f849c;
+  --ring: #6070e8;
+  --brand: #6576f5;
+  --brand-strong: #5053cc;
+  /* 장식용 AI 그라데이션. 글자를 올리는 주요 버튼·선택 표시는 양 끝 모두 흰 글자 4.5:1 이상인 --action-gradient를 쓴다. */
+  --ai-gradient: linear-gradient(115deg, #5379f5 0%, #7961e5 55%, #a076d8 100%);
+  --action-gradient: linear-gradient(110deg, #5264d8, #7458c9);
+  --action-gradient-hover: linear-gradient(110deg, #4659ca, #684bbd);
+  --ai-text-gradient: linear-gradient(100deg, #5678dd 5%, #7e68d6 58%, #9b6bb8 95%);
+  --ai-soft: linear-gradient(120deg, #eef0ff, #f4edfd);
+  --lavender: #f5f3fd;
+  --lavender-line: #e4dff7;
   --verified: oklch(0.46 0.11 160);
   --verified-soft: oklch(0.95 0.04 160);
   --zero: oklch(0.42 0.03 260);
@@ -34,11 +46,11 @@
   --conflict: oklch(0.47 0.16 330);
   --conflict-soft: oklch(0.95 0.03 330);
   --unknown: oklch(0.46 0.015 60);
-  --canvas: color-mix(in srgb, var(--card) 65%, var(--surface));
-  --rail: color-mix(in srgb, var(--background) 66%, var(--surface));
-  --line: color-mix(in srgb, var(--border) 74%, var(--surface));
-  --soft-line: color-mix(in srgb, var(--border) 48%, var(--surface));
-  --soft: color-mix(in srgb, var(--card) 72%, var(--surface));
+  --canvas: #fafaff;
+  --rail: #fbfbff;
+  --line: #e6e7f1;
+  --soft-line: #ececf5;
+  --soft: #f5f5fc;
   --font: Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
   --mono: 'Roboto Mono', ui-monospace, monospace;
   --rail-width: 214px;
@@ -133,7 +145,7 @@ button:disabled:hover {
   background-color: inherit;
 }
 button.primary:disabled:hover {
-  background: var(--primary);
+  background: var(--action-gradient);
 }
 input[type='search']::-webkit-search-cancel-button {
   cursor: pointer;
@@ -225,8 +237,8 @@ time,
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--rail);
-  border-right: 1px solid var(--line);
+  background: linear-gradient(170deg, var(--surface) 30%, #f7f6ff 100%);
+  border-right: 1px solid #e9e7f3;
   display: flex;
   flex-direction: column;
   padding: 29px 14px 17px;
@@ -271,10 +283,10 @@ time,
   background: color-mix(in srgb, var(--surface) 68%, transparent);
 }
 .nav-item.active {
-  background: var(--primary-soft);
+  background: var(--ai-soft);
   color: var(--primary);
   font-weight: 700;
-  box-shadow: inset 3px 0 0 var(--primary);
+  box-shadow: inset 3px 0 0 #7461d9;
 }
 .rail-history {
   border-top: 1px solid var(--line);
@@ -364,16 +376,24 @@ time,
 }
 .work {
   min-width: 0;
+  background: radial-gradient(ellipse 700px 380px at 55% 0%, #eeedfc99, transparent 75%), var(--canvas);
 }
+/* 반투명 상단바: 스크롤한 본문이 흐리게 비친다. 분석 화면의 고정 조건 바는 이 높이 아래에 붙는다. */
 .topbar {
-  height: 65px;
-  border-bottom: 1px solid var(--line);
+  --topbar-h: 65px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: var(--topbar-h);
+  border-bottom: 1px solid #e9e9f3;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 0 clamp(20px, 3.3vw, 52px);
-  background: var(--surface);
+  background: #ffffffc7;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
 }
 .breadcrumb,
 .top-tools,
@@ -451,12 +471,18 @@ time,
   padding: 8px 15px;
   border-radius: 10px;
 }
+/* 주요 행동은 Aurora 그라데이션. 양 끝 색 모두 흰 글자 대비 4.5:1 이상이다. */
 .primary {
-  background: var(--primary);
+  background: var(--action-gradient);
   color: var(--primary-foreground);
+  box-shadow: 0 3px 12px #6a61ce1f;
 }
 .primary:not(:disabled):hover {
-  background: color-mix(in srgb, var(--primary) 86%, var(--foreground));
+  background: var(--action-gradient-hover);
+  box-shadow: 0 4px 16px #6a61ce2e;
+}
+.primary:disabled {
+  box-shadow: none;
 }
 .secondary {
   background: var(--surface);
@@ -636,9 +662,9 @@ time,
   background: var(--card);
 }
 .filter[aria-pressed='true'] {
-  color: var(--surface);
-  background: var(--foreground);
-  border-color: var(--foreground);
+  color: var(--primary-foreground);
+  background: var(--action-gradient);
+  border-color: transparent;
 }
 .segmented {
   flex: none;
@@ -733,8 +759,8 @@ time,
   color: var(--foreground);
 }
 .notice-card:hover {
-  border-color: var(--input);
-  background: color-mix(in srgb, var(--card) 34%, var(--surface));
+  border-color: #c9bce8;
+  background: linear-gradient(150deg, var(--surface), #faf7ff);
 }
 .card-top,
 .card-base,
@@ -970,7 +996,7 @@ time,
   font-weight: 700;
 }
 .day.active {
-  background: var(--primary);
+  background: var(--action-gradient);
   color: var(--primary-foreground);
 }
 .day.has-events::after {
@@ -1423,7 +1449,9 @@ dialog {
   overflow: auto;
 }
 dialog::backdrop {
-  background: #25243265;
+  background: #2c274766;
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
 }
 .dialog-wrap {
   padding: 24px;
@@ -1671,7 +1699,7 @@ dialog::backdrop {
     display: none;
   }
   .topbar {
-    height: 54px;
+    --topbar-h: 54px;
     padding: 0 18px;
   }
   .mobile-wordmark {
@@ -2248,4 +2276,85 @@ dialog::backdrop {
   width: 14px;
   height: 14px;
   color: var(--primary);
+}
+
+/* Aurora 공용 요소: 그라데이션 글자, 캐릭터(mascot.js), 브랜드. */
+.gradient-text {
+  background: var(--ai-text-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.mascot {
+  display: block;
+  flex: none;
+  object-fit: contain;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+.mascot-36 { width: 36px; height: 36px; }
+.mascot-60 { width: 60px; height: 60px; }
+.mascot-128 { width: 128px; height: 128px; }
+.rail-brand {
+  gap: 10px;
+  color: var(--foreground);
+}
+.brand-name {
+  display: grid;
+  line-height: 1.1;
+}
+.brand-name > span {
+  font-size: 21px;
+  font-weight: 750;
+  letter-spacing: -0.05em;
+}
+.brand-name > small {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.mobile-wordmark {
+  align-items: center;
+  gap: 7px;
+}
+.mobile-wordmark .brand-name > span {
+  font-size: 18px;
+}
+.mobile-wordmark .brand-name > small {
+  display: none;
+}
+.rail-new-chat {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 0 3px 22px;
+  border-radius: 13px;
+  border: 1px solid var(--lavender-line);
+  background: var(--ai-soft);
+  color: #574fae;
+  font-size: 14px;
+  font-weight: 650;
+}
+.rail-new-chat:hover {
+  border-color: #cfc6ef;
+  background: linear-gradient(120deg, #e6e9ff, #efe5fc);
+}
+.rail-new-chat .icon {
+  width: 17px;
+  height: 17px;
+}
+@media (forced-colors: active) {
+  .gradient-text {
+    color: CanvasText;
+    background: none;
+  }
+  .primary,
+  .filter[aria-pressed='true'],
+  .day.active {
+    border: 1px solid ButtonText;
+  }
 }
