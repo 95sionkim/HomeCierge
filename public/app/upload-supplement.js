@@ -22,6 +22,75 @@ function readableReason(code) {
   return reasonText(code) ?? '공고문 원문과 출처를 추가로 확인해야 합니다.';
 }
 
+// 공식 공고문 확보 실패·판본(회차·정정) 문제를 가리키는 사유. 이 사유가 있으면 업로드 보완을 주 행동으로 안내한다.
+const ACQUISITION_REASONS = new Set([
+  'official_document_missing', 'detail_url_missing', 'detail_url_not_allowed', 'detail_not_found', 'access_restricted',
+  'upstream_unavailable', 'timeout', 'connection', 'tls', 'deadline_exceeded', 'attachment_not_found',
+  'attachment_url_not_supported', 'attachment_link_without_url', 'attachment_identity_unverified',
+  'attachment_type_not_pdf', 'attachment_length_mismatch', 'too_large', 'not_pdf', 'pdf_truncated',
+  'correction_document_missing', 'original_document_missing', 'correction_scope_unverified', 'multiple_notice_documents',
+  'multiple_correction_documents', 'attachment_role_unclassified', 'attachment_set_unverified',
+  'document_origin_unverified', 'document_origin_conflict', 'document_source_unverified', 'document_identity_unverified',
+  'document_notice_mismatch', 'document_metadata_conflict', 'document_hash_mismatch', 'different_notice_round',
+  'pdf_notice_mismatch', 'pdf_identity_ambiguous', 'pdf_notice_date_mismatch', 'pdf_notice_weekday_mismatch',
+  'official_document_hash_changed', 'prior_official_revision_unavailable', 'correction_relation_unverified',
+  'multiple_documents_same_edition', 'document_revision_item_unverified', 'in_pdf_correction_unverified',
+  'document_inspection_failed', 'pdf_encrypted', 'pdf_open_failed', 'pdf_text_layer_missing', 'pdf_signature_missing',
+  'pdf_page_limit_exceeded', 'pdf_byte_limit_exceeded', 'pdf_parser_unavailable', 'pdf_empty', 'pdf_without_pages',
+  'upload_unavailable', 'upload_read_failed', 'upload_not_pdf', 'upload_too_large', 'upload_origin_unverified',
+  'upload_matches_other_notice', 'upload_differs_from_official', 'upload_not_in_current_attachments',
+  'upload_version_differs_from_current',
+]);
+// 같은 판본을 이미 쓰고 있다는 참고 사유(서버의 보완 필요 판정과 같다).
+const BENIGN_HELD_REASONS = new Set(['upload_duplicates_official', 'superseded_by_full_replacement']);
+
+function acceptedDocument(doc) {
+  return (doc.source === 'official' || doc.source === 'upload') && doc.status === 'accepted' && doc.originCheck === 'confirmed';
+}
+
+// 공고문을 확보했고 판본 문제도 없는데 일부 값만 읽지 못한 경우인지. 이때는 업로드를 주 행동으로 내세우지 않는다.
+export function documentSecuredWithUnreadValues(ctx) {
+  const docs = Array.isArray(ctx?.documents) ? ctx.documents : [];
+  if (!docs.some(acceptedDocument)) return false;
+  const problem = docs.some(
+    (doc) =>
+      !acceptedDocument(doc) &&
+      !(
+        doc.status === 'held' &&
+        doc.originCheck === 'confirmed' &&
+        (doc.reasons ?? []).length > 0 &&
+        (doc.reasons ?? []).every((code) => BENIGN_HELD_REASONS.has(code))
+      ),
+  );
+  return !problem && !(ctx.reasonCodes ?? []).some((code) => ACQUISITION_REASONS.has(code));
+}
+
+const ITEM_LABELS = { supply_area: '공급면적', sale_price: '분양가', required_options: '필수 옵션' };
+
+function codeItem(code) {
+  if (code === 'target_supply_area_unverified' || /^(supply_area|contract_area|area)_/.test(code)) return '공급면적';
+  if (/^(sale_price|price_|amount_unit|room_type|room_count|band_)/.test(code)) return '분양가';
+  if (/^(required_options|option|options_|room_not_in_options|free_option)/.test(code)) return '필수 옵션';
+  if (/^payment_/.test(code)) return '납부 일정';
+  if (['no_confirmed_room_subtotal', 'notice_room_price_unverified', 'room_subtotal_unverified', 'subtotal_documents_differ',
+    'notice_grand_total_mismatch'].includes(code)) return '호실 소계';
+  return null;
+}
+
+// 읽지 못한 값의 이름(분양가·필수 옵션 등). 점검 기록의 항목과 사유 코드에서 모은다.
+export function unreadValueLabels(ctx) {
+  const labels = new Set();
+  for (const issue of ctx?.issues ?? []) {
+    if (ITEM_LABELS[issue?.item]) labels.add(ITEM_LABELS[issue.item]);
+  }
+  for (const code of ctx?.reasonCodes ?? []) {
+    const label = codeItem(code);
+    if (label) labels.add(label);
+  }
+  const order = ['공급면적', '분양가', '필수 옵션', '호실 소계', '납부 일정'];
+  return order.filter((label) => labels.has(label));
+}
+
 function isPdfCandidate(file, maxBytes = MAX_BYTES) {
   if (!file || typeof file.size !== 'number') return { ok: false, code: 'upload_invalid_file' };
   const name = typeof file.name === 'string' ? file.name.trim().toLowerCase() : '';
@@ -492,20 +561,30 @@ export function createUploadSupplementPanel({
       </section>`;
     }
 
+    // 공고문은 확보했고 값만 읽지 못한 경우: 무엇을 못 읽었는지 먼저 말하고 업로드는 보조 행동으로 접어 둔다.
+    const secured = documentSecuredWithUnreadValues(ctx) && !busy && s.phase !== 'failed';
+    const unread = secured ? unreadValueLabels(ctx) : [];
     const headerBadge = busy
       ? runBadge(s.activeRun?.status ?? 'running')
-      : badge('partial', 'circle-pause', '공고 PDF 보완 필요');
+      : secured
+        ? badge('partial', 'circle-pause', '일부 값 보류')
+        : badge('partial', 'circle-pause', '공고 PDF 보완 필요');
+    const lead = secured
+      ? unread.length
+        ? `공고문은 확보했지만 다음 값을 읽지 못했습니다: ${unread.join(', ')}. 아래 사유는 공식 공고문을 자동 점검한 결과입니다.`
+        : '공고문은 확보했지만 일부 값을 읽지 못했습니다. 아래 사유는 공식 공고문을 자동 점검한 결과입니다.'
+      : '공식 모집공고문을 자동으로 확보하지 못했거나 문서 판본을 확인하지 못해 일부 항목이 보류되었습니다. 같은 공고·회차의 공식 PDF를 올리면 서버가 대조한 뒤 다시 점검합니다.';
 
-    return `<section class="panel upload-supp-panel" aria-labelledby="upload-supp-title" data-upload-supp-phase="${esc(s.phase)}">
+    return `<section class="panel upload-supp-panel${secured ? ' is-secured' : ''}" aria-labelledby="upload-supp-title" data-upload-supp-phase="${esc(s.phase)}" data-upload-supp-mode="${secured ? 'values-unread' : 'supplement'}">
       <div class="upload-supp-head">
-        <div class="panel-title">${icon('file-text')}<h2 id="upload-supp-title">공고 PDF로 보완</h2></div>
+        <div class="panel-title">${icon('file-text')}<h2 id="upload-supp-title">${secured ? '공고문 일부 값 확인 보류' : '공고 PDF로 보완'}</h2></div>
         ${headerBadge}
       </div>
-      <p class="upload-supp-lead">공식 모집공고문을 자동으로 확보하지 못했거나 문서 판본을 확인하지 못해 일부 항목이 보류되었습니다. 같은 공고·회차의 공식 PDF를 올리면 서버가 대조한 뒤 다시 점검합니다.</p>
+      <p class="upload-supp-lead">${esc(lead)}</p>
 
       <div class="upload-supp-grid">
         <div class="upload-supp-box">
-          <h3>확보 실패·보류 사유</h3>
+          <h3>${secured ? '읽지 못한 이유' : '확보 실패·보류 사유'}</h3>
           <ul>${(reasons.length ? reasons : ['공식 공고문 PDF 근거가 확인되지 않아 가격·면적·납부 일정이 보류되었습니다.'])
             .map((text) => `<li>${esc(text)}</li>`)
             .join('')}</ul>
@@ -524,6 +603,8 @@ export function createUploadSupplementPanel({
 
       ${renderDocumentsSummary(ctx)}
 
+      ${secured ? `<details class="upload-supp-alt"${s.selectedFile || s.fileError || s.submitError || s.pendingUpload ? ' open' : ''}><summary>${icon('file-text')}다른 판본의 공고 PDF로 다시 점검하기${icon('chevron-down')}</summary>
+      <p class="upload-supp-hint">공식 공고문은 이미 확보되어 같은 파일을 다시 올려도 결과가 바뀌지 않습니다. 정정공고 등 같은 공고·회차의 다른 공식 판본이 있을 때만 올리세요.</p>` : ''}
       <div class="upload-supp-rules" role="note">
         ${icon('info')}
         <div>
@@ -565,12 +646,13 @@ export function createUploadSupplementPanel({
               ${s.submitError ? `<p class="upload-supp-error" role="alert">${icon('triangle-alert')}<span>${esc(errorText(s.submitError))}</span></p>` : ''}
               <div class="upload-supp-actions">
                 ${s.selectedFile || hasRetryableEnqueuedUpload ? '<button type="button" class="action secondary compact" data-upload-supp="clear">선택 취소</button>' : ''}
-                <button type="submit" class="action primary compact" ${!s.selectedFile && !hasRetryableEnqueuedUpload ? 'disabled' : ''}>
+                <button type="submit" class="action ${secured ? 'secondary' : 'primary'} compact" ${!s.selectedFile && !hasRetryableEnqueuedUpload ? 'disabled' : ''}>
                   ${hasRetryableEnqueuedUpload ? '점검 요청 다시 시도' : 'PDF 올리고 점검 요청'}
                 </button>
               </div>
             </form>`
       }
+      ${secured ? '</details>' : ''}
 
       <div class="upload-supp-foot">
         <span>업로드 파일과 파생 자료는 <a href="#privacy">내 데이터 관리</a>에서 파일 단위로 삭제할 수 있습니다.</span>

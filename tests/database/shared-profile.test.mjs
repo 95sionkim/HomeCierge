@@ -336,7 +336,7 @@ test('only verified non-anonymous owners can call RPCs or receive managed propos
   assert.equal((await one('select private.managed_profile_change_visible($1, $2) as v', [randomUUID(), ownerId])).v, false);
 });
 
-test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, reason rules, and filtered diffs', async () => {
+test('validates public keys, exact paired exclusive area class ranges (Q-53), reason rules, and filtered diffs', async () => {
   const ownerId = await createUser();
   const fiftyRegions = Array.from({ length: 50 }, (_, i) => String(11001 + i));
   const fiftyOneRegions = [...fiftyRegions, '11999'];
@@ -394,23 +394,25 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
     { region_codes: ['1100a'] },
     { region_codes: ['11001', '11001'] },
     { region_codes: fiftyOneRegions },
-    { supply_area_min_m2: '84' },
-    { supply_area_max_m2: '114' },
-    { supply_area_min_m2: null },
-    { supply_area_max_m2: null },
-    { supply_area_min_m2: null, supply_area_max_m2: '114' },
-    { supply_area_min_m2: '84', supply_area_max_m2: null },
+    // 이전 공급면적 기준의 새 값 저장은 받지 않는다(Q-53). 해제(null 쌍)만 허용한다.
+    { supply_area_min_m2: '84', supply_area_max_m2: '114' },
     { supply_area_min_m2: 84, supply_area_max_m2: 114 },
-    { supply_area_min_m2: '0', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '0.00', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '-1', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '01', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '00.5', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '.5', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '84.', supply_area_max_m2: '114' },
-    { supply_area_min_m2: '1e2', supply_area_max_m2: '2e2' },
-    { supply_area_min_m2: '84.0001', supply_area_max_m2: '84' },
-    { supply_area_min_m2: '1234567890123456789012345', supply_area_max_m2: '1234567890123456789012345' },
+    { supply_area_min_m2: null },
+    { supply_area_min_m2: null, supply_area_max_m2: '114' },
+    // 희망 면적은 정수 ㎡형(전용면적 정수부) 쌍이다.
+    { exclusive_area_class_min: 59 },
+    { exclusive_area_class_max: 84 },
+    { exclusive_area_class_min: null },
+    { exclusive_area_class_min: null, exclusive_area_class_max: 84 },
+    { exclusive_area_class_min: 59, exclusive_area_class_max: null },
+    { exclusive_area_class_min: '59', exclusive_area_class_max: '84' },
+    { exclusive_area_class_min: 59.5, exclusive_area_class_max: 84 },
+    { exclusive_area_class_min: 59.0, exclusive_area_class_max: 84.0001 },
+    { exclusive_area_class_min: 0, exclusive_area_class_max: 84 },
+    { exclusive_area_class_min: -1, exclusive_area_class_max: 84 },
+    { exclusive_area_class_min: 84, exclusive_area_class_max: 59 },
+    { exclusive_area_class_min: 59, exclusive_area_class_max: 1000 },
+    { exclusive_area_class_min: 1e2, exclusive_area_class_max: 2e3 },
     { move_in_start_month: '2027-01' },
     { move_in_end_month: '2027-06' },
     { move_in_start_month: null },
@@ -431,12 +433,11 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
   await assert.rejects(proposeChange({ patch: { budget_max_won: null } }), unchanged);
   await assert.rejects(proposeChange({ patch: { region_codes: null } }), unchanged);
   await assert.rejects(proposeChange({ patch: { supply_area_min_m2: null, supply_area_max_m2: null } }), unchanged);
+  await assert.rejects(proposeChange({ patch: { exclusive_area_class_min: null, exclusive_area_class_max: null } }), unchanged);
   await assert.rejects(proposeChange({ patch: { move_in_start_month: null, move_in_end_month: null } }), unchanged);
 
-  // 20자리 예산, 50개 지역(역순 입력 → 정렬 저장), JS float64 정밀도를 초과하는 면적, 정확히 같은 입주월·이모지 800자 사유를 허용한다.
+  // 20자리 예산, 50개 지역(역순 입력 → 정렬 저장), 59㎡형~84㎡형 범위, 정확히 같은 입주월·이모지 800자 사유를 허용한다.
   const exactReason = '😀'.repeat(798) + '\n끝';
-  const highMin = '84.1234567890123456789';
-  const highMax = '114.9876543210987654321';
   const req1 = randomUUID();
   const proposed1 = await proposeChange({
     requestId: req1,
@@ -444,8 +445,8 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
     patch: {
       region_codes: [...fiftyRegions].reverse(),
       budget_max_won: '99999999999999999999',
-      supply_area_min_m2: highMin,
-      supply_area_max_m2: highMax,
+      exclusive_area_class_min: 59,
+      exclusive_area_class_max: 84,
       move_in_start_month: '2027-06',
       move_in_end_month: '2027-06',
     },
@@ -462,16 +463,16 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
   assert.deepEqual(proposed1.proposals[0].previous, {
     region_codes: null,
     budget_max_won: null,
-    supply_area_min_m2: null,
-    supply_area_max_m2: null,
+    exclusive_area_class_min: null,
+    exclusive_area_class_max: null,
     move_in_start_month: null,
     move_in_end_month: null,
   });
   assert.deepEqual(proposed1.proposals[0].patch, {
     region_codes: fiftyRegions,
     budget_max_won: '99999999999999999999',
-    supply_area_min_m2: highMin,
-    supply_area_max_m2: highMax,
+    exclusive_area_class_min: 59,
+    exclusive_area_class_max: 84,
     move_in_start_month: '2027-06',
     move_in_end_month: '2027-06',
   });
@@ -482,39 +483,39 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
   assert.deepEqual(approved1.conditions, {
     region_codes: fiftyRegions,
     budget_max_won: '99999999999999999999',
-    supply_area_min_m2: highMin,
-    supply_area_max_m2: highMax,
+    exclusive_area_class_min: 59,
+    exclusive_area_class_max: 84,
     move_in_start_month: '2027-06',
     move_in_end_month: '2027-06',
   });
   assert.equal(approved1.proposals[0].status, 'approved');
   assert.ok(Number.isFinite(Date.parse(approved1.proposals[0].decidedAt)));
 
-  // SQL 저장 면적은 numeric(jsonb number)으로 보존되며 API 출력은 정밀 십진 문자열이다.
+  // 평형은 정수 ㎡형(jsonb number)으로 저장하고 그대로 출력한다.
   await db.exec('reset role');
   const storedTypes = await one(`select
-    jsonb_typeof(search_conditions->'supply_area_min_m2') as min_t,
-    jsonb_typeof(search_conditions->'supply_area_max_m2') as max_t,
-    search_conditions->>'supply_area_min_m2' as min_s,
-    search_conditions->>'supply_area_max_m2' as max_s
+    jsonb_typeof(search_conditions->'exclusive_area_class_min') as min_t,
+    jsonb_typeof(search_conditions->'exclusive_area_class_max') as max_t,
+    search_conditions->>'exclusive_area_class_min' as min_s,
+    search_conditions->>'exclusive_area_class_max' as max_s
     from public.user_profiles where user_id = $1`, [ownerId]);
   assert.equal(storedTypes.min_t, 'number');
   assert.equal(storedTypes.max_t, 'number');
-  assert.equal(storedTypes.min_s, highMin);
-  assert.equal(storedTypes.max_s, highMax);
+  assert.equal(storedTypes.min_s, '59');
+  assert.equal(storedTypes.max_s, '84');
 
   // 쌍 키는 함께 보내야 하며, 값이 바뀐 쪽만 previous/patch diff에 담긴다.
   await as('authenticated', ownerId);
-  await assert.rejects(proposeChange({ baseRevision: 1, patch: { supply_area_max_m2: '120' } }), invalidPatch);
+  await assert.rejects(proposeChange({ baseRevision: 1, patch: { exclusive_area_class_max: 85 } }), invalidPatch);
   await assert.rejects(proposeChange({ baseRevision: 1, patch: { move_in_end_month: '2027-12' } }), invalidPatch);
-  // 동일 값(지역 집합 동일·면적 0 끝자리 포함·예산 동일)은 변경 없음(22023)이다.
+  // 동일 값(지역 집합 동일·같은 평형·예산 동일)은 변경 없음(22023)이다.
   await assert.rejects(proposeChange({
     baseRevision: 1,
     patch: {
       region_codes: [...fiftyRegions].reverse(),
       budget_max_won: '99999999999999999999',
-      supply_area_min_m2: `${highMin}0`, // 24자: 끝 0 제거 시 highMin과 동일
-      supply_area_max_m2: highMax,
+      exclusive_area_class_min: 59,
+      exclusive_area_class_max: 84,
       move_in_start_month: '2027-06',
       move_in_end_month: '2027-06',
     },
@@ -525,43 +526,43 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
     requestId: req2,
     baseRevision: 1,
     patch: {
-      supply_area_min_m2: highMin,
-      supply_area_max_m2: '120.50',
+      exclusive_area_class_min: 59,
+      exclusive_area_class_max: 85,
       move_in_start_month: '2027-06',
       move_in_end_month: '2027-12',
       budget_max_won: '0',
     },
-    reason: '최대 면적·종료월·0원 예산 경계 확인',
+    reason: '최대 평형·종료월·0원 예산 경계 확인',
   });
   assert.deepEqual(proposed2.proposals[0].previous, {
     budget_max_won: '99999999999999999999',
-    supply_area_max_m2: highMax,
+    exclusive_area_class_max: 84,
     move_in_end_month: '2027-06',
   });
   assert.deepEqual(proposed2.proposals[0].patch, {
     budget_max_won: '0',
-    supply_area_max_m2: '120.5',
+    exclusive_area_class_max: 85,
     move_in_end_month: '2027-12',
   });
   const approved2 = await decideChange(req2, 'approve');
   assert.equal(approved2.revision, 2);
   assert.equal(approved2.conditions.budget_max_won, '0');
-  assert.equal(approved2.conditions.supply_area_min_m2, highMin);
-  assert.equal(approved2.conditions.supply_area_max_m2, '120.5');
+  assert.equal(approved2.conditions.exclusive_area_class_min, 59);
+  assert.equal(approved2.conditions.exclusive_area_class_max, 85);
   assert.equal(approved2.conditions.move_in_start_month, '2027-06');
   assert.equal(approved2.conditions.move_in_end_month, '2027-12');
 
-  // 정확한 단일 지점 면적(min = max) 및 모든 키 제거 후에도 revision > 0이면 updatedAt이 유지된다.
+  // 단일 평형(min = max) 및 모든 키 제거 후에도 revision > 0이면 updatedAt이 유지된다.
   const req3 = randomUUID();
   await proposeChange({
     requestId: req3,
     baseRevision: 2,
-    patch: { supply_area_min_m2: '84.00', supply_area_max_m2: '84' },
-    reason: '단일 면적 범위',
+    patch: { exclusive_area_class_min: 84, exclusive_area_class_max: 84 },
+    reason: '단일 평형 범위',
   });
   const approved3 = await decideChange(req3, 'approve');
-  assert.equal(approved3.conditions.supply_area_min_m2, '84');
-  assert.equal(approved3.conditions.supply_area_max_m2, '84');
+  assert.equal(approved3.conditions.exclusive_area_class_min, 84);
+  assert.equal(approved3.conditions.exclusive_area_class_max, 84);
 
   const req4 = randomUUID();
   const clearProposed = await proposeChange({
@@ -570,8 +571,8 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
     patch: {
       region_codes: null,
       budget_max_won: null,
-      supply_area_min_m2: null,
-      supply_area_max_m2: null,
+      exclusive_area_class_min: null,
+      exclusive_area_class_max: null,
       move_in_start_month: null,
       move_in_end_month: null,
     },
@@ -580,8 +581,8 @@ test('validates all 6 public keys, exact paired ranges, JS-safe decimal areas, r
   assert.deepEqual(clearProposed.proposals[0].patch, {
     region_codes: null,
     budget_max_won: null,
-    supply_area_min_m2: null,
-    supply_area_max_m2: null,
+    exclusive_area_class_min: null,
+    exclusive_area_class_max: null,
     move_in_start_month: null,
     move_in_end_month: null,
   });
@@ -706,15 +707,15 @@ test('idempotency, conflicting reuse, simultaneous approvals, stale revisions, a
   const first = await proposeChange({
     requestId: sharedReqId,
     baseRevision: 0,
-    patch: { budget_max_won: '800000000', supply_area_min_m2: '84.50', supply_area_max_m2: '114.00' },
+    patch: { budget_max_won: '800000000', exclusive_area_class_min: 84, exclusive_area_class_max: 114 },
     reason: '  첫 제안  ',
   });
 
-  // 같은 요청 ID로 동일 내용 재시도(키 순서·공백·면적 끝 0 정규화 포함)는 멱등이다.
+  // 같은 요청 ID로 동일 내용 재시도(키 순서·사유 공백 정규화 포함)는 멱등이다.
   const replayPending = await proposeChange({
     requestId: sharedReqId,
     baseRevision: 0,
-    patch: { supply_area_max_m2: '114', budget_max_won: '800000000', supply_area_min_m2: '84.5' },
+    patch: { exclusive_area_class_max: 114, budget_max_won: '800000000', exclusive_area_class_min: 84 },
     reason: '첫 제안',
   });
   assert.deepEqual(replayPending, first);
@@ -723,19 +724,19 @@ test('idempotency, conflicting reuse, simultaneous approvals, stale revisions, a
   await assert.rejects(proposeChange({
     requestId: sharedReqId,
     baseRevision: 1,
-    patch: { budget_max_won: '800000000', supply_area_min_m2: '84.5', supply_area_max_m2: '114' },
+    patch: { budget_max_won: '800000000', exclusive_area_class_min: 84, exclusive_area_class_max: 114 },
     reason: '첫 제안',
   }), requestConflict);
   await assert.rejects(proposeChange({
     requestId: sharedReqId,
     baseRevision: 0,
-    patch: { budget_max_won: '900000000', supply_area_min_m2: '84.5', supply_area_max_m2: '114' },
+    patch: { budget_max_won: '900000000', exclusive_area_class_min: 84, exclusive_area_class_max: 114 },
     reason: '첫 제안',
   }), requestConflict);
   await assert.rejects(proposeChange({
     requestId: sharedReqId,
     baseRevision: 0,
-    patch: { budget_max_won: '800000000', supply_area_min_m2: '84.5', supply_area_max_m2: '114' },
+    patch: { budget_max_won: '800000000', exclusive_area_class_min: 84, exclusive_area_class_max: 114 },
     reason: '다른 사유',
   }), requestConflict);
 
@@ -791,7 +792,7 @@ test('idempotency, conflicting reuse, simultaneous approvals, stale revisions, a
     const afterResolveRetry = await proposeChange({
       requestId: sharedReqId,
       baseRevision: 0,
-      patch: { budget_max_won: '800000000', supply_area_min_m2: '84.5', supply_area_max_m2: '114' },
+      patch: { budget_max_won: '800000000', exclusive_area_class_min: 84, exclusive_area_class_max: 114 },
       reason: '첫 제안',
     });
     assert.equal(afterResolveRetry.revision, 1);
@@ -1082,6 +1083,69 @@ test('preserves legacy profile data and direct RPC compatibility while blocking 
   assert.equal(afterCommute.revision, 6);
   assert.equal(afterCommute.destination, '합성 여의도역');
   assert.equal(afterCommute.proposals[0].status, 'pending');
+});
+
+test('Q-53 keeps legacy supply-area profiles readable, clears them with a new class range, and blocks approving old supply proposals', async () => {
+  const ownerId = await createUser();
+  await db.exec('reset role');
+  await db.query(
+    `insert into public.user_profiles(user_id, search_conditions, revision) values ($1, $2::jsonb, 1)`,
+    [ownerId, JSON.stringify({ budget_max_won: '700000000', supply_area_min_m2: 84.5, supply_area_max_m2: 114 })],
+  );
+  // 승인 전(이전 기준)에 만든 공급면적 대기 변경안을 그대로 재현한다.
+  const legacyChange = await one(
+    `insert into public.profile_change_requests(user_id, base_revision, proposed_changes, reason)
+     values ($1, 1, $2::jsonb, '이전 기준 변경안') returning id`,
+    [ownerId, JSON.stringify({ search_conditions: { budget_max_won: '700000000', supply_area_min_m2: 90, supply_area_max_m2: 120 } })],
+  );
+  const legacyRequestId = randomUUID();
+  await db.query(
+    `insert into private.search_profile_proposals(change_id, user_id, request_id, previous_values, patch_values, request_patch_digest)
+     values ($1, $2, $3, $4::jsonb, $5::jsonb, sha256('legacy'::bytea))`,
+    [legacyChange.id, ownerId, legacyRequestId,
+      JSON.stringify({ supply_area_min_m2: '84.5', supply_area_max_m2: '114' }),
+      JSON.stringify({ supply_area_min_m2: '90', supply_area_max_m2: '120' })],
+  );
+
+  await as('authenticated', ownerId);
+  const initial = await readProfile();
+  // 이전 저장값은 읽을 수 있게 그대로 돌려주고 전용면적으로 환산하지 않는다.
+  assert.deepEqual(initial.conditions, { budget_max_won: '700000000', supply_area_min_m2: '84.5', supply_area_max_m2: '114' });
+  assert.equal(initial.proposals[0].status, 'pending');
+
+  // 이전 공급면적 값을 새로 저장하는 대기 변경안은 승인할 수 없고(22023) 거절은 가능하다.
+  await assert.rejects(decideChange(legacyRequestId, 'approve'), { code: '22023', message: 'search_profile_area_basis_outdated' });
+  assert.equal((await readProfile()).revision, 1);
+  const rejected = await decideChange(legacyRequestId, 'reject');
+  assert.equal(rejected.proposals[0].status, 'rejected');
+
+  // 새 평형 범위를 정하면 같은 변경안에서 이전 공급면적 키를 함께 비운다.
+  const classReq = randomUUID();
+  const proposed = await proposeChange({
+    requestId: classReq,
+    baseRevision: 1,
+    patch: { exclusive_area_class_min: 59, exclusive_area_class_max: 84 },
+    reason: '전용 평형 기준으로 다시 입력',
+  });
+  assert.deepEqual(proposed.proposals[0].previous, {
+    exclusive_area_class_min: null, exclusive_area_class_max: null, supply_area_min_m2: '84.5', supply_area_max_m2: '114',
+  });
+  assert.deepEqual(proposed.proposals[0].patch, {
+    exclusive_area_class_min: 59, exclusive_area_class_max: 84, supply_area_min_m2: null, supply_area_max_m2: null,
+  });
+  const approved = await decideChange(classReq, 'approve');
+  assert.deepEqual(approved.conditions, { budget_max_won: '700000000', exclusive_area_class_min: 59, exclusive_area_class_max: 84 });
+
+  // 공유 프로필 저장 검사도 정수 ㎡형만 받는다.
+  await db.exec('reset role');
+  await assert.rejects(db.query(
+    `update public.user_profiles set search_conditions = $2::jsonb where user_id = $1`,
+    [ownerId, JSON.stringify({ exclusive_area_class_min: 59.5, exclusive_area_class_max: 84 })],
+  ), { code: '23514' });
+  await assert.rejects(db.query(
+    `update public.user_profiles set search_conditions = $2::jsonb where user_id = $1`,
+    [ownerId, JSON.stringify({ exclusive_area_class_min: 85, exclusive_area_class_max: 84 })],
+  ), { code: '23514' });
 });
 
 test('newest-first 30 pagination and owner-scoped cursor isolate legacy rows and other users', async () => {

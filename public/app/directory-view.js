@@ -13,6 +13,7 @@ import {
   isoDate,
   todayKst,
   errorText,
+  regionChip,
 } from './display.js';
 
 export function sourceChip(synthetic) {
@@ -60,7 +61,7 @@ function card(n, index, asOf) {
   return `<button type="button" class="notice-card" data-notice="${index}">
     <span class="card-top">${scheduleBadge(n.applicationStatus)}<span class="kind">${esc(kinds[n.kind] ?? '유형 미확인')}</span></span>
     <span class="card-title" role="heading" aria-level="3">${esc(noticeName(n))}</span>
-    <span class="card-meta">${icon('map-pin')}${esc(n.regionName ?? '지역 미확인')}</span>
+    <span class="card-meta">${regionChip(n)}</span>
     <span class="card-identity"><span>공고일 ${esc(publicationText(n))}</span><span>공고 <span class="code">${esc(n.noticeNo)}</span></span></span>
     <span class="card-base"><span>${icon('calendar-days')} <strong>${label === '일정 미확인' ? '접수일 미확인' : '접수 ' + esc(label)}</strong>${deadline ? ' <span class="deadline">오늘 마감</span>' : split ? ' <span class="fine muted">분리 접수</span>' : ''}</span>${icon('arrow-up-right')}</span>
   </button>`;
@@ -154,16 +155,16 @@ function agenda(state, records) {
       rangesFor(notice).flatMap((range) => {
         const entries = [];
         if (range.start > asOf)
-          entries.push({ index, title: noticeName(notice), date: range.start, label: '접수 시작' });
+          entries.push({ index, notice, title: noticeName(notice), date: range.start, label: '접수 시작' });
         if (range.end >= asOf)
-          entries.push({ index, title: noticeName(notice), date: range.end, label: '접수 마감' });
+          entries.push({ index, notice, title: noticeName(notice), date: range.end, label: '접수 마감' });
         return entries;
       }),
     )
     .sort((a, b) => a.date.localeCompare(b.date) || a.index - b.index)
     .slice(0, 3);
   return `<section class="panel"><div class="aside-head"><h2>${icon('calendar-clock')}다가오는 일정</h2></div>
-    ${upcoming.length ? `<div class="agenda-list">${upcoming.map((x) => `<button type="button" class="agenda-item" data-notice="${x.index}"><span class="date-tile">${Number(x.date.slice(5, 7))}월<b>${Number(x.date.slice(-2))}</b></span><span class="agenda-copy"><strong>${esc(x.title)}</strong><small>${esc(x.label)}</small></span>${icon('chevron-right')}</button>`).join('')}</div>` : '<p class="small muted">확인된 접수 일정이 없습니다.</p>'}
+    ${upcoming.length ? `<div class="agenda-list">${upcoming.map((x) => `<button type="button" class="agenda-item" data-notice="${x.index}"><span class="date-tile">${Number(x.date.slice(5, 7))}월<b>${Number(x.date.slice(-2))}</b></span><span class="agenda-copy"><strong>${esc(x.title)}</strong><span class="agenda-meta">${regionChip(x.notice)}<small>${esc(x.label)}</small></span></span>${icon('chevron-right')}</button>`).join('')}</div>` : '<p class="small muted">확인된 접수 일정이 없습니다.</p>'}
   </section>`;
 }
 

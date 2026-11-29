@@ -46,6 +46,8 @@ type DirectoryNotice = {
   houseManageNo: string; noticeNo: string; edition: string; title: string | null;
   kind: Exclude<Notice['kind'], 'unsupported'>; sourceIds: SourceId[];
   regionCode: string | null; regionName: string | null; parentRegionCode: string | null;
+  // 지역 코드를 확인하지 못한 공고의 주소 기준 시·도·시·군·구 표시값. 판정·필터에는 쓰지 않는다(Q-54).
+  addressRegion: string | null;
   application: DateRange | null; applicationSegments: DateRange[] | null; applicationStatus: ApplicationStatus;
   checks: { schedule: Verification; kind: Verification; region: Verification; models: 'listed' | 'incomplete' | 'unavailable' };
   reasonCodes: ReasonCode[]; models: DirectoryModel[];
@@ -217,6 +219,7 @@ function project(notice: Notice, kind: DirectoryNotice['kind'], status: Applicat
     sourceIds: notice.sourceIds.filter(source => source !== 'applyhome_notice_pdf'),
     regionCode, regionName: regionVerified ? regions.names.get(regionCode) ?? null : null,
     parentRegionCode: notice.parentRegionCode ?? null,
+    addressRegion: regionVerified ? null : notice.addressRegion ?? null,
     application: application && { ...application },
     applicationSegments: applicationSegments ? applicationSegments.map(range => ({ ...range })) : null,
     applicationStatus: status,

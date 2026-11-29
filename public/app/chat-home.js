@@ -1,5 +1,5 @@
 import * as api from './client.js';
-import { esc, icon, badge, runLabels, errorText, won } from './display.js';
+import { esc, icon, badge, runLabels, errorText, won, houseTypeArea } from './display.js';
 
 const kstStamp = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -69,8 +69,15 @@ function summarizeProfile(profile) {
     const label = c.budget_max_won.length <= 20 ? won(c.budget_max_won) : `${c.budget_max_won}원`;
     parts.push(`예산 상한 ${label}`);
   }
-  if (c.supply_area_min_m2 && c.supply_area_max_m2) {
-    parts.push(`공급 ${c.supply_area_min_m2}–${c.supply_area_max_m2}㎡`);
+  // Q-53: 희망 면적은 주거전용면적 평형(㎡형)이다. 이전 기준(공급면적) 저장값은 적용하지 않음을 함께 알린다.
+  const areaClass = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 999;
+  if (areaClass(c.exclusive_area_class_min) && areaClass(c.exclusive_area_class_max)) {
+    parts.push(c.exclusive_area_class_min === c.exclusive_area_class_max
+      ? `희망 평형 ${c.exclusive_area_class_min}㎡형`
+      : `희망 평형 ${c.exclusive_area_class_min}㎡형–${c.exclusive_area_class_max}㎡형`);
+  }
+  if (c.supply_area_min_m2 || c.supply_area_max_m2) {
+    parts.push('이전 기준(공급면적) 희망 면적은 적용하지 않음 · 다시 입력 필요');
   }
   if (c.move_in_start_month && c.move_in_end_month) {
     parts.push(`입주 ${c.move_in_start_month}–${c.move_in_end_month}`);
@@ -189,6 +196,14 @@ function guestView(s) {
   </div>`;
 }
 
+// 같은 단지의 여러 분석을 평형·주택형으로 구분한다. 예: ' · 59㎡형 · 059.9314B'.
+function latestAreaLine(analysis) {
+  const houseType = typeof analysis?.houseType === 'string' ? analysis.houseType.trim() : '';
+  if (!houseType) return '';
+  const area = houseTypeArea(houseType, { areaClass: analysis.areaClass });
+  return area.areaClass !== null ? ` · ${area.areaClass}㎡형 · ${houseType}` : ` · ${houseType}`;
+}
+
 function recentChatsMarkup(s) {
   if (s.loading && !s.chats.length) {
     return `<div class="empty-state">${icon('loader-circle')}<h3>최근 채팅을 불러오는 중입니다.</h3></div>`;
@@ -205,7 +220,7 @@ function recentChatsMarkup(s) {
         .map((chat) => {
           const analysisText = chat.analysisCount > 0 ? `연결된 분석 ${chat.analysisCount}건` : '연결된 분석 없음';
           const detailLine = chat.latestAnalysis
-            ? `최근 분석: ${chat.latestAnalysis.title}${chat.latestAnalysis.houseType ? ` (${chat.latestAnalysis.houseType})` : ''}`
+            ? `최근 분석: ${chat.latestAnalysis.title}${latestAreaLine(chat.latestAnalysis)}`
             : chat.lastMessagePreview || '대화를 이어서 공고를 찾을 수 있습니다.';
           return `<a class="chat-list-card" role="listitem" href="#chat/${esc(chat.chatId)}">
             <div class="chat-card-top">

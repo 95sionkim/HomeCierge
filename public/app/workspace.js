@@ -1,7 +1,8 @@
 import * as api from './client.js';
-import { esc, icon, dateText, todayKst, errorText, isoDate } from './display.js';
+import { esc, icon, dateText, todayKst, errorText, isoDate, houseTypeArea, regionChip } from './display.js';
 import { directoryPanels, directoryView, homeView, emptyState } from './directory-view.js';
 import { analysisConditionBar, comparisonEvidenceItems, comparisonView, runView, sampleHeld } from './result-view.js';
+import { complexInfoEvidenceItems } from './complex-info.js';
 import { marketView, tradeNames } from './trade-comparison.js';
 import { createComplexDetailSheet } from './complex-detail.js';
 import { createEvidenceViewerSheet } from './evidence-viewer.js';
@@ -53,6 +54,9 @@ const state = {
   conditionsOpen: false,
   conditionLookup: null,
   railExpanded: false,
+  // 분석 화면의 지역 칩: 공고 목록에 없는 분석은 결과의 요청 지역 코드명을 공식 지역 목록에서 읽는다.
+  regionNames: null,
+  runRegionChip: '',
 };
 let epoch = 0,
   dirVersion = 0,
@@ -66,6 +70,39 @@ let dialogNotice = null,
   sendingStart = false,
   sessionSubscription;
 let demoDirectory, demoComparison, demoEvidenceBundle;
+let regionNamesLoading = null;
+
+async function loadRegionNames() {
+  if (!state.session || state.regionNames || regionNamesLoading) return;
+  const account = epoch;
+  const task = (async () => {
+    try {
+      const data = await api.listSearchRegions();
+      if (account !== epoch || regionNamesLoading !== task) return;
+      if (data?.contractVersion !== 'notice-regions/v1' || !Array.isArray(data.regions)) throw new Error('invalid regions');
+      state.regionNames = new Map(data.regions.filter(r => typeof r?.name === 'string').map(r => [r.code, r.name]));
+    } catch {
+      if (account === epoch && regionNamesLoading === task) state.regionNames = new Map();
+    }
+    if (account === epoch) render();
+  })();
+  regionNamesLoading = task;
+}
+
+// Q-54: 분석 화면 머리의 지역 칩. 공고 목록의 같은 회차가 있으면 그 표시(확인 지역·주소 기준·미확인)를 그대로 쓴다.
+function analysisRegionChip(comparison) {
+  const input = state.run?.input;
+  const notice = input && state.directory?.notices?.find(
+    x => x.houseManageNo === input.houseManageNo && x.noticeNo === input.noticeNo && x.edition === input.edition);
+  if (notice) return regionChip(notice);
+  const code = comparison?.regionDecision?.priority?.requestRegionCodes?.[0] ?? comparison?.collections?.[0]?.requestRegionCode;
+  if (typeof code !== 'string' || !/^[0-9]{5}$/.test(code)) return '';
+  if (!state.regionNames) {
+    void loadRegionNames();
+    return '';
+  }
+  return regionChip({ regionName: state.regionNames.get(code) ?? `지역 코드 ${code}` });
+}
 let evidenceController = null,
   evidenceCacheKey = null,
   evidencePending = null;
@@ -294,6 +331,8 @@ function navigate(to) {
 }
 function resetPrivate(keepPrivacy = false) {
   analysisKey = null;
+  state.regionNames = null;
+  regionNamesLoading = null;
   reportFundingChoice = null;
   state.conditionLookup = null;
   resultLinkFocus = null;
@@ -582,18 +621,25 @@ function historyList(home = false) {
     .slice(0, home ? 3 : state.analyses.length)
     .map(
       (r) =>
-        `<a class="history-item" href="#run/${esc(r.analysisId)}/${esc(r.runId)}"><span class="history-icon">${icon('file-text')}</span><span class="history-body"><strong>${esc(r.title ?? '청약 분석')}</strong><small>${esc(dateText(todayKst(r.updatedAt)))} · ${esc(accountHistoryStates[r.status] ?? '상태 확인 필요')}</small></span>${icon('chevron-right')}</a>`,
+        `<a class="history-item" href="#run/${esc(r.analysisId)}/${esc(r.runId)}"><span class="history-icon">${icon('file-text')}</span><span class="history-body"><strong>${esc(r.title ?? '청약 분석')}</strong>${historySubLine(r) ? `<small class="history-area">${esc(historySubLine(r))}</small>` : ''}<small>${esc(dateText(todayKst(r.updatedAt)))} · ${esc(accountHistoryStates[r.status] ?? '상태 확인 필요')}</small></span>${icon('chevron-right')}</a>`,
     )
     .join('')}</div>`;
+}
+// 같은 단지의 여러 분석을 평형·주택형 보조 줄로 구분한다. 예: '59㎡형 · 059.9314B'.
+function historySubLine(r) {
+  const houseType = typeof r?.houseType === 'string' ? r.houseType.trim() : '';
+  if (!houseType) return r?.modelNo ? `모델 ${r.modelNo}` : '';
+  const area = houseTypeArea(houseType, { areaClass: r.areaClass });
+  return area.areaClass !== null ? `${area.areaClass}㎡형 · ${houseType}` : houseType;
 }
 function historyRail() {
   if (state.authPending || state.suspended || state.sessionProblem) return '';
   const links = state.session
     ? state.analyses
         .slice(0, 3)
-        .map((r) => ({ title: r.title ?? '청약 분석', href: `#run/${r.analysisId}/${r.runId}` }))
-    : [{ title: '합성 가람 아파트', href: '#sample/saved' }];
-  return `<section class="rail-history"><h2>${state.session ? '최근 분석' : '예시 분석'}</h2>${links.map((r) => `<a class="rail-history-link" href="${esc(r.href)}">${icon('file-text')}<span>${esc(r.title)}</span></a>`).join('') || '<p class="rail-empty">아직 분석이 없습니다.</p>'}</section>`;
+        .map((r) => ({ title: r.title ?? '청약 분석', sub: historySubLine(r), href: `#run/${r.analysisId}/${r.runId}` }))
+    : [{ title: '합성 가람 아파트', sub: '84㎡형 · 084.0000A', href: '#sample/saved' }];
+  return `<section class="rail-history"><h2>${state.session ? '최근 분석' : '예시 분석'}</h2>${links.map((r) => `<a class="rail-history-link" href="${esc(r.href)}">${icon('file-text')}<span class="rail-history-text"><span>${esc(r.title)}</span>${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span></a>`).join('') || '<p class="rail-empty">아직 분석이 없습니다.</p>'}</section>`;
 }
 function shell(body, route) {
   const analysis = ['run', 'sample'].includes(route.key);
@@ -692,7 +738,8 @@ function render() {
   else if (route.key === 'reports') body = state.authPending ? emptyState('loader-circle', '계정을 확인하고 있습니다.') : reportPage.view();
   else if (route.key === 'analyses')
     body = `<section class="section-header"><h1>내 분석</h1><p>${state.session ? '계정에 저장된 분석을 최근 순으로 확인하세요.' : '합성 자료로 만든 분석에서 가격과 근거를 살펴보세요.'}</p><a href="#reports" class="action secondary">${icon('file-text')}저장 보고서 열기</a></section>${historyList()}`;
-  else if (route.key === 'run')
+  else if (route.key === 'run') {
+    state.runRegionChip = analysisRegionChip(state.comparison);
     body = state.authPending
       ? emptyState('loader-circle', '세션을 확인하고 있습니다.')
       : runView(
@@ -701,7 +748,7 @@ function render() {
           originRun,
           route.section === 'comparison' ? uploadSupplementPanel.view() : '',
         );
-  else if (route.key === 'sample')
+  } else if (route.key === 'sample')
     body = state.session
       ? emptyState(
           'user-round',
@@ -723,6 +770,8 @@ function render() {
               state.tradeKind,
               route.section === 'comparison' ? conversationPanel.view() : '',
               route.preset ?? null,
+              '',
+              state.evidenceDetail,
             )
           : emptyState('loader-circle', '예시 결과를 불러오고 있습니다.');
   else body = directoryView(state);
@@ -738,7 +787,9 @@ function render() {
     else if (route.section === 'funding' && comparison && !state.runError) body = fundingPage.view();
     const lookup = route.key === 'run' && isReference(route) ? state.conditionLookup : null;
     const canEditConditions = route.section === 'comparison' && Boolean(comparison) && !state.runError;
-    const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, { canEdit: canEditConditions });
+    const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, {
+      canEdit: canEditConditions, regionChip: route.key === 'run' ? analysisRegionChip(comparison || lookup?.data) : '',
+    });
     body = `<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>` + body;
   }
   root.innerHTML = shell(body, route);
@@ -809,6 +860,10 @@ async function readRun(route, version = routeVersion) {
           analysisId: route.analysisId,
           runId: route.runId,
         });
+        // 단지 주요정보 카드와 금액 구성은 근거 응답에서 읽는다. 실패하면 카드 없이 결과를 그대로 보여 준다.
+        void loadEvidence({ analysisId: route.analysisId, runId: route.runId, account })
+          .then((detail) => { if (detail && valid()) render(); })
+          .catch(() => {});
         if (reviewFromProfile?.owner === state.session.id && reviewFromProfile.proposal.analysisId === route.analysisId &&
             reviewFromProfile.proposal.runId === route.runId) {
           profileReview.show(reviewFromProfile.proposal);
@@ -1066,7 +1121,9 @@ root.addEventListener('click', (event) => {
     if (!data || state.suspended || state.sessionProblem || state.runError) return;
     complexDetailSheet.close({ restoreFocus: false });
     const items =
-      route.section === 'funding' ? fundingPage.getEvidenceItems() : comparisonEvidenceItems(data);
+      route.section === 'funding'
+        ? fundingPage.getEvidenceItems()
+        : [...comparisonEvidenceItems(data), ...complexInfoEvidenceItems(state.evidenceDetail)];
     if (!items.length) return;
     const runContext =
       route.key === 'run' && state.session

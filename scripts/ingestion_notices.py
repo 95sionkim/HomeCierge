@@ -286,6 +286,69 @@ def normalize_price_unit(unit):
     }
 
 
+# 확인한 분양가·필수 옵션의 구성 금액(Q-54). 카탈로그 검증(check_ingestion_v0_catalog)과 같은 이름·상한을 쓴다.
+PRICE_COMPONENT_BASES = {
+    'sale_price': ('resupply_base_plus_resale', 'land_building_resale', 'land_building_vat', 'land_building'),
+    'required_options': ('succession_required', 'option_table'),
+}
+PRICE_COMPONENT_KEYS = {
+    'sale_price': ('land', 'building', 'vat', 'base_price', 'resale_cost'),
+    'required_options': ('balcony_extension', 'selected_item', 'other_option'),
+}
+COMPONENT_LABEL_MAX = 80
+MAX_COMPONENT_ITEMS = 12
+# 공고 '분양가 총액'(재분양비 산정자료표)과 소계가 일치한 교차 확인(Q-54). 근거 쪽은 최대 8개.
+CROSSCHECK_KINDS = ('notice_grand_total',)
+MAX_CROSSCHECK_PAGES = 8
+REASON_CODE = re.compile(r'[a-z][a-z0-9_]{0,79}')
+FORBIDDEN_TEXT = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+def price_components_problem(item, components, won):
+    """구성 금액 형식·합계가 맞지 않으면 True. 이름 목록 밖의 기준·항목, 비정상 금액·이름은 받지 않는다.
+
+    재공급(resupply_base_plus_resale): 대지비+건축비(+부가세) = 공급금액(A), A + 재분양비(B) = 금액.
+    그 밖의 분양가 서식은 대지비·건축비를 포함한 항목 합 = 금액, 옵션은 항목 합 = 금액(카탈로그 DB 검증과 같다).
+    """
+    if not (isinstance(won, str) and len(won) <= WON_LENGTH and WON.fullmatch(won)):
+        return True
+    if not (isinstance(components, dict) and set(components) == {'basis', 'items'}
+            and components['basis'] in PRICE_COMPONENT_BASES.get(item, ())
+            and isinstance(components['items'], list) and 0 < len(components['items']) <= MAX_COMPONENT_ITEMS):
+        return True
+    for entry in components['items']:
+        allowed = {'key', 'won', 'label'} if item == 'required_options' else {'key', 'won'}
+        if not (isinstance(entry, dict) and {'key', 'won'} <= set(entry) <= allowed
+                and entry['key'] in PRICE_COMPONENT_KEYS[item]
+                and isinstance(entry['won'], str) and len(entry['won']) <= WON_LENGTH and WON.fullmatch(entry['won'])):
+            return True
+        label = entry.get('label')
+        if item == 'required_options' and not (isinstance(label, str) and label.strip() == label and 0 < len(label)
+                                               <= COMPONENT_LABEL_MAX and not FORBIDDEN_TEXT.search(label)):
+            return True
+    amounts = [(entry['key'], int(entry['won'])) for entry in components['items']]
+    if item == 'required_options':
+        return sum(amount for _, amount in amounts) != int(won)
+    values = dict(amounts)
+    if len(values) != len(amounts) or not {'land', 'building'} <= set(values):
+        return True
+    if components['basis'] == 'resupply_base_plus_resale':
+        return ('base_price' not in values or 'resale_cost' not in values
+                or values['land'] + values['building'] + values.get('vat', 0) != values['base_price']
+                or values['base_price'] + values['resale_cost'] != int(won))
+    return 'base_price' in values or sum(values.values()) != int(won)
+
+
+def crosscheck_problem(item, crosscheck):
+    """교차 확인 기록 형식이 틀리면 True. 분양가·필수 옵션의 확인 값에만 붙는다."""
+    if item not in PRICE_ITEMS or not (isinstance(crosscheck, dict) and set(crosscheck) == {'kind', 'pages'}
+                                       and crosscheck['kind'] in CROSSCHECK_KINDS):
+        return True
+    pages = crosscheck['pages']
+    return not (isinstance(pages, list) and 0 < len(pages) <= MAX_CROSSCHECK_PAGES
+                and all(_count(page, 1) for page in pages) and pages == sorted(set(pages)))
+
+
 def _record_problem(record):
     """구조가 맞지 않는 첫 필드 이름. 금액 형식은 값 단위로 따로 검사한다."""
     if not isinstance(record, dict):
@@ -318,6 +381,15 @@ def _record_problem(record):
         return 'check'
     if record.get('raw') is not None and not isinstance(record.get('raw'), str):
         return 'raw'
+    if 'components' in record and (item == 'supply_area' or record.get('check') != 'confirmed'
+                                   or price_components_problem(item, record['components'], record.get('won'))):
+        return 'components'
+    if 'crosscheck' in record and (record.get('check') != 'confirmed' or crosscheck_problem(item, record['crosscheck'])):
+        return 'crosscheck'
+    reasons = record.get('reasons')
+    if reasons is not None and not (isinstance(reasons, list) and 0 < len(reasons) <= 20 and all(
+            isinstance(r, str) and REASON_CODE.fullmatch(r) for r in reasons) and record.get('check') != 'confirmed'):
+        return 'reasons'
     return None
 
 
@@ -352,6 +424,10 @@ def _document_reasons(meta, conflict, target, edition):
     return reasons
 
 
+GENERIC_VALUE_REASONS = ('no_checked_value', 'value_unverified', 'source_value_conflict', 'invalid_amount',
+                         'invalid_area', 'evidence_malformed', 'area_basis_mixed')
+
+
 def _aggregate(contributions, field):
     """한 항목의 모든 기록이 확정이고 같은 값일 때만 채택한다. 같은 값인지는 기록의 key(원 정수·정밀 십진수)로 본다."""
     contributions = sorted(contributions, key=lambda c: c['ref']['evidenceIndex'])
@@ -367,11 +443,19 @@ def _aggregate(contributions, field):
         if len(values) > 1 and len({c['document'] for c in confirmed}) > 1:
             return {'status': 'conflict', field: None, 'reasons': ['correction_relation_unverified'],
                     'decisionId': 'D-04', 'values': values, 'evidence': refs}
-        return {'status': 'conflict', field: None, 'reasons': ['source_value_conflict'], 'values': values,
-                'evidence': refs}
+        # 값이 하나뿐인데 충돌이면 원문 점검(예: 공급금액 구성·납부 합계 불일치)이 원인이다. 그 사유를 그대로 남긴다.
+        specific = list(dict.fromkeys(r for c in contributions if c['check'] == 'conflict'
+                                      for r in c.get('reasons') or ()))
+        return {'status': 'conflict', field: None,
+                'reasons': specific if len(values) <= 1 and specific else ['source_value_conflict'],
+                'values': values, 'evidence': refs}
     if len(confirmed) == len(contributions):
-        return {'status': 'confirmed', field: values[0], 'reasons': [], 'evidence': refs}
-    reasons = sorted({c['reason'] for c in contributions if c['check'] == 'unverified'})
+        result = {'status': 'confirmed', field: values[0], 'reasons': [], 'evidence': refs}
+        components = [c.get('components') for c in confirmed]
+        if components[0] is not None and all(c == components[0] for c in components):
+            result['components'] = components[0]  # 판본·쪽마다 같은 구성 금액일 때만 남긴다
+        return result
+    reasons = sorted({r for c in contributions if c['check'] == 'unverified' for r in (c.get('reasons') or [c['reason']])})
     return {'status': 'unverified', field: None, 'reasons': reasons, 'evidence': refs}
 
 
@@ -388,6 +472,19 @@ def _checked_area(contributions, api):
     if api['status'] == 'conflict':
         return dict(held, status='conflict', reasons=['supply_area_api_conflict'])
     return result  # 채택된 문서는 모두 originCheck=confirmed다(업로드라도 공식 PDF와 동등).
+
+
+def _subtotal_crosscheck(cell, shared):
+    """두 항목의 모든 확인 기록이 공고 '분양가 총액'과 일치했을 때만 그 쪽을 소계의 교차 근거로 남긴다(Q-54)."""
+    contributions = cell['sale_price'] + cell['required_options']
+    kinds = {(c.get('crosscheck') or {}).get('kind') for c in contributions}
+    if not contributions or len(kinds) != 1 or None in kinds:
+        return None
+    refs = sorted({(c['document'][0], c['document'][1], page) for c in contributions
+                   if c['document'] in shared for page in c['crosscheck']['pages']})
+    if not refs or len(refs) > MAX_CROSSCHECK_PAGES:
+        return None
+    return {'kind': kinds.pop(), 'evidence': [{'document': d, 'version': v, 'page': p} for d, v, p in refs]}
 
 
 def _evidence(evidence, target, edition, types, types_state, issues):
@@ -485,6 +582,9 @@ def _evidence(evidence, target, edition, types, types_state, issues):
             {'check': check, 'value': value if confirmed else None,
              'key': (Decimal(value) if is_area else (len(value), value)) if confirmed else None,
              'document': key, 'reason': reason,
+             'reasons': record.get('reasons') if not confirmed and reason == 'value_unverified' else None,
+             'components': record.get('components') if confirmed else None,
+             'crosscheck': record.get('crosscheck') if confirmed else None,
              'ref': {'document': key[0], 'version': key[1], 'page': record['page'], 'evidenceIndex': index}},
             unit=unit)
     for housing in types:
@@ -508,8 +608,11 @@ def _evidence(evidence, target, edition, types, types_state, issues):
             reasons.append('room_unit_conflict')
             issues.append({'code': 'room_unit_conflict', 'modelNo': model_no, 'room': room})
         reasons += sorted(room_flags.get(room, ()))
-        reasons += [name + '_' + part['status'] for name, part in (('sale_price', sale), ('required_options', options))
-                    if part['status'] != 'confirmed']
+        for name, part in (('sale_price', sale), ('required_options', options)):
+            if part['status'] != 'confirmed':
+                reasons.append(name + '_' + part['status'])
+                # 원문 점검에서 온 구체 사유(예: sale_price_component_mismatch)를 바로 뒤에 붙여 화면이 실제 원인을 말하게 한다.
+                reasons += [r for r in part['reasons'] if r not in GENERIC_VALUE_REASONS and r not in reasons]
         for name, part in (('sale_price', sale), ('required_options', options)):
             if part['status'] == 'conflict':
                 issues.append({'code': part['reasons'][0], 'modelNo': model_no, 'room': room, 'item': name})
@@ -526,6 +629,9 @@ def _evidence(evidence, target, edition, types, types_state, issues):
         elif not reasons:
             subtotal.update(status='confirmed', won=str(int(sale['won']) + int(options['won'])),
                             documents=[{'id': d, 'version': v} for d, v in shared])
+            crosscheck = _subtotal_crosscheck(cell, shared)
+            if crosscheck is not None:
+                subtotal['crosscheck'] = crosscheck
         entry = {'modelNo': model_no, 'houseType': by_no[model_no]['houseType']['value'], 'room': room,
                  'status': subtotal['status'], 'salePrice': sale, 'requiredOptions': options,
                  'subtotal': subtotal}

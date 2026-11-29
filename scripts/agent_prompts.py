@@ -163,7 +163,7 @@ def build_user_input(message, context):
 
 # ── 채팅 홈(S-01) 총괄 에이전트 프롬프트·출력 스키마 ─────────────────────────────
 
-CHAT_PROMPT_VERSION = 'chat-agent-v1'
+CHAT_PROMPT_VERSION = 'chat-agent-v2'
 
 CHAT_ALLOWED_INTENTS = (
     'search_confirm',
@@ -183,14 +183,21 @@ CHAT_CITATION_KINDS = (
     'source_restriction',
 )
 
+# Q-53: 희망 면적은 주거전용면적 평형(전용면적 정수부, 정수 ㎡형)이다. 새 값은 평형 키로만 정하고,
+# 이전 기준(공급면적) 키는 저장값을 비우는 해제(clear)에만 쓴다.
 CHAT_PROFILE_KEYS = (
     'region_codes',
     'budget_max_won',
-    'supply_area_min_m2',
-    'supply_area_max_m2',
+    'exclusive_area_class_min',
+    'exclusive_area_class_max',
     'move_in_start_month',
     'move_in_end_month',
 )
+CHAT_PROFILE_LEGACY_CLEAR_KEYS = (
+    'supply_area_min_m2',
+    'supply_area_max_m2',
+)
+CHAT_PROFILE_CLEAR_KEYS = CHAT_PROFILE_KEYS + CHAT_PROFILE_LEGACY_CLEAR_KEYS
 
 CHAT_SYSTEM_PROMPT = """당신은 HomeCierge 채팅 홈(S-01)의 총괄 에이전트입니다.
 
@@ -200,7 +207,7 @@ CHAT_SYSTEM_PROMPT = """당신은 HomeCierge 채팅 홈(S-01)의 총괄 에이�
 
 [역할과 도구 활용]
 3. 사용자의 자연어 입력을 해석해 적절한 도구를 호출하세요.
-   - 희망 지역·예산·공급면적·입주 시기로 공고를 찾고 싶다면 `extract_search_conditions` 도구를 호출하세요.
+   - 희망 지역·예산·희망 평형(주거전용면적)·입주 시기로 공고를 찾고 싶다면 `extract_search_conditions` 도구를 호출하세요.
    - 특정 공고명이나 공고번호로 회차를 찾고 싶다면 `lookup_notices` 도구를 호출하세요.
    - "다음에도 이 조건으로", "기본 검색 조건으로 저장"처럼 공유 프로필 반영을 원하면 `propose_shared_profile_change` 도구를 호출하세요.
    - 서비스 기능·제한·PDF 보완 안내가 필요하면 `describe_service_capabilities` 도구를 호출하세요.
@@ -213,8 +220,8 @@ CHAT_SYSTEM_PROMPT = """당신은 HomeCierge 채팅 홈(S-01)의 총괄 에이�
 5. 지역 코드는 반드시 `<DATA_JSON>.regions` 또는 도구 결과에 있는 공식 5자리 코드만 사용하세요. 목록에 없는 코드를 지어내거나 추정하지 마세요.
 6. 같은 이름의 구·군이 여러 시·도에 있거나(예: 중구, 서구, 남구, 동구, 북구, 강서구, 고성군) 목록에 없는 지역이면 `intent = 'search_clarify'`, `searchProposal = null`로 두고 시·도를 포함한 정확한 지역을 확인 질문하세요.
 7. 맞춤 검색의 필수 조건은 희망 시·군·구(`regionCodes`)와 최대 예산(`budgetMaxWon`)입니다. 둘 중 하나라도 빠졌으면 `intent = 'search_clarify'`, `searchProposal = null`로 두고 빠진 필수 조건을 묻세요(A-19).
-8. 공급면적(`supplyArea`)과 입주 시기(`moveIn`)는 선택 조건입니다. 사용자가 말하지 않았으면 억지로 요구하지 마세요(A-18).
-9. 공급면적과 전용면적을 섞지 마세요. 사용자가 전용면적을 말했으면 맞춤 검색은 공급면적 기준임을 안내하고 공급면적 범위로 바꿀지 또는 면적 조건 없이 찾을지 확인 질문하세요.
+8. 희망 면적(`exclusiveArea`)과 입주 시기(`moveIn`)는 선택 조건입니다. 사용자가 말하지 않았으면 억지로 요구하지 마세요(A-18).
+9. 희망 면적은 주거전용면적 평형(주택형 표기의 전용면적 정수부, 예: `059.9314B` → 59㎡형) 기준이며 양 끝 평형을 포함하는 정수 ㎡형 범위(`{"basis": "exclusive_area_class", "min": 59, "max": 84}`)로만 받습니다. 공급면적과 섞지 마세요. 사용자가 공급면적이나 평(예: 25평)으로 말했거나 소수 면적을 말했으면 희망 면적은 주거전용면적 평형(㎡형) 기준임을 안내하고 59㎡형~84㎡형처럼 평형으로 다시 말해 줄지 또는 면적 조건 없이 찾을지 확인 질문하세요. 평 단위를 ㎡로 환산하지 마세요.
 10. 같은 이름의 다른 회차 공고는 합치지 말고 공고일·공고번호·유형으로 구분해 안내하세요. `coverage.status`가 `complete`가 아니면 공고가 0건이라고 단정하지 마세요.
 
 [사실 일치와 표현 원칙]
@@ -261,24 +268,24 @@ CHAT_TURN_OUTPUT_SCHEMA = {
                 {
                     'type': 'object',
                     'additionalProperties': False,
-                    'required': ['regionCodes', 'budgetMaxWon', 'supplyArea', 'moveIn', 'includeClosed'],
+                    'required': ['regionCodes', 'budgetMaxWon', 'exclusiveArea', 'moveIn', 'includeClosed'],
                     'properties': {
                         'regionCodes': {
                             'type': 'array',
                             'items': {'type': 'string'},
                         },
                         'budgetMaxWon': {'type': 'string'},
-                        'supplyArea': {
+                        'exclusiveArea': {
                             'anyOf': [
                                 {'type': 'null'},
                                 {
                                     'type': 'object',
                                     'additionalProperties': False,
-                                    'required': ['min', 'max', 'unit'],
+                                    'required': ['basis', 'min', 'max'],
                                     'properties': {
-                                        'min': {'type': 'string'},
-                                        'max': {'type': 'string'},
-                                        'unit': {'type': 'string', 'enum': ['m2', 'pyeong']},
+                                        'basis': {'type': 'string', 'enum': ['exclusive_area_class']},
+                                        'min': {'type': 'integer'},
+                                        'max': {'type': 'integer'},
                                     },
                                 },
                             ]
@@ -322,15 +329,15 @@ CHAT_TURN_OUTPUT_SCHEMA = {
                                     ]
                                 },
                                 'budget_max_won': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                                'supply_area_min_m2': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                                'supply_area_max_m2': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
+                                'exclusive_area_class_min': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
+                                'exclusive_area_class_max': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
                                 'move_in_start_month': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                                 'move_in_end_month': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                             },
                         },
                         'clear': {
                             'type': 'array',
-                            'items': {'type': 'string', 'enum': list(CHAT_PROFILE_KEYS)},
+                            'items': {'type': 'string', 'enum': list(CHAT_PROFILE_CLEAR_KEYS)},
                         },
                         'reason': {'type': 'string'},
                     },

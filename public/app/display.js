@@ -1,8 +1,9 @@
-import { reasonText } from './comparison-values.js';
+import { reasonText, exclusiveAreaClass, exclusiveAreaM2 } from './comparison-values.js';
 export {
   reasonText,
   won,
   exclusiveAreaClass,
+  exclusiveAreaM2,
   areaClassLabel,
   groupModelsByAreaClass,
   comparisonAreaCriterion,
@@ -96,7 +97,7 @@ export function errorText(error) {
     deletion_conflict: '자료 상태가 바뀌었습니다. 삭제할 항목을 다시 확인해 주세요.',
     deletion_upload_scope_unverified: '이전 자료에는 이 PDF를 사용한 결과가 기록되지 않았습니다. 해당 분석을 선택해 함께 삭제할 범위를 확인하세요.',
     invalid_report_input: '보고서 요청을 확인하고 다시 시도해 주세요.',
-    invalid_search_input: '지역, 예산, 면적과 입주월 범위를 확인해 주세요.',
+    invalid_search_input: '지역, 예산, 희망 평형과 입주월 범위를 확인해 주세요. 이전 공급면적 조건은 평형으로 다시 입력해 주세요.',
     invalid_funding_input: '분석과 호실 정보를 다시 확인해 주세요.',
     funding_not_found: '이 분석의 자금표를 찾을 수 없습니다.',
     fund_changed: '다른 변경이 먼저 저장됐습니다. 최신 자금을 확인하고 다시 수정해 주세요.',
@@ -130,6 +131,7 @@ export function errorText(error) {
     commute_rate_limited: '최근 경로 조회가 많습니다. 1분 뒤 다시 조회하세요.',
     profile_changed: '다른 화면에서 프로필이 변경됐습니다. 최신 값과 비교한 뒤 다시 확인하세요.',
     invalid_profile_input: '변경할 값과 단위를 확인하세요. 현재 값과 같은 조건은 변경안으로 만들 수 없습니다.',
+    profile_area_basis_outdated: '이전 기준(공급면적)으로 만든 변경안은 승인할 수 없습니다. 희망 면적을 전용 평형으로 다시 입력해 주세요.',
     profile_proposal_not_found: '이 계정에서 변경안이나 연결된 분석을 찾을 수 없습니다.',
     profile_regions_unavailable: '공식 희망 지역 목록을 확인할 수 없습니다. 지역 조건은 목록을 불러온 뒤 다시 확인하세요.',
     news_snapshot_not_found: '이 계정의 분석에서 해당 공고 수집본을 찾을 수 없습니다.',
@@ -224,6 +226,51 @@ export function supplyLabel(value) {
     (Number(fraction[2] ?? 0) >= 5 ? 1n : 0n);
   if (cents === 0n && /[1-9]/.test(value)) return '0.01㎡ 미만';
   return (cents / 100n).toString() + '.' + (cents % 100n).toString().padStart(2, '0') + '㎡';
+}
+
+// Q-53: 면적의 주 표시는 주거전용면적 평형이다. 예: '59㎡형 · 전용 59.9314㎡'. 공급면적은 부가 정보다.
+// 전용면적은 주택형 표기(바깥 공백 무시) 또는 확인된 전용면적 값에서만 정하고 공급면적으로 대신하지 않는다.
+export function houseTypeArea(houseType, { exclusiveM2 = null, areaClass = null, supplyM2 = null } = {}) {
+  const fromType = exclusiveAreaM2(houseType);
+  const exclusive = fromType ?? (typeof exclusiveM2 === 'string' && exclusiveAreaClass(exclusiveM2) !== null
+    ? exclusiveAreaM2(exclusiveM2) : null);
+  const cls = exclusive !== null ? exclusiveAreaClass(exclusive)
+    : Number.isSafeInteger(areaClass) && areaClass >= 1 ? areaClass : null;
+  const primary = exclusive !== null ? `${cls}㎡형 · 전용 ${exclusive}㎡` : cls !== null ? `${cls}㎡형` : '전용면적 미확인';
+  const supplyText = supplyLabel(supplyM2);
+  return { areaClass: cls, exclusiveM2: exclusive, primary, supply: supplyText === '면적 미확인' ? null : `공급 ${supplyText}` };
+}
+
+export function areaMarkup(houseType, options = {}, { supplyFallback = false } = {}) {
+  const area = houseTypeArea(houseType, options);
+  const supply = area.supply ?? (supplyFallback ? '공급 미확인' : null);
+  return `<span class="area-primary">${esc(area.primary)}</span>${supply ? `<small class="area-supply">${esc(supply)}</small>` : ''}`;
+}
+
+export function areaClassRangeLabel(range) {
+  const min = range?.min, max = range?.max;
+  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || min > max) return '평형 미확인';
+  return min === max ? `${min}㎡형` : `${min}㎡형–${max}㎡형`;
+}
+
+// Q-54: 공고에는 지역을 칩으로 항상 표시한다. 확인된 지역 코드명 > 주소 기준 > 미확인 순서다.
+// 주소 기준 값은 표시 전용이며 지역 판정·필터·비교 지역에는 쓰지 않는다.
+export function regionChipInfo(notice) {
+  const verified = typeof notice?.regionName === 'string' && notice.regionName.trim()
+    && (notice.checks?.region === undefined || notice.checks.region === 'verified');
+  if (verified) return { kind: 'verified', name: notice.regionName.trim() };
+  if (typeof notice?.addressRegion === 'string' && notice.addressRegion.trim()) {
+    return { kind: 'address', name: notice.addressRegion.trim() };
+  }
+  return { kind: 'unknown', name: '지역 미확인' };
+}
+
+export function regionChip(notice) {
+  const { kind, name } = regionChipInfo(notice);
+  if (kind === 'address') {
+    return `<span class="region-chip region-chip-address" title="공고 주소에서 읽은 표시입니다. 공식 지역 코드는 확인하지 못했습니다.">${icon('map-pin')}<span>${esc(name)}</span><small>주소 기준</small></span>`;
+  }
+  return `<span class="region-chip region-chip-${kind}">${icon(kind === 'verified' ? 'map-pin' : 'circle-help')}<span>${esc(name)}</span></span>`;
 }
 
 export function supplyAreaRefLabel(item, { legacy = false } = {}) {

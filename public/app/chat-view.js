@@ -13,6 +13,9 @@ import {
   errorText,
   won,
   groupModelsByAreaClass,
+  areaClassRangeLabel,
+  houseTypeArea,
+  regionChip,
 } from './display.js';
 
 const AGENT_POLL_MS = 2500;
@@ -48,8 +51,10 @@ const profileProposalStatusStyles = {
 const profileFieldLabels = {
   region_codes: '희망 시·군·구',
   budget_max_won: '최대 예산',
-  supply_area_min_m2: '공급면적 최소',
-  supply_area_max_m2: '공급면적 최대',
+  exclusive_area_class_min: '희망 평형 최소(전용)',
+  exclusive_area_class_max: '희망 평형 최대(전용)',
+  supply_area_min_m2: '이전 기준 공급면적 최소',
+  supply_area_max_m2: '이전 기준 공급면적 최대',
   move_in_start_month: '입주 시작월',
   move_in_end_month: '입주 종료월',
 };
@@ -205,7 +210,7 @@ function lookupCardMarkup(notice, selectedKey) {
         <span>주택관리번호 <span class="code">${esc(notice.houseManageNo)}</span></span>
       </span>
       <span class="lookup-edition-meta">
-        <span>${icon('map-pin')}${esc(notice.regionName ?? '지역 미확인')}</span>
+        ${regionChip(notice)}
         <span>${icon('calendar-days')}${esc(scheduleSummary)}</span>
         <span>${esc(modelNote)}</span>
       </span>
@@ -366,11 +371,24 @@ function formatRegionList(codes, regionLabels) {
     .join('');
 }
 
+function legacyAreaNotice(area) {
+  const unit = area?.unit === 'pyeong' ? '평' : '㎡';
+  const range = area?.min && area?.max ? ` ${area.min}–${area.max}${unit}` : '';
+  return `이전 기준(공급면적${range})으로 만든 희망 면적입니다. 이 조건은 적용하지 않으니 희망 평형(전용 ㎡형)으로 다시 입력해 주세요.`;
+}
+
+// 같은 단지의 여러 분석을 '59㎡형 · 059.9314B'(평형·주택형)로 구분한다.
+function analysisAreaLine(a) {
+  const area = houseTypeArea(a?.houseType, { areaClass: a?.areaClass });
+  return area.areaClass !== null ? `${area.areaClass}㎡형 · ${a.houseType}` : `주택형 ${a.houseType}`;
+}
+
 function formatProfilePatchValue(key, value) {
   if (value === null || value === undefined) return '해제';
   if (key === 'region_codes' && Array.isArray(value)) return value.join(', ');
   if (key === 'budget_max_won') return formatBudgetWon(String(value));
-  if (key === 'supply_area_min_m2' || key === 'supply_area_max_m2') return `${value}㎡`;
+  if (key === 'exclusive_area_class_min' || key === 'exclusive_area_class_max') return `${value}㎡형`;
+  if (key === 'supply_area_min_m2' || key === 'supply_area_max_m2') return `공급 ${value}㎡(이전 기준)`;
   return String(value);
 }
 
@@ -390,7 +408,7 @@ function renderSearchSummaryNotice(notice, group) {
     <div class="chat-summary-notice-meta">
       <span>공고일 ${esc(dateText(notice.edition))}</span>
       <span>공고번호 <span class="code">${esc(notice.noticeNo)}</span></span>
-      <span>${esc(notice.regionName || notice.regionCode || '지역 미확인')}</span>
+      ${regionChip({ regionName: notice.regionName || (notice.regionCode ? `지역 코드 ${notice.regionCode}` : null), addressRegion: notice.addressRegion })}
     </div>
     <div class="chat-summary-notice-foot">
       <span>${esc(formatPriceRange(notice.minSubtotalWon, notice.maxSubtotalWon))} · ${esc(roomLine)}</span>
@@ -502,23 +520,18 @@ function renderSearchEditForm(reply, s) {
       <span class="small muted" data-chat-edit-budget-preview>${esc(budgetPreview)}</span>
     </div>
 
+    ${draft.legacyArea ? `<p class="hold-note" role="status">${esc(legacyAreaNotice(draft.legacyArea))}</p>` : ''}
     <div class="chat-edit-row">
       <div class="chat-edit-field">
-        <label class="chat-edit-label" for="chat-edit-area-min">공급면적 최소 (선택)</label>
-        <input id="chat-edit-area-min" name="supplyAreaMin" type="text" inputmode="decimal" maxlength="24" placeholder="예: 80" value="${esc(draft.supplyAreaMin)}" autocomplete="off"${busy ? ' disabled' : ''}>
+        <label class="chat-edit-label" for="chat-edit-area-min">희망 평형 최소 (선택, 전용 ㎡형)</label>
+        <input id="chat-edit-area-min" name="areaClassMin" type="text" inputmode="numeric" maxlength="3" placeholder="예: 59" value="${esc(draft.areaClassMin)}" autocomplete="off"${busy ? ' disabled' : ''}>
       </div>
       <div class="chat-edit-field">
-        <label class="chat-edit-label" for="chat-edit-area-max">공급면적 최대 (선택)</label>
-        <input id="chat-edit-area-max" name="supplyAreaMax" type="text" inputmode="decimal" maxlength="24" placeholder="예: 90" value="${esc(draft.supplyAreaMax)}" autocomplete="off"${busy ? ' disabled' : ''}>
-      </div>
-      <div class="chat-edit-field chat-edit-unit">
-        <label class="chat-edit-label" for="chat-edit-area-unit">단위</label>
-        <select id="chat-edit-area-unit" name="supplyAreaUnit"${busy ? ' disabled' : ''}>
-          <option value="m2"${draft.supplyAreaUnit === 'm2' ? ' selected' : ''}>㎡</option>
-          <option value="pyeong"${draft.supplyAreaUnit === 'pyeong' ? ' selected' : ''}>평</option>
-        </select>
+        <label class="chat-edit-label" for="chat-edit-area-max">희망 평형 최대 (선택, 전용 ㎡형)</label>
+        <input id="chat-edit-area-max" name="areaClassMax" type="text" inputmode="numeric" maxlength="3" placeholder="예: 84" value="${esc(draft.areaClassMax)}" autocomplete="off"${busy ? ' disabled' : ''}>
       </div>
     </div>
+    <p class="small muted">주택형의 주거전용면적 정수부(평형)로 찾고 양 끝 평형을 포함합니다. 공급면적은 결과에 부가 정보로 표시합니다.</p>
 
     <div class="chat-edit-row">
       <div class="chat-edit-field">
@@ -553,9 +566,13 @@ function renderSearchProposalCard(reply, s) {
   const status = sp.status ?? 'pending';
   const busy = s.decisionBusyReplyId === reply.id;
   const editing = status === 'pending' && s.editingReplyId === reply.id && Boolean(s.editDraft);
-  const areaText = cond.supplyArea
-    ? `${cond.supplyArea.min}–${cond.supplyArea.max}${cond.supplyArea.unit === 'pyeong' ? '평' : '㎡'}`
-    : '지정 안 함';
+  // Q-53: 이전 공급면적 범위로 만든 카드는 읽을 수 있게 두되 그대로 실행하지 않는다(조건 수정 필요).
+  const legacyArea = cond.supplyArea && !cond.exclusiveArea ? cond.supplyArea : null;
+  const areaText = cond.exclusiveArea
+    ? `전용 ${areaClassRangeLabel(cond.exclusiveArea)}`
+    : legacyArea
+      ? legacyAreaNotice(legacyArea)
+      : '지정 안 함';
   const moveInText = cond.moveIn ? `${cond.moveIn.start}–${cond.moveIn.end}` : '지정 안 함';
   const titleText = status === 'pending' ? '이 조건으로 공고를 찾을까요?' : '탐색 조건 확인 카드';
 
@@ -578,8 +595,8 @@ function renderSearchProposalCard(reply, s) {
                 <dd>${esc(formatBudgetWon(cond.budgetMaxWon))} <span class="small muted">(분양가+필수 옵션 기준 · 세금·금융비용 별도)</span></dd>
               </div>
               <div>
-                <dt>공급면적 (선택)</dt>
-                <dd>${esc(areaText)}</dd>
+                <dt>희망 면적 (선택)</dt>
+                <dd${legacyArea ? ' class="hold-note"' : ''}>${esc(areaText)}</dd>
               </div>
               <div>
                 <dt>입주 시기 (선택)</dt>
@@ -594,8 +611,10 @@ function renderSearchProposalCard(reply, s) {
             ${
               status === 'pending'
                 ? `<div class="chat-proposal-actions">
-                    <button type="button" class="action primary compact" data-chat-agent="confirm-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>${busy && s.decisionBusyAction === 'confirm' ? '검색 실행 중' : '이 조건으로 공고 찾기'}</button>
-                    <button type="button" class="action secondary compact" data-chat-agent="edit-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>조건 수정</button>
+                    ${legacyArea
+                      ? `<button type="button" class="action primary compact" data-chat-agent="edit-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>희망 평형으로 다시 입력</button>`
+                      : `<button type="button" class="action primary compact" data-chat-agent="confirm-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>${busy && s.decisionBusyAction === 'confirm' ? '검색 실행 중' : '이 조건으로 공고 찾기'}</button>
+                    <button type="button" class="action secondary compact" data-chat-agent="edit-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>조건 수정</button>`}
                     <button type="button" class="action secondary compact" data-chat-agent="reject-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>${busy && s.decisionBusyAction === 'reject' ? '처리 중' : '거절'}</button>
                     <button type="button" class="text-button" data-chat-agent="cancel-search" data-reply-id="${esc(reply.id)}"${busy ? ' disabled' : ''}>취소</button>
                   </div>`
@@ -724,7 +743,7 @@ function timelineItemMarkup(item) {
   const details = [
     a.noticeNo ? `공고 ${a.noticeNo}` : null,
     a.edition ? `공고일 ${dateText(a.edition)}` : null,
-    a.houseType ? `주택형 ${a.houseType}` : a.modelNo ? `모델 ${a.modelNo}` : null,
+    a.houseType ? analysisAreaLine(a) : a.modelNo ? `모델 ${a.modelNo}` : null,
   ].filter(Boolean);
   return `<article class="chat-analysis-card" aria-label="연결된 분석">
     <div class="chat-analysis-top">
@@ -824,7 +843,7 @@ function chatDetailMarkup(s) {
                       return `<div class="chat-linked-row">
                         <div class="chat-linked-copy">
                           <strong>${esc(a.title)}</strong>
-                          <small>${esc([a.noticeNo ? `공고 ${a.noticeNo}` : null, a.houseType || (a.modelNo ? `모델 ${a.modelNo}` : null)].filter(Boolean).join(' · ') || '상세 확인')}</small>
+                          <small>${esc([a.houseType ? analysisAreaLine(a) : a.modelNo ? `모델 ${a.modelNo}` : null, a.noticeNo ? `공고 ${a.noticeNo}` : null].filter(Boolean).join(' · ') || '상세 확인')}</small>
                         </div>
                         <div class="chat-linked-actions">
                           ${analysisStatusBadge(a)}
@@ -1058,9 +1077,10 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     s.editDraft = {
       regionCodes: [...(cond.regionCodes ?? [])],
       budgetMaxWon: String(cond.budgetMaxWon ?? ''),
-      supplyAreaMin: cond.supplyArea?.min ? String(cond.supplyArea.min) : '',
-      supplyAreaMax: cond.supplyArea?.max ? String(cond.supplyArea.max) : '',
-      supplyAreaUnit: cond.supplyArea?.unit === 'pyeong' ? 'pyeong' : 'm2',
+      areaClassMin: Number.isSafeInteger(cond.exclusiveArea?.min) ? String(cond.exclusiveArea.min) : '',
+      areaClassMax: Number.isSafeInteger(cond.exclusiveArea?.max) ? String(cond.exclusiveArea.max) : '',
+      // 이전 공급면적 값은 평형으로 옮기지 않고 안내만 한다.
+      legacyArea: cond.supplyArea && !cond.exclusiveArea ? cond.supplyArea : null,
       moveInStart: cond.moveIn?.start ? String(cond.moveIn.start) : '',
       moveInEnd: cond.moveIn?.end ? String(cond.moveIn.end) : '',
       includeClosed: Boolean(cond.includeClosed),
@@ -1136,16 +1156,16 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       budgetMaxWon: budget,
       includeClosed: Boolean(draft.includeClosed),
     };
-    const areaMin = draft.supplyAreaMin.trim();
-    const areaMax = draft.supplyAreaMax.trim();
-    const areaPattern = /^(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$/;
+    const areaMin = draft.areaClassMin.trim();
+    const areaMax = draft.areaClassMax.trim();
+    const areaPattern = /^[1-9][0-9]{0,2}$/;
     if (areaMin || areaMax) {
       if (!areaMin || !areaMax || !areaPattern.test(areaMin) || !areaPattern.test(areaMax) || Number(areaMin) > Number(areaMax)) {
-        s.editError = '공급면적은 최소·최대 모두 양수로 입력하고 최소값이 최대값 이하여야 합니다.';
+        s.editError = '희망 평형은 최소·최대 모두 1~999 사이의 정수 ㎡형으로 입력하고 최소값이 최대값 이하여야 합니다.';
         render();
         return;
       }
-      conditions.supplyArea = { min: areaMin, max: areaMax, unit: draft.supplyAreaUnit === 'pyeong' ? 'pyeong' : 'm2' };
+      conditions.exclusiveArea = { basis: 'exclusive_area_class', min: Number(areaMin), max: Number(areaMax) };
     }
     const moveStart = draft.moveInStart.trim();
     const moveEnd = draft.moveInEnd.trim();
@@ -1465,7 +1485,6 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     } else if (s.editDraft && event.target.closest('[data-chat-edit-form]')) {
       const { name, value, checked } = event.target;
       if (name === 'addRegion') s.editDraft.selectedAddRegion = value;
-      else if (name === 'supplyAreaUnit') s.editDraft.supplyAreaUnit = value === 'pyeong' ? 'pyeong' : 'm2';
       else if (name === 'includeClosed') s.editDraft.includeClosed = Boolean(checked);
     }
   });
@@ -1491,8 +1510,8 @@ export function createChatView({ root, render, announce, user, navigate, openAut
             ? formatBudgetWon(value.trim())
             : '원 단위 정수로 입력하세요.';
         }
-      } else if (name === 'supplyAreaMin') s.editDraft.supplyAreaMin = value;
-      else if (name === 'supplyAreaMax') s.editDraft.supplyAreaMax = value;
+      } else if (name === 'areaClassMin') s.editDraft.areaClassMin = value;
+      else if (name === 'areaClassMax') s.editDraft.areaClassMax = value;
       else if (name === 'moveInStart') s.editDraft.moveInStart = value;
       else if (name === 'moveInEnd') s.editDraft.moveInEnd = value;
       if (s.editError) s.editError = '';

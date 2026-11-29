@@ -29,7 +29,7 @@ print(json.dumps(index))
   assert.equal(run.status, 0, run.stderr);
   const index = JSON.parse(run.stdout);
   const input = { regionCodes: ['11991'], budgetMaxWon: '710000000',
-    supplyArea: { min: '112.4', max: '112.4', unit: 'm2' }, moveIn: { start: '2028-12', end: '2029-01' } };
+    exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 84 }, moveIn: { start: '2028-12', end: '2029-01' } };
   const conditions = parseNoticeSearchConditions(input);
   assert.ok(conditions);
   const result = evaluateNoticeSearch(index, conditions, '2026-10-06');

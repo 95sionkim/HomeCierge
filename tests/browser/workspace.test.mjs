@@ -561,7 +561,7 @@ for (const width of [1440, 390]) {
       await p.getByRole('region', { name: '분양권 단지별 통계' }).waitFor();
       assert.equal(await p.locator('.chart-series').last().locator('strong').innerText(), '4억 500만 원');
       assert.equal(await p.locator('[data-trade-kind=presale_right]').evaluate(e => e === document.activeElement), true);
-      assert.equal(await p.locator('.price-panel details[open]').count(), 1);
+      assert.equal(await p.locator('.price-panel .evidence-disclosure[open]').count(), 1);
       await p.getByRole('link', {name: '비교 결과', exact:true}).press('ArrowRight');
       await p.locator('.fund-total').waitFor();
       assert.equal(await p.locator('.analysis-tabs a[aria-current]').evaluate(e => e === document.activeElement), true);
@@ -645,6 +645,7 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     const query={select(){return this;},eq(){return this;},not(){return this;},order(){return this;},abortSignal(){return this;},
       limit:async()=>({data:[]}), maybeSingle:async()=>({data:window.testProfile})};
     globalThis.supabase={createClient:()=>({auth,from:()=>query,rpc:async(name,args)=>{
+      if(name==='list_recent_analyses') return {data:[],error:null};
       window.confirmations.push({name,args});window.testProfile={revision:1,commute_destination:args.p_destination};
       return {error:null};}})};
   },owner);
@@ -1083,3 +1084,103 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     await context.close();
   }
 });
+
+// Q-53·Q-54: 공고 지역 칩(확인·주소 기준·미확인), 단지명 최근 분석 제목과 평형·주택형 보조 줄, 주거전용면적 주 표시(합성 자료).
+for (const width of [1440, 390]) {
+  test(`region chips, complex-name recent analyses with area-class sub line and exclusive-area display at ${width}px`, async () => {
+    const owner = 'c2000000-0000-4000-8000-000000000001';
+    const analyses = [
+      { analysisId: 'c2000000-0000-4000-8000-000000000011', runId: 'c2000000-0000-4000-8000-000000000012',
+        title: '합성 청량 하이루체', status: 'completed', updatedAt: '2026-11-28T02:00:00Z',
+        modelNo: '01', houseType: ' 059.9314B ', areaClass: 59 },
+      { analysisId: 'c2000000-0000-4000-8000-000000000021', runId: 'c2000000-0000-4000-8000-000000000022',
+        title: '합성 청량 하이루체', status: 'completed', updatedAt: '2026-11-28T01:00:00Z',
+        modelNo: '03', houseType: '084.9811C', areaClass: 84 },
+      { analysisId: 'c2000000-0000-4000-8000-000000000031', runId: 'c2000000-0000-4000-8000-000000000032',
+        title: '공고 9900000301 · 주택형 02', status: 'completed', updatedAt: '2026-11-27T01:00:00Z',
+        modelNo: '02', houseType: null, areaClass: null },
+    ];
+    const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+    await ctx.addInitScript(({ owner, analyses }) => {
+      window.rpcCalls = [];
+      const auth = { getSession: async () => ({ data: { session: { user: { id: owner, email: 'reader@example.invalid' }, access_token: 'SYNTHETIC_USER' } } }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) };
+      const query = { select() { return this; }, eq() { return this; }, not() { return this; }, order() { return this; },
+        abortSignal() { return this; }, limit: async () => ({ data: [] }), maybeSingle: async () => ({ data: null }) };
+      globalThis.supabase = { createClient: () => ({ auth, from: () => query, rpc: async (name, args) => {
+        window.rpcCalls.push({ name, args });
+        return name === 'list_recent_analyses' ? { data: analyses, error: null } : { data: null, error: { code: '42883' } };
+      } }) };
+    }, { owner, analyses });
+    const notice = (no, title, region) => ({
+      houseManageNo: no, noticeNo: no, edition: '2026-11-20', title, kind: 'new_sale', sourceIds: ['applyhome_apt'],
+      parentRegionCode: null, application: { start: '2026-11-25', end: '2026-11-27' }, applicationSegments: null,
+      applicationStatus: 'upcoming', reasonCodes: [], ...region,
+      checks: { schedule: 'verified', kind: 'verified', region: region.regionCode ? 'verified' : 'unverified', models: 'listed' },
+      models: [{ modelNo: '01', houseType: '059.9314B', selectionBlockers: region.regionCode ? [] : ['region_unverified'], analysisInput: null }],
+    });
+    const directory = {
+      contractVersion: 'notice-directory/v1', dataOrigin: 'collected', asOf: '2026-11-22', observedAt: '2026-11-22T01:00:00Z',
+      publicationWindow: { start: '2026-10-22', end: '2026-11-22' }, counts: { open: 0, upcoming: 3, closed: 0, unknown: 0 },
+      zeroStatus: { open: 'confirmed_zero', upcoming: 'not_zero', closed: 'confirmed_zero', unknown: 'confirmed_zero' },
+      coverage: { sources: [{ source: 'applyhome_apt', status: 'complete' }] }, scopeIssues: [], page: { offset: 0, limit: 50, nextCursor: null },
+      notices: [
+        notice('9900000301', '합성 확인 지역 공고', { regionCode: '11230', regionName: '서울특별시 동대문구', addressRegion: null }),
+        notice('9900000302', '합성 주소 기준 공고', { regionCode: null, regionName: null, addressRegion: '경기도 화성시' }),
+        notice('9900000303', '합성 지역 미확인 공고', { regionCode: null, regionName: null, addressRegion: null }),
+      ],
+    };
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/api/v1/notices') return route.fulfill({ json: directory });
+      return route.continue();
+    });
+    try {
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto(origin + '/#notices');
+      const card = (title) => page.locator('button.notice-card').filter({ hasText: title });
+      await card('합성 주소 기준 공고').waitFor();
+      const verified = card('합성 확인 지역 공고').locator('.region-chip');
+      assert.equal(await verified.getAttribute('class'), 'region-chip region-chip-verified');
+      assert.equal((await verified.innerText()).trim(), '서울특별시 동대문구');
+      const address = card('합성 주소 기준 공고').locator('.region-chip');
+      assert.equal(await address.getAttribute('class'), 'region-chip region-chip-address');
+      assert.match(await address.innerText(), /경기도 화성시\s*주소 기준/);
+      const unknown = card('합성 지역 미확인 공고').locator('.region-chip');
+      assert.equal(await unknown.getAttribute('class'), 'region-chip region-chip-unknown');
+      assert.equal((await unknown.innerText()).trim(), '지역 미확인');
+
+      // 공고 상세의 소재지도 같은 칩이며, 주택형은 평형·전용면적을 주 표시로 보인다.
+      await card('합성 주소 기준 공고').click();
+      const dialog = page.getByRole('dialog');
+      assert.match(await dialog.locator('.detail-list .region-chip').innerText(), /경기도 화성시\s*주소 기준/);
+      assert.equal((await dialog.locator('.model-option-area').first().innerText()).trim(), '59㎡형 · 전용 59.9314㎡');
+      await page.keyboard.press('Escape');
+
+      // 최근 분석은 단지명 제목 아래 평형·주택형 보조 줄로 같은 단지의 분석을 구분한다(바깥 공백 무시).
+      if (width >= 1024) {
+        const rail = page.locator('.rail-history');
+        await rail.getByText('59㎡형 · 059.9314B').waitFor();
+        const links = await rail.locator('.rail-history-link').allInnerTexts();
+        assert.deepEqual(links.map((x) => x.replace(/\s+/g, ' ').trim()), [
+          '합성 청량 하이루체 59㎡형 · 059.9314B',
+          '합성 청량 하이루체 84㎡형 · 084.9811C',
+          '공고 9900000301 · 주택형 02 모델 02',
+        ]);
+      }
+      await page.goto(origin + '/#analyses');
+      const items = page.locator('.history-item');
+      await items.first().waitFor();
+      assert.equal((await items.nth(0).locator('.history-area').innerText()).trim(), '59㎡형 · 059.9314B');
+      assert.equal((await items.nth(1).locator('.history-area').innerText()).trim(), '84㎡형 · 084.9811C');
+      assert.deepEqual(await page.evaluate(() => window.rpcCalls.filter((c) => c.name === 'list_recent_analyses').map((c) => c.args)).then((a) => a[0]), { p_limit: 30 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+}

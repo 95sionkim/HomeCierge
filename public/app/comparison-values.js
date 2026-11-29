@@ -85,8 +85,38 @@ export function reasonText(code) {
     room_model_conflict: '같은 호실이 서로 다른 주택형에 연결되어 있습니다.',
     house_type_mismatch: '공고문과 API의 주택형 표기가 일치하지 않습니다.',
     sale_price_unverified: '호실의 분양가를 확인할 수 없습니다.',
-    required_options_conflict: '필수 옵션 금액이 판본마다 다릅니다.',
-    sale_price_conflict: '호실 분양가가 판본마다 다릅니다.',
+    // 충돌 상태 자체는 원인을 말하지 않는다. 원인(구성 합계·납부 합계·판본 관계 등)은 뒤따르는 사유 코드가 말한다.
+    required_options_conflict: '필수 옵션 금액의 근거가 서로 맞지 않아 보류했습니다.',
+    sale_price_conflict: '분양가 근거가 서로 맞지 않아 보류했습니다.',
+    source_value_conflict: '같은 항목을 읽은 기록끼리 값이 달라 보류했습니다.',
+    sale_price_component_mismatch: '공급금액표의 구성 금액(대지비·건축비 등)을 더한 값이 표의 합계와 맞지 않아 분양가를 보류했습니다.',
+    sale_price_payment_mismatch: '공급금액표의 계약금·중도금·잔금을 더한 값이 분양가와 맞지 않아 보류했습니다.',
+    sale_price_uncrosschecked: '분양가를 구성 금액이나 납부 금액의 합계로 검산할 수 없어 보류했습니다.',
+    sale_price_unreadable: '공급금액표에서 분양가 칸을 읽지 못했습니다.',
+    sale_price_exceeds_api_top_amount: '공고문의 분양가가 청약홈 주택형 최고금액보다 커서 보류했습니다.',
+    notice_grand_total_mismatch: "공고의 '분양가 총액'이 분양가와 필수 옵션을 더한 값과 달라 두 금액을 보류했습니다.",
+    price_row_not_per_room: '가격표가 호실별로 나뉘어 있지 않아 호실 가격을 정할 수 없습니다.',
+    price_rows_not_per_room: '가격표가 호실별로 나뉘어 있지 않아 호실 가격을 정할 수 없습니다.',
+    room_type_column_missing: '가격표에 주택형 열이 없어 어느 주택형의 가격인지 확인할 수 없습니다.',
+    room_count_mismatch: '가격표에서 읽은 호실 수가 공급 세대수와 맞지 않아 보류했습니다.',
+    amount_unit_unverified: '가격표의 금액 단위(원·천원·만원)를 확인할 수 없습니다.',
+    amount_unit_ambiguous: '가격표에 서로 다른 금액 단위가 함께 적혀 있어 보류했습니다.',
+    price_table_continuation_unverified: '다음 쪽으로 이어진 가격표의 연결을 확인할 수 없습니다.',
+    table_scan_incomplete: '공고문 일부 쪽의 표를 끝까지 읽지 못했습니다.',
+    options_table_not_found: '공고문에서 이 호실의 옵션표나 옵션 포함 여부를 알리는 문구를 찾지 못했습니다.',
+    option_requirement_unverified: '옵션이 필수인지 선택인지 공고 문구로 확정할 수 없습니다.',
+    option_room_in_multiple_tables: '같은 호실이 여러 옵션표에 있어 적용할 옵션 금액을 정할 수 없습니다.',
+    room_not_in_options_table: '옵션표에서 이 호실을 찾지 못했습니다.',
+    option_item_duplicated: '옵션표에 같은 품목이 두 번 적혀 있어 보류했습니다.',
+    option_table_continuation_unverified: '다음 쪽으로 이어진 옵션표의 연결을 확인할 수 없습니다.',
+    required_options_uncrosschecked: '필수 옵션 금액을 합계나 납부 금액으로 검산할 수 없습니다.',
+    option_payment_mismatch: '옵션 품목 금액을 더한 값이 옵션표의 합계와 맞지 않습니다.',
+    option_amount_missing: '옵션표에서 금액을 읽지 못한 유상 품목이 있습니다.',
+    option_charge_unverified: '옵션표 품목이 유상인지 무상인지 확인할 수 없습니다.',
+    option_room_type_mismatch: '옵션표의 주택형이 가격표의 주택형과 다릅니다.',
+    free_option_with_amount: '무상으로 표시된 옵션에 금액이 적혀 있어 보류했습니다.',
+    payment_amount_mismatch: '납부 금액을 더한 값이 총액과 맞지 않습니다.',
+    payment_amount_missing: '납부 금액 중 읽지 못한 칸이 있습니다.',
     room_subtotal_unverified: '같은 판본에서 호실의 분양가와 필수 옵션을 함께 확인해야 합니다.',
     document_origin_unverified: '금액 근거로 쓰인 문서의 출처를 확인해야 합니다.',
     document_origin_conflict: '금액 근거로 쓰인 문서의 출처가 서로 일치하지 않습니다.',
@@ -156,6 +186,22 @@ export function reasonText(code) {
   return typeof code === 'string' && Object.hasOwn(labels, code) ? labels[code] : null;
 }
 
+// 가격 보류 사유를 화면 문구로 바꾼다. 'sale_price_conflict'처럼 상태만 말하는 코드 뒤에 원인 코드가 이어지면
+// (카탈로그는 상태 코드 다음에 원문 점검 사유를 붙인다) 상태 문구는 빼고 실제 원인을 말한다.
+const PRICE_STATE_REASONS = new Set([
+  'sale_price_conflict', 'sale_price_unverified', 'required_options_conflict', 'required_options_unverified',
+]);
+export function priceHoldReasonTexts(codes) {
+  const list = Array.isArray(codes) ? codes.filter((code) => typeof code === 'string') : [];
+  const explained = new Set();
+  let state = null;
+  for (const code of list) {
+    if (PRICE_STATE_REASONS.has(code)) state = code;
+    else if (state && reasonText(code)) explained.add(state);
+  }
+  return [...new Set(list.filter((code) => !explained.has(code)).map(reasonText).filter(Boolean))];
+}
+
 export function priceUnitNoun(price) {
   if (price?.unit?.kind === 'band') return '가격 구간';
   if (price?.unit?.kind === 'room') return '호실';
@@ -174,6 +220,12 @@ export function exclusiveAreaClass(value) {
   if (!match || match[1].length > 24) return null;
   const whole = Number(match[1].split('.')[0]);
   return Number.isSafeInteger(whole) && whole >= 1 ? whole : null;
+}
+
+// Q-53: 주택형 표기(바깥 공백 무시)의 주거전용면적 문자열. '059.9314B' -> '59.9314'. 평형을 정할 수 없으면 null.
+export function exclusiveAreaM2(value) {
+  if (exclusiveAreaClass(value) === null) return null;
+  return value.match(HOUSE_TYPE_AREA_RE)[1];
 }
 
 export function areaClassLabel(areaClass) {

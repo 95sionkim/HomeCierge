@@ -642,16 +642,21 @@ def execute_tool(name, arguments, context):
 
 REGION_CODE_RE = re.compile(r'^[0-9]{5}$')
 WON_INT_RE = re.compile(r'^(?:0|[1-9][0-9]{0,19})$')
-POSITIVE_AREA_RE = re.compile(r'^(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$')
+AREA_CLASS_RE = re.compile(r'^[1-9][0-9]{0,2}$')
+MAX_AREA_CLASS = 999
 MONTH_RE = re.compile(r'^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$')
+# Q-53: 희망 면적은 주거전용면적 평형(전용면적 정수부, 정수 ㎡형)이다. 이전 기준(공급면적) 키는 해제에만 쓴다.
 CHAT_PROFILE_KEYS = (
     'region_codes',
     'budget_max_won',
-    'supply_area_min_m2',
-    'supply_area_max_m2',
+    'exclusive_area_class_min',
+    'exclusive_area_class_max',
     'move_in_start_month',
     'move_in_end_month',
 )
+CHAT_PROFILE_LEGACY_CLEAR_KEYS = ('supply_area_min_m2', 'supply_area_max_m2')
+CHAT_PROFILE_CLEAR_KEYS = CHAT_PROFILE_KEYS + CHAT_PROFILE_LEGACY_CLEAR_KEYS
+AREA_CLASS_KEYS = ('exclusive_area_class_min', 'exclusive_area_class_max')
 
 _PROVINCE_ALIASES = {
     '서울': '서울특별시',
@@ -685,13 +690,6 @@ _PROVINCE_ALIASES = {
 }
 
 _TRAILING_REGION_PARTICLES_RE = re.compile(r'(?:에서|쪽|근처|주변|일대|이랑|랑|하고|와|과)$')
-
-
-def _trim_decimal_str(value):
-    text = format(value, 'f')
-    if '.' in text:
-        text = text.rstrip('0').rstrip('.')
-    return text
 
 
 def normalize_won_text(value):
@@ -737,28 +735,22 @@ def normalize_won_text(value):
     return None
 
 
-def normalize_area_value(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        value = str(value)
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip()
-    if not cleaned or len(cleaned) > 24 or not POSITIVE_AREA_RE.fullmatch(cleaned):
-        return None
-    dec = Decimal(cleaned)
-    if dec <= 0:
-        return None
-    return _trim_decimal_str(dec)
+def normalize_area_class(value, allow_text=False):
+    """평형(주거전용면적 정수부)은 1~999 정수 ㎡형이다. 소수·평·공급면적 값은 평형으로 환산하지 않는다."""
+    if type(value) is int:
+        return value if 1 <= value <= MAX_AREA_CLASS else None
+    if allow_text and isinstance(value, str) and AREA_CLASS_RE.fullmatch(value.strip()):
+        return int(value.strip())
+    return None
 
 
-def normalize_supply_area_range(min_val, max_val, unit='m2'):
-    if unit not in ('m2', 'pyeong'):
+def normalize_area_class_range(min_val, max_val, allow_text=False):
+    """양 끝 평형을 포함하는 희망 평형 범위. 예: {'basis': 'exclusive_area_class', 'min': 59, 'max': 84}"""
+    low = normalize_area_class(min_val, allow_text)
+    high = normalize_area_class(max_val, allow_text)
+    if low is None or high is None or low > high:
         return None
-    low = normalize_area_value(min_val)
-    high = normalize_area_value(max_val)
-    if low is None or high is None or Decimal(low) > Decimal(high):
-        return None
-    return {'min': low, 'max': high, 'unit': unit}
+    return {'basis': 'exclusive_area_class', 'min': low, 'max': high}
 
 
 def normalize_move_in_range(start_month, end_month):
@@ -864,7 +856,10 @@ def normalize_chat_search_proposal(raw, regions_catalog):
     """탐색 조건 제안 객체를 공식 지역 목록·원 단위 예산·선택 조건 규칙에 따라 정규화한다."""
     if not isinstance(raw, dict):
         return None, ['invalid_search_proposal']
-    allowed = {'regionCodes', 'budgetMaxWon', 'supplyArea', 'moveIn', 'includeClosed'}
+    # Q-53: 이전 공급면적 범위(supplyArea)는 새 확인 카드로 받지 않으며 평형으로 환산하지 않는다.
+    if 'supplyArea' in raw:
+        return None, ['legacy_supply_area_basis']
+    allowed = {'regionCodes', 'budgetMaxWon', 'exclusiveArea', 'moveIn', 'includeClosed'}
     if not set(raw.keys()).issubset(allowed):
         return None, ['invalid_search_proposal_keys']
 
@@ -902,14 +897,15 @@ def normalize_chat_search_proposal(raw, regions_catalog):
         'includeClosed': include_closed,
     }
 
-    if raw.get('supplyArea') is not None:
-        sa = raw['supplyArea']
-        if not isinstance(sa, dict) or set(sa.keys()) != {'min', 'max', 'unit'}:
-            return None, ['invalid_supply_area']
-        area = normalize_supply_area_range(sa.get('min'), sa.get('max'), sa.get('unit'))
+    if raw.get('exclusiveArea') is not None:
+        ea = raw['exclusiveArea']
+        if (not isinstance(ea, dict) or set(ea.keys()) != {'basis', 'min', 'max'}
+                or ea.get('basis') != 'exclusive_area_class'):
+            return None, ['invalid_exclusive_area']
+        area = normalize_area_class_range(ea.get('min'), ea.get('max'))
         if area is None:
-            return None, ['invalid_supply_area']
-        normalized['supplyArea'] = area
+            return None, ['invalid_exclusive_area']
+        normalized['exclusiveArea'] = area
 
     if raw.get('moveIn') is not None:
         mi = raw['moveIn']
@@ -938,7 +934,7 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
     patch = {}
     if 'patch' in raw and isinstance(raw.get('patch'), dict):
         raw_patch = raw['patch']
-        if not raw_patch or not set(raw_patch.keys()).issubset(set(CHAT_PROFILE_KEYS)):
+        if not raw_patch or not set(raw_patch.keys()).issubset(set(CHAT_PROFILE_CLEAR_KEYS)):
             return None, ['invalid_profile_patch']
         patch = copy.deepcopy(raw_patch)
     elif 'set' in raw and 'clear' in raw:
@@ -946,11 +942,13 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
         raw_clear = raw.get('clear')
         if not isinstance(raw_set, dict) or not isinstance(raw_clear, list):
             return None, ['invalid_profile_patch']
-        if not set(raw_set.keys()).issubset(set(CHAT_PROFILE_KEYS)):
+        if any(key in raw_set and raw_set[key] is not None for key in CHAT_PROFILE_LEGACY_CLEAR_KEYS):
+            return None, ['legacy_supply_area_basis']
+        if not set(raw_set.keys()).issubset(set(CHAT_PROFILE_CLEAR_KEYS)):
             return None, ['invalid_profile_patch']
         clear_keys = set()
         for key in raw_clear:
-            if not isinstance(key, str) or key not in CHAT_PROFILE_KEYS or key in clear_keys:
+            if not isinstance(key, str) or key not in CHAT_PROFILE_CLEAR_KEYS or key in clear_keys:
                 return None, ['invalid_profile_patch']
             clear_keys.add(key)
         for key, val in raw_set.items():
@@ -995,16 +993,27 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
                 return None, ['invalid_profile_budget']
             normalized_patch['budget_max_won'] = won
 
-    for key in ('supply_area_min_m2', 'supply_area_max_m2'):
-        if key in patch:
-            val = patch[key]
-            if val is None:
-                normalized_patch[key] = None
-            else:
-                area = normalize_area_value(val)
-                if area is None:
-                    return None, ['invalid_profile_area']
-                normalized_patch[key] = area
+    # Q-53: 희망 평형은 두 키를 함께 정하거나 함께 비운다(DB 패치 쌍 규칙과 같다).
+    if any(key in patch for key in AREA_CLASS_KEYS):
+        if not all(key in patch for key in AREA_CLASS_KEYS):
+            return None, ['invalid_profile_area_pair']
+        low, high = patch['exclusive_area_class_min'], patch['exclusive_area_class_max']
+        if low is None and high is None:
+            normalized_patch['exclusive_area_class_min'] = None
+            normalized_patch['exclusive_area_class_max'] = None
+        else:
+            area = normalize_area_class_range(low, high)
+            if area is None:
+                return None, ['invalid_profile_area']
+            normalized_patch['exclusive_area_class_min'] = area['min']
+            normalized_patch['exclusive_area_class_max'] = area['max']
+
+    # 이전 기준(공급면적) 저장값은 새로 정하지 않고 한 쌍으로 비우는 것만 허용한다. 평형으로 환산하지 않는다.
+    if any(key in patch for key in CHAT_PROFILE_LEGACY_CLEAR_KEYS):
+        if any(patch.get(key) is not None for key in CHAT_PROFILE_LEGACY_CLEAR_KEYS):
+            return None, ['legacy_supply_area_basis']
+        for key in CHAT_PROFILE_LEGACY_CLEAR_KEYS:
+            normalized_patch[key] = None
 
     for key in ('move_in_start_month', 'move_in_end_month'):
         if key in patch:
@@ -1027,9 +1036,8 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
                 changed = True
         else:
             old_val = base.get(key)
-            if key in ('supply_area_min_m2', 'supply_area_max_m2'):
-                old_norm = normalize_area_value(old_val) if old_val is not None else None
-                if old_norm != val:
+            if key in AREA_CLASS_KEYS:
+                if normalize_area_class(old_val) != val:
                     changed = True
             elif key == 'region_codes':
                 old_sorted = sorted(set(old_val)) if isinstance(old_val, list) else None
@@ -1043,11 +1051,13 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
     if current_conditions is not None and not changed:
         return None, ['profile_proposal_unchanged']
 
-    has_min = merged.get('supply_area_min_m2') is not None
-    has_max = merged.get('supply_area_max_m2') is not None
+    has_min = merged.get('exclusive_area_class_min') is not None
+    has_max = merged.get('exclusive_area_class_max') is not None
     if has_min != has_max:
         return None, ['invalid_profile_area_pair']
-    if has_min and Decimal(normalize_area_value(merged['supply_area_min_m2'])) > Decimal(normalize_area_value(merged['supply_area_max_m2'])):
+    if has_min and (normalize_area_class(merged['exclusive_area_class_min']) is None
+                    or normalize_area_class(merged['exclusive_area_class_max']) is None
+                    or merged['exclusive_area_class_min'] > merged['exclusive_area_class_max']):
         return None, ['invalid_profile_area_pair']
 
     has_start = merged.get('move_in_start_month') is not None
@@ -1102,14 +1112,14 @@ CHAT_TOOL_SCHEMAS = [
     {
         'type': 'function',
         'name': 'extract_search_conditions',
-        'description': '사용자 말에서 희망 지역(공식 5자리 코드)·최대 예산(원)·선택 공급면적·입주 시기를 추출·검증합니다. 검색을 실행하지 않고 확인 카드용 초안 또는 확인 질문을 반환합니다.',
+        'description': '사용자 말에서 희망 지역(공식 5자리 코드)·최대 예산(원)·선택 희망 평형(주거전용면적 정수부, ㎡형)·입주 시기를 추출·검증합니다. 검색을 실행하지 않고 확인 카드용 초안 또는 확인 질문을 반환합니다.',
         'strict': True,
         'parameters': {
             'type': 'object',
             'additionalProperties': False,
             'required': [
-                'regionQueries', 'budgetMaxWon', 'supplyAreaMin', 'supplyAreaMax',
-                'supplyAreaUnit', 'areaBasis', 'moveInStart', 'moveInEnd', 'includeClosed',
+                'regionQueries', 'budgetMaxWon', 'areaClassMin', 'areaClassMax',
+                'areaBasis', 'moveInStart', 'moveInEnd', 'includeClosed',
             ],
             'properties': {
                 'regionQueries': {
@@ -1121,10 +1131,19 @@ CHAT_TOOL_SCHEMAS = [
                     'anyOf': [{'type': 'null'}, {'type': 'string'}],
                     'description': '최대 예산(원 단위 정수 문자열 또는 한국어 금액 표현). 없으면 null',
                 },
-                'supplyAreaMin': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                'supplyAreaMax': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                'supplyAreaUnit': {'anyOf': [{'type': 'null'}, {'type': 'string', 'enum': ['m2', 'pyeong']}]},
-                'areaBasis': {'type': 'string', 'enum': ['supply', 'exclusive', 'unspecified']},
+                'areaClassMin': {
+                    'anyOf': [{'type': 'null'}, {'type': 'integer'}],
+                    'description': '희망 평형 최소(주거전용면적 정수부, ㎡형). 예: 59. 없으면 null',
+                },
+                'areaClassMax': {
+                    'anyOf': [{'type': 'null'}, {'type': 'integer'}],
+                    'description': '희망 평형 최대(주거전용면적 정수부, ㎡형). 예: 84. 없으면 null',
+                },
+                'areaBasis': {
+                    'type': 'string',
+                    'enum': ['exclusive_area_class', 'supply', 'pyeong', 'unspecified'],
+                    'description': '사용자가 ㎡·㎡형·전용면적으로 말했으면 exclusive_area_class, 공급면적이면 supply, 평 단위면 pyeong',
+                },
                 'moveInStart': {'anyOf': [{'type': 'null'}, {'type': 'string'}], 'description': 'YYYY-MM 또는 null'},
                 'moveInEnd': {'anyOf': [{'type': 'null'}, {'type': 'string'}], 'description': 'YYYY-MM 또는 null'},
                 'includeClosed': {'type': 'boolean'},
@@ -1140,7 +1159,7 @@ CHAT_TOOL_SCHEMAS = [
             'type': 'object',
             'additionalProperties': False,
             'required': [
-                'regionQueries', 'budgetMaxWon', 'supplyAreaMinM2', 'supplyAreaMaxM2',
+                'regionQueries', 'budgetMaxWon', 'areaClassMin', 'areaClassMax',
                 'moveInStartMonth', 'moveInEndMonth', 'clearKeys', 'reason',
             ],
             'properties': {
@@ -1148,13 +1167,13 @@ CHAT_TOOL_SCHEMAS = [
                     'anyOf': [{'type': 'null'}, {'type': 'array', 'items': {'type': 'string'}}],
                 },
                 'budgetMaxWon': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                'supplyAreaMinM2': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                'supplyAreaMaxM2': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
+                'areaClassMin': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
+                'areaClassMax': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
                 'moveInStartMonth': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                 'moveInEndMonth': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                 'clearKeys': {
                     'type': 'array',
-                    'items': {'type': 'string', 'enum': list(CHAT_PROFILE_KEYS)},
+                    'items': {'type': 'string', 'enum': list(CHAT_PROFILE_CLEAR_KEYS)},
                 },
                 'reason': {'type': 'string'},
             },
@@ -1288,20 +1307,19 @@ def _tool_extract_search_conditions(arguments, context):
     budget_won = normalize_won_text(raw_budget) if raw_budget is not None else None
     budget_invalid = raw_budget is not None and budget_won is None
 
+    # Q-53: 희망 면적은 주거전용면적 평형(㎡형)만 받는다. 공급면적·평 단위는 환산하지 않고 확인 질문한다.
     area_basis = arguments.get('areaBasis', 'unspecified')
-    area_basis_conflict = area_basis == 'exclusive'
-    raw_min = arguments.get('supplyAreaMin')
-    raw_max = arguments.get('supplyAreaMax')
-    raw_unit = arguments.get('supplyAreaUnit') or 'm2'
-    supply_area = None
+    area_basis_conflict = area_basis in ('supply', 'pyeong')
+    raw_min = arguments.get('areaClassMin')
+    raw_max = arguments.get('areaClassMax')
+    exclusive_area = None
     area_invalid = False
-    if raw_min is not None or raw_max is not None:
-        if not area_basis_conflict:
-            low = raw_min if raw_min is not None else raw_max
-            high = raw_max if raw_max is not None else raw_min
-            supply_area = normalize_supply_area_range(low, high, raw_unit)
-            if supply_area is None:
-                area_invalid = True
+    if (raw_min is not None or raw_max is not None) and not area_basis_conflict:
+        low = raw_min if raw_min is not None else raw_max
+        high = raw_max if raw_max is not None else raw_min
+        exclusive_area = normalize_area_class_range(low, high, allow_text=True)
+        if exclusive_area is None:
+            area_invalid = True
 
     raw_start = arguments.get('moveInStart')
     raw_end = arguments.get('moveInEnd')
@@ -1331,9 +1349,9 @@ def _tool_extract_search_conditions(arguments, context):
     if budget_invalid:
         errors.append('invalid_budget')
     if area_basis_conflict:
-        errors.append('exclusive_area_not_mixed_with_supply_area')
+        errors.append('area_basis_not_exclusive_area_class')
     if area_invalid:
-        errors.append('invalid_supply_area')
+        errors.append('invalid_area_class')
     if move_in_invalid:
         errors.append('invalid_move_in')
     if missing_required:
@@ -1349,8 +1367,9 @@ def _tool_extract_search_conditions(arguments, context):
             'unknownRegions': region_resolution['unknown'],
             'missingRequired': missing_required,
             'areaBasisConflict': area_basis_conflict,
+            'areaClassInvalid': area_invalid,
             'parsedBudgetMaxWon': budget_won,
-            'parsedSupplyArea': supply_area,
+            'parsedExclusiveArea': exclusive_area,
             'parsedMoveIn': move_in,
             'searchExecuted': False,
             'requiresUserConfirmation': True,
@@ -1359,7 +1378,7 @@ def _tool_extract_search_conditions(arguments, context):
     proposal = {
         'regionCodes': [r['code'] for r in region_resolution['resolved']],
         'budgetMaxWon': budget_won,
-        'supplyArea': supply_area,
+        'exclusiveArea': exclusive_area,
         'moveIn': move_in,
         'includeClosed': include_closed,
     }
@@ -1406,8 +1425,8 @@ def _tool_propose_shared_profile_change(arguments, context):
         'set': {
             'region_codes': region_codes,
             'budget_max_won': budget_won,
-            'supply_area_min_m2': arguments.get('supplyAreaMinM2'),
-            'supply_area_max_m2': arguments.get('supplyAreaMaxM2'),
+            'exclusive_area_class_min': arguments.get('areaClassMin'),
+            'exclusive_area_class_max': arguments.get('areaClassMax'),
             'move_in_start_month': arguments.get('moveInStartMonth'),
             'move_in_end_month': arguments.get('moveInEndMonth'),
         },
@@ -1452,14 +1471,14 @@ def _tool_describe_service_capabilities(arguments, context):
         'topic': topic,
         'capabilities': {
             'noticeLookup': '공고명이나 10자리 공고번호로 게시된 공유 색인에서 회차를 구별해 찾고 주택형을 선택해 분석을 시작할 수 있습니다.',
-            'customSearch': '희망 시·군·구(필수)와 최대 예산(필수, 분양가+필수 옵션 기준), 공급면적·입주 시기(선택)를 확인 카드로 확인한 뒤 맞춤 검색을 실행합니다.',
+            'customSearch': '희망 시·군·구(필수)와 최대 예산(필수, 분양가+필수 옵션 기준), 희망 평형(선택, 주거전용면적 정수부 ㎡형 범위)·입주 시기(선택)를 확인 카드로 확인한 뒤 맞춤 검색을 실행합니다.',
             'sharedProfile': '공유 프로필 변경은 승인 대기 변경안으로 생성되며, 사용자가 O-3(공유 프로필 변경 검토)에서 직접 승인해야 반영됩니다.',
             'pdfSupplement': '공고와 주택형을 선택해 분석 화면을 연 뒤 공고 PDF를 올려 누락된 분양가·필수 옵션 근거를 보완할 수 있습니다.',
         },
         'limits': {
             'noEligibilityJudgment': '개인 청약 자격·가점·당첨 확률·대출 승인은 판정하지 않습니다.',
             'noInvestmentAdvice': '구매 권유, 가격·시세 전망, 수익 예측은 제공하지 않습니다.',
-            'supplyAreaBasis': '맞춤 검색 면적 필터는 공급면적 기준이고, 주변 실거래 비교는 같은 평형(주거전용면적의 정수부) 기준이며 공급면적과 전용면적을 섞지 않습니다.',
+            'areaBasis': '맞춤 검색의 희망 면적과 주변 실거래 비교는 모두 주거전용면적 평형(전용면적 정수부, ㎡형) 기준입니다. 공급면적은 부가 정보로만 표시하며 평 단위는 받지 않습니다.',
             'separateCosts': '분양가+필수 옵션 소계에는 세금과 금융비용이 포함되지 않습니다.',
         },
         'llmSourcePolicy': context.get('llmSourcePolicy'),

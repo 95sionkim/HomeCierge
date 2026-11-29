@@ -1000,7 +1000,7 @@ export function createConversationPanel({
             <p>${
               demo
                 ? '합성 예시 결과에 포함된 거래와 제외 사유를 질문하거나 조건 변경 제안 카드를 미리 볼 수 있습니다.'
-                : '이 실행에 포함된 거래 근거를 묻거나 기간·공급면적 범위·거래 종류·단지 교체 변경을 요청해 보세요. 조건 변경은 승인할 때만 새 실행으로 접수합니다.'
+                : '이 실행에 포함된 거래 근거를 묻거나 기간·거래 종류·단지 교체 변경을 요청해 보세요. 비교는 같은 평형(전용면적 정수부) 거래로 하며, 조건 변경은 승인할 때만 새 실행으로 접수합니다.'
             }</p>
           </div>`
         : '';
@@ -1035,7 +1035,7 @@ export function createConversationPanel({
         </div>
         <form id="conversation-form" class="conv-composer" novalidate>
           <label class="sr-only" for="conversation-input">비교 결과에 대해 질문하기</label>
-          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="왜 이 거래만 포함됐어? 또는 기간·공급면적 범위·거래 종류·단지 교체를 요청해 보세요" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
+          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="왜 이 거래만 포함됐어? 또는 기간·거래 종류·단지 교체를 요청해 보세요" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
           <div class="conv-composer-bar">
             <span id="conversation-hint" class="conv-hint"><span id="conversation-count" class="num${over ? ' is-over' : ''}">${trimmedCount} / ${MAX_CODE_POINTS}</span> · Enter 전송 · Shift+Enter 줄바꿈</span>
             <button type="submit" id="conversation-send-btn" class="action primary compact conv-send" aria-label="보내기"${sendDisabled ? ' disabled' : ''}>${icon(sending ? 'loader-circle' : 'send', sending ? 'spin' : '')}<span>보내기</span></button>

@@ -176,8 +176,10 @@ function makeSummary(index, appliedConditions, { matchedCount = 1, needsReviewCo
             edition: day,
             title: '합성 센트럴 아이파크',
             kind: 'resupply',
-            regionCode: '11215',
-            regionName: '서울특별시 광진구',
+            regionCode: null,
+            regionName: null,
+            // 지역 코드 미확인 공고의 주소 기준 표시값(Q-54)
+            addressRegion: '서울특별시 광진구',
             applicationStatus: 'open',
             modelsCount: 1,
             matchedRoomsCount: 0,
@@ -367,6 +369,21 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
   const p1 = await rpc('post_chat_message', chat.chatId, randomUUID(), '광진구랑 성동구 7억 이하 84㎡ 다음에도 써줘', 'help', null, null);
   const p2 = await rpc('post_chat_message', chat.chatId, randomUUID(), '광진구 6억 이하 찾아줘', 'help', null, null);
   const p3 = await rpc('post_chat_message', chat.chatId, randomUUID(), '성동구 5억 이하 찾아줘', 'help', null, null);
+  const p4 = await rpc('post_chat_message', chat.chatId, randomUUID(), '광진구 7억 이하 공급 84㎡', 'help', null, null);
+
+  // Q-53: 이전 공급면적 범위(supplyArea)는 새 확인 카드로 받지 않는다(서버 검증 거부, 카드 미첨부).
+  await as('service_role');
+  const job4 = await rpc('claim_chat_agent_reply', 60, p4.agentReply.id);
+  const comp4 = await rpc(
+    'complete_chat_agent_reply', job4.replyId, job4.generation, job4.leaseToken, 'answered', 'search_confirm',
+    '공급면적 84㎡로 확인 카드를 준비했습니다.', '[]',
+    json({ regionCodes: ['11215'], budgetMaxWon: '700000000', supplyArea: { min: '84', max: '84', unit: 'm2' }, includeClosed: false }),
+    null, null,
+    json({ inputTokens: 1, outputTokens: 1, latencyMs: 1, estimatedCostUsd: '0.00000100', pricingAsOf: '2026-11-26' }),
+    json({ status: 'passed', reasons: [] }), 'chat-agent-v1',
+  );
+  assert.equal(comp4.status, 'rejected');
+  assert.equal(comp4.searchProposalAttached, false);
 
   // 1) p1 완료: searchProposal + profileProposal(O-3 pending) 동시 첨부
   await as('service_role');
@@ -374,9 +391,10 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
   const searchConditions = {
     regionCodes: ['11200', '11215'],
     budgetMaxWon: '700000000',
-    supplyArea: { min: '84', max: '84', unit: 'm2' },
+    exclusiveArea: { basis: 'exclusive_area_class', min: 84, max: 84 },
     includeClosed: false,
   };
+
   const comp1 = await rpc(
     'complete_chat_agent_reply',
     job1.replyId,
@@ -384,10 +402,13 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
     job1.leaseToken,
     'answered',
     'search_confirm',
-    '희망 지역과 예산 700,000,000원, 공급면적 84㎡로 확인 카드를 준비했습니다. 공유 프로필 변경안은 O-3에서 승인해 주세요.',
+    '희망 지역과 예산 700,000,000원, 전용 84㎡형으로 확인 카드를 준비했습니다. 공유 프로필 변경안은 O-3에서 승인해 주세요.',
     json([{ kind: 'region', reference: '11200,11215', label: '공식 지역 코드' }]),
     json(searchConditions),
-    json({ patch: { region_codes: ['11200', '11215'], budget_max_won: '700000000' }, reason: '채팅 탐색 조건 재사용' }),
+    json({
+      patch: { region_codes: ['11200', '11215'], budget_max_won: '700000000', exclusive_area_class_min: 84, exclusive_area_class_max: 84 },
+      reason: '채팅 탐색 조건 재사용',
+    }),
     null,
     json({ inputTokens: 400, outputTokens: 120, latencyMs: 300, estimatedCostUsd: '0.00200000', pricingAsOf: '2026-11-26' }),
     json({ status: 'passed', reasons: [] }),
@@ -434,6 +455,9 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
   assert.equal(confirmed.agentReply.searchProposal.resultSummary.counts.needsReview, 1);
   assert.ok(confirmed.resultMessage.id);
   assert.match(confirmed.resultMessage.content, /조건 충족 1건, 확인 필요 1건/);
+  assert.match(confirmed.resultMessage.content, /전용 평형 84㎡형/);
+  assert.doesNotMatch(confirmed.resultMessage.content, /공급면적/);
+  assert.equal(confirmed.agentReply.searchProposal.resultSummary.needsReview[0].addressRegion, '서울특별시 광진구');
 
   // 같은 조건으로 멱등 재확인 -> 중복 메시지 생성 없이 같은 resultMessage 반환
   const replayed = await rpc(
@@ -456,6 +480,8 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
   const profAfter = await rpc('decide_search_profile_change', comp1.profileChangeRequestId, 'approve');
   assert.equal(profAfter.revision, 2);
   assert.equal(profAfter.conditions.budget_max_won, '700000000');
+  assert.equal(profAfter.conditions.exclusive_area_class_min, 84);
+  assert.equal(profAfter.conditions.exclusive_area_class_max, 84);
   const detailAfterO3 = await rpc('read_chat_detail', chat.chatId);
   const m1 = detailAfterO3.messages.find((m) => m.id === p1.userMessage.id);
   assert.equal(m1.agentReply.profileProposal.status, 'approved');

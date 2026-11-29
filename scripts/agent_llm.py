@@ -691,18 +691,32 @@ def _synthetic_default_chat_turn(input_items):
             budget_raw = bm.group(0)
             break
 
-    # 3) 면적 추출 (전용면적 구분)
-    area_basis = 'exclusive' if re.search(r'전용\s*(?:면적)?', message) else 'supply'
-    sa_min = sa_max = sa_unit = None
-    am_range = re.search(r'(\d+(?:\.\d+)?)\s*[~–-]\s*(\d+(?:\.\d+)?)\s*(㎡|m²|m2|제곱미터|평)', message)
+    # 3) 희망 평형 추출 (Q-53: 주거전용면적 정수부 ㎡형. 공급면적·평 단위는 환산하지 않고 확인 질문한다)
+    area_unit = r'(㎡형|m²형|m2형|㎡|m²|m2|제곱미터|제곱|평형|평)'
+    area_min = area_max = None
+    area_unit_text = None
+    am_range = re.search(r'(\d+(?:\.\d+)?)\s*(?:㎡형|㎡|m²|m2|평형|평)?\s*[~–-]\s*(\d+(?:\.\d+)?)\s*' + area_unit, message)
     if am_range:
-        sa_min, sa_max = am_range.group(1), am_range.group(2)
-        sa_unit = 'pyeong' if am_range.group(3) == '평' else 'm2'
+        area_min, area_max, area_unit_text = am_range.group(1), am_range.group(2), am_range.group(3)
     else:
-        am_single = re.search(r'(\d+(?:\.\d+)?)\s*(㎡|m²|m2|제곱미터|평)', message)
+        am_single = re.search(r'(\d+(?:\.\d+)?)\s*' + area_unit, message)
         if am_single:
-            sa_min = sa_max = am_single.group(1)
-            sa_unit = 'pyeong' if am_single.group(2) == '평' else 'm2'
+            area_min = area_max = am_single.group(1)
+            area_unit_text = am_single.group(2)
+    if area_unit_text == '평':
+        area_basis = 'pyeong'
+    elif re.search(r'공급\s*면적', message):
+        area_basis = 'supply'
+    elif area_unit_text is not None:
+        area_basis = 'exclusive_area_class'
+    else:
+        area_basis = 'unspecified'
+    if area_unit_text == '평형':
+        # '84평형'처럼 단위가 모호한 표현은 ㎡형으로 단정하지 않는다.
+        area_basis = 'pyeong'
+
+    def area_class_arg(value):
+        return int(value) if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,2}', value) else value
 
     # 4) 입주 연월 추출
     mi_start = mi_end = None
@@ -722,8 +736,8 @@ def _synthetic_default_chat_turn(input_items):
             {
                 'regionQueries': region_queries if region_queries else None,
                 'budgetMaxWon': budget_raw,
-                'supplyAreaMinM2': sa_min if sa_unit == 'm2' else None,
-                'supplyAreaMaxM2': sa_max if sa_unit == 'm2' else None,
+                'areaClassMin': area_class_arg(area_min) if area_basis == 'exclusive_area_class' else None,
+                'areaClassMax': area_class_arg(area_max) if area_basis == 'exclusive_area_class' else None,
                 'moveInStartMonth': mi_start,
                 'moveInEndMonth': mi_end,
                 'clearKeys': [],
@@ -745,9 +759,8 @@ def _synthetic_default_chat_turn(input_items):
             {
                 'regionQueries': region_queries,
                 'budgetMaxWon': budget_raw,
-                'supplyAreaMin': sa_min,
-                'supplyAreaMax': sa_max,
-                'supplyAreaUnit': sa_unit,
+                'areaClassMin': area_class_arg(area_min),
+                'areaClassMax': area_class_arg(area_max),
                 'areaBasis': area_basis,
                 'moveInStart': mi_start,
                 'moveInEnd': mi_end,
@@ -759,12 +772,12 @@ def _synthetic_default_chat_turn(input_items):
             proposal = ext['searchProposal']
             r_names = ', '.join(r['name'] or r['code'] for r in ext['resolvedRegions'])
             parts = [f'희망 지역은 {r_names}', f"최대 예산은 {int(proposal['budgetMaxWon']):,}원(분양가+필수 옵션 기준)"]
-            if proposal.get('supplyArea'):
-                unit_lbl = '평' if proposal['supplyArea']['unit'] == 'pyeong' else '㎡'
-                if proposal['supplyArea']['min'] == proposal['supplyArea']['max']:
-                    parts.append(f"공급면적은 {proposal['supplyArea']['min']}{unit_lbl}")
+            if proposal.get('exclusiveArea'):
+                ea = proposal['exclusiveArea']
+                if ea['min'] == ea['max']:
+                    parts.append(f"희망 평형은 전용 {ea['min']}㎡형")
                 else:
-                    parts.append(f"공급면적은 {proposal['supplyArea']['min']}~{proposal['supplyArea']['max']}{unit_lbl}")
+                    parts.append(f"희망 평형은 전용 {ea['min']}㎡형~{ea['max']}㎡형")
             if proposal.get('moveIn'):
                 parts.append(f"입주 시기는 {proposal['moveIn']['start']}~{proposal['moveIn']['end']}")
             profile_draft = None
@@ -775,8 +788,8 @@ def _synthetic_default_chat_turn(input_items):
                     {
                         'regionQueries': region_queries,
                         'budgetMaxWon': proposal['budgetMaxWon'],
-                        'supplyAreaMinM2': proposal['supplyArea']['min'] if proposal.get('supplyArea') and proposal['supplyArea']['unit'] == 'm2' else None,
-                        'supplyAreaMaxM2': proposal['supplyArea']['max'] if proposal.get('supplyArea') and proposal['supplyArea']['unit'] == 'm2' else None,
+                        'areaClassMin': proposal['exclusiveArea']['min'] if proposal.get('exclusiveArea') else None,
+                        'areaClassMax': proposal['exclusiveArea']['max'] if proposal.get('exclusiveArea') else None,
                         'moveInStartMonth': proposal['moveIn']['start'] if proposal.get('moveIn') else None,
                         'moveInEndMonth': proposal['moveIn']['end'] if proposal.get('moveIn') else None,
                         'clearKeys': [],
@@ -807,11 +820,11 @@ def _synthetic_default_chat_turn(input_items):
                 f"{amb['query']}에 해당하는 지역이 여러 곳에 있습니다({cand_names}). 시·도를 포함해 정확한 지역을 알려주시면 확인 카드를 준비하겠습니다.",
                 citations=[{'kind': 'region', 'reference': 'ambiguous_region', 'label': '동명 지역 확인 필요'}],
             )
-        if ext.get('areaBasisConflict'):
+        if ext.get('areaBasisConflict') or ext.get('areaClassInvalid'):
             return base_reply(
                 'search_clarify',
-                '맞춤 검색의 면적 조건은 전용면적이 아니라 공급면적 기준입니다. 원하시는 공급면적 범위를 알려주시거나 면적 조건 없이 진행할지 알려주세요.',
-                citations=[{'kind': 'search_condition', 'reference': 'supply_area_basis', 'label': '공급면적 기준 안내'}],
+                '맞춤 검색의 희망 면적은 공급면적이나 평 단위가 아니라 주거전용면적 평형(전용면적 정수부, ㎡형) 기준입니다. 원하시는 평형 범위를 정수 ㎡형으로 알려주시거나 면적 조건 없이 진행할지 알려주세요.',
+                citations=[{'kind': 'search_condition', 'reference': 'exclusive_area_class_basis', 'label': '희망 평형 기준 안내'}],
             )
         if ext.get('unknownRegions'):
             return base_reply(

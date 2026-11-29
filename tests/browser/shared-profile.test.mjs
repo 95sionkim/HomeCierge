@@ -11,6 +11,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PUBLIC_KEYS = [
   'region_codes',
   'budget_max_won',
+  'exclusive_area_class_min',
+  'exclusive_area_class_max',
   'supply_area_min_m2',
   'supply_area_max_m2',
   'move_in_start_month',
@@ -88,6 +90,8 @@ async function installMockBackend(context, initialState) {
       for (const k of [
         'region_codes',
         'budget_max_won',
+        'exclusive_area_class_min',
+        'exclusive_area_class_max',
         'supply_area_min_m2',
         'supply_area_max_m2',
         'move_in_start_month',
@@ -129,6 +133,16 @@ async function installMockBackend(context, initialState) {
     }
 
     function handleRpc(name, args, headers) {
+      // 최근 분석 목록 RPC(Q-54)는 프로필 RPC 기록과 분리해 합성 분석 행을 최근 분석 계약으로 돌려준다.
+      if (name === 'list_recent_analyses') {
+        return {
+          data: currentUser
+            ? analyses.map((row) => ({ analysisId: row.id, runId: row.latest_run_id, title: row.title, status: row.status,
+              updatedAt: row.updated_at, modelNo: null, houseType: null, areaClass: null }))
+            : null,
+          error: currentUser ? null : { code: '42501', message: 'authentication_required' },
+        };
+      }
       const authHeader = headers.Authorization || headers.authorization || '';
       calls.push({ name, args: structuredClone(args), authHeader });
       if (!currentUser || authHeader !== 'Bearer TOKEN_' + currentUser.id) {
@@ -174,6 +188,15 @@ async function installMockBackend(context, initialState) {
           if (!sameValue(prevVal, val)) {
             previous[key] = prevVal;
             effectivePatch[key] = val;
+          }
+        }
+        // 서버(Q-53)와 같이 새 전용 평형을 정하면 이전 기준 공급면적 저장값을 함께 비운다.
+        if (patch.exclusive_area_class_min != null) {
+          for (const key of ['supply_area_min_m2', 'supply_area_max_m2']) {
+            if (Object.hasOwn(prof.conditions, key)) {
+              previous[key] = prof.conditions[key];
+              effectivePatch[key] = null;
+            }
           }
         }
         if (!Object.keys(effectivePatch).length) {
@@ -505,8 +528,8 @@ for (const width of [1440, 390]) {
           conditions: {
             region_codes: ['11215'],
             budget_max_won: '700000000',
-            supply_area_min_m2: '84.5',
-            supply_area_max_m2: '105.0',
+            exclusive_area_class_min: 59,
+            exclusive_area_class_max: 84,
             move_in_start_month: '2027-01',
             move_in_end_month: '2027-06',
           },
@@ -515,8 +538,8 @@ for (const width of [1440, 390]) {
             {
               id: histId,
               baseRevision: 2,
-              previous: { supply_area_max_m2: '100.0' },
-              patch: { supply_area_max_m2: '105.0' },
+              previous: { exclusive_area_class_max: 74 },
+              patch: { exclusive_area_class_max: 84 },
               reason: '최대 면적만 상향',
               status: 'approved',
               createdAt: '2026-11-21T01:50:00Z',
@@ -540,8 +563,12 @@ for (const width of [1440, 390]) {
     assert.equal(await page.locator('.profile-destination-card').isVisible(), true);
     assert.equal(await page.locator('.profile-history-table').isVisible(), true);
 
-    // 한쪽만 변경된 이력은 실제 변경된 최대 공급면적만 정확히 표시
-    assert.ok((await page.locator('.profile-history-table').innerText()).includes('최대 공급면적: 100.0㎡ → 105.0㎡'));
+    // 한쪽만 변경된 이력은 실제 변경된 최대 평형만 정확히 표시
+    assert.ok((await page.locator('.profile-history-table').innerText()).includes('희망 평형 최대(전용): 74㎡형 → 84㎡형'));
+    // Q-53: 저장 조건의 희망 면적은 전용 평형(㎡형) 기준으로 표시하고 평 환산을 쓰지 않는다.
+    const savedCard = await page.locator('.profile-saved-card').innerText();
+    assert.match(savedCard, /희망 평형\(전용\)\s*59㎡형 – 84㎡형/);
+    assert.ok(!savedCard.includes('평 ·') && !/약 [0-9.]+평/.test(savedCard));
 
     // '모든 채팅' 과장 문구 없음 & 채워진 항목 옆 중복 '설정됨' 배지 없음
     const fullText = await page.locator('#profile-page-slot').innerText();
@@ -578,8 +605,13 @@ for (const width of [1440, 390]) {
     await page.locator('[data-profile="submit-form"]').click();
     assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('함께 입력'));
 
+    // 소수 평형 검증 차단(평형은 전용면적 정수부의 정수 ㎡형)
+    await page.locator('#profile-area-max').fill('84.5');
+    await page.locator('[data-profile="submit-form"]').click();
+    assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('1~999 사이의 정수 ㎡형'));
+
     // 반쪽 입주월 검증 차단
-    await page.locator('#profile-area-max').fill('105.0');
+    await page.locator('#profile-area-max').fill('84');
     await page.locator('#profile-move-in-end').fill('');
     await page.locator('[data-profile="submit-form"]').click();
     assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('함께 입력'));
@@ -594,8 +626,8 @@ for (const width of [1440, 390]) {
     const reason800 = '🏠'.repeat(400) + '가'.repeat(400);
     await page.locator('#profile-region-input').fill('서울특별시 성동구');
     await page.locator('[data-profile="add-region"]').click();
-    await page.locator('#profile-area-min').fill('90');
-    await page.locator('#profile-area-max').fill('115.5');
+    await page.locator('#profile-area-min').fill('74');
+    await page.locator('#profile-area-max').fill('102');
     await page.locator('#profile-reason').fill(reason800);
 
     await page.locator('[data-profile="submit-form"]').click();
@@ -611,7 +643,7 @@ for (const width of [1440, 390]) {
     assert.ok(!diffText.includes('모든 채팅'));
     assert.ok(diffText.includes('서울특별시 광진구 · 서울특별시 성동구'));
     assert.ok(diffText.includes('8억 5,000만 원'));
-    assert.ok(diffText.includes('90㎡ – 115.5㎡'));
+    assert.ok(diffText.includes('74㎡형 – 102㎡형'));
     assert.ok(diffText.includes('2027.03 – 2027.09'));
 
     // 명시적 승인 -> v4 반영
@@ -620,7 +652,7 @@ for (const width of [1440, 390]) {
     assert.equal(await page.locator('.profile-change-card.is-pending').count(), 0);
     const savedV4 = await page.locator('.profile-saved-card').innerText();
     assert.ok(savedV4.includes('8억 5,000만 원'));
-    assert.ok(savedV4.includes('90㎡ – 115.5㎡'));
+    assert.ok(savedV4.includes('74㎡형 – 102㎡형'));
 
     // 예산 해제 제안 후 거절 -> v4 유지
     await page.locator('[data-profile="toggle-edit"]').click();
@@ -652,8 +684,8 @@ for (const width of [1440, 390]) {
     const finalProfile = await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id);
     assert.equal(finalProfile.revision, 5);
     assert.equal(finalProfile.conditions.region_codes, undefined);
-    assert.equal(finalProfile.conditions.supply_area_min_m2, undefined);
-    assert.equal(finalProfile.conditions.supply_area_max_m2, undefined);
+    assert.equal(finalProfile.conditions.exclusive_area_class_min, undefined);
+    assert.equal(finalProfile.conditions.exclusive_area_class_max, undefined);
     assert.equal(finalProfile.conditions.move_in_start_month, undefined);
     assert.equal(finalProfile.conditions.move_in_end_month, undefined);
     assert.equal(finalProfile.conditions.budget_max_won, '850000000');
@@ -681,7 +713,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('legacy one-sided area/month bounds and long valid budget are preserved visibly and untouched by unrelated edits', async () => {
+test('legacy supply-area value, one-sided month bound and long valid budget are preserved visibly and untouched by unrelated edits', async () => {
   const owner = { id: 'a1000000-0000-4000-8000-000000000018', email: 'legacy@example.invalid' };
   const longBudget = '1234567890123456789012'; // 22-digit valid legacy won string
 
@@ -708,15 +740,21 @@ test('legacy one-sided area/month bounds and long valid budget are preserved vis
   await page.goto(`${origin}/#profile`);
   await page.locator('.profile-version-pill').getByText('v1').waitFor();
 
-  // 한쪽만 저장된 값과 22자리 예산을 미설정으로 떨어뜨리지 않고 명확히 표시
+  // 이전 기준(공급면적) 값·한쪽만 저장된 값·22자리 예산을 미설정으로 떨어뜨리지 않고 명확히 표시
   const savedText = await page.locator('.profile-saved-card').innerText();
-  assert.ok(savedText.includes('84.5㎡ 이상'));
+  assert.match(savedText, /이전 기준\(공급면적\)으로 저장된 희망 면적 84\.5㎡ 이상 — 다시 입력해 주세요\. 이 값은 맞춤 검색에 적용하지 않습니다/);
+  assert.ok(savedText.includes('이전 기준 · 다시 입력'));
   assert.ok(savedText.includes('2027.06 이전'));
   assert.ok(savedText.includes('한쪽만 저장됨 · 범위 확인'));
   assert.ok(savedText.includes('7,890만 1,234') || savedText.includes('원'));
   assert.ok(!savedText.includes('최대 구매 예산\n—'));
 
-  // 무관한 희망 지역만 추가 제안 -> 한쪽 면적·입주월·긴 예산을 지우거나 막지 않고 region_codes만 patch
+  // 무관한 희망 지역만 추가 제안 -> 이전 면적·한쪽 입주월·긴 예산을 지우거나 막지 않고 region_codes만 patch
+  await page.locator('[data-profile="toggle-edit"]').click();
+  // 평형 입력란은 이전 공급면적 값을 옮겨 채우지 않는다(자동 환산 없음).
+  assert.equal(await page.locator('#profile-area-min').inputValue(), '');
+  assert.match(await page.locator('#profile-edit-form').innerText(), /새 평형을 저장하면 함께 지워집니다/);
+  await page.locator('.profile-saved-card [data-profile="toggle-edit"]').click();
   await page.locator('[data-profile="toggle-edit"]').click();
   await page.locator('#profile-region-input').fill('서울특별시 광진구');
   await page.locator('[data-profile="add-region"]').click();
@@ -730,17 +768,19 @@ test('legacy one-sided area/month bounds and long valid budget are preserved vis
   assert.equal(afterRegion.conditions.supply_area_min_m2, '84.5');
   assert.equal(afterRegion.conditions.move_in_end_month, '2027-06');
 
-  // 사용자가 원하면 한쪽 공급면적을 양쪽으로 보완하고, 한쪽 입주월은 모두 비우기 가능
+  // 사용자가 희망 평형을 새로 입력하면 이전 공급면적 값은 함께 비워지고, 한쪽 입주월은 모두 비우기 가능
   await page.locator('[data-profile="toggle-edit"]').click();
-  await page.locator('#profile-area-max').fill('105.0');
+  await page.locator('#profile-area-min').fill('59');
+  await page.locator('#profile-area-max').fill('84');
   await page.locator('[data-profile="clear-move-in"]').click();
   await page.locator('[data-profile="submit-form"]').click();
   const pending = page.locator('.profile-change-card.is-pending').first();
   await pending.waitFor();
-  // 실제 변경된 최대 공급면적(미설정→105.0㎡)과 입주 종료월(2027.06→설정 해제) 표시
+  // 새 평형(미설정→59㎡형–84㎡형), 이전 기준 공급면적 해제, 입주 종료월(2027.06→설정 해제) 표시
   const pendingText = await pending.innerText();
-  assert.ok(pendingText.includes('최대 공급면적'));
-  assert.ok(pendingText.includes('105.0㎡'));
+  assert.ok(pendingText.includes('희망 평형(전용면적)'));
+  assert.ok(pendingText.includes('59㎡형 – 84㎡형'));
+  assert.ok(pendingText.includes('이전 기준 최소 공급면적'));
   assert.ok(pendingText.includes('입주 종료월'));
   assert.ok(pendingText.includes('설정 해제'));
 
@@ -748,8 +788,9 @@ test('legacy one-sided area/month bounds and long valid budget are preserved vis
   await page.locator('.profile-version-pill').getByText('v3').waitFor();
 
   const afterComplete = await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id);
-  assert.equal(afterComplete.conditions.supply_area_min_m2, '84.5');
-  assert.equal(afterComplete.conditions.supply_area_max_m2, '105.0');
+  assert.equal(afterComplete.conditions.supply_area_min_m2, undefined);
+  assert.equal(afterComplete.conditions.exclusive_area_class_min, 59);
+  assert.equal(afterComplete.conditions.exclusive_area_class_max, 84);
   assert.equal(afterComplete.conditions.move_in_start_month, undefined);
   assert.equal(afterComplete.conditions.move_in_end_month, undefined);
   assert.equal(afterComplete.conditions.budget_max_won, longBudget);

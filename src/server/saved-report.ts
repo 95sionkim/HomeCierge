@@ -5,7 +5,9 @@ import { calculateFundingPlan } from './funding-plan.js';
 import { readLegalEvidence } from './legal-evidence.js';
 import { isDate, isPublicLabel, isTimestamp } from './public-fields.js';
 import { isUuid } from './http-input.js';
-import { noticeRange, priceLabel, reasonText, tradeRange, won } from '../../public/app/comparison-values.js';
+import {
+  exclusiveAreaClass, exclusiveAreaM2, noticeRange, priceHoldReasonTexts, priceLabel, reasonText, tradeRange, won,
+} from '../../public/app/comparison-values.js';
 
 const titles = {
   notice: '공고 요약',
@@ -97,6 +99,13 @@ function reason(value: unknown): string | null {
   if (!code) return null;
   return reasonText(code) ?? (Object.hasOwn(reasons, code) ? reasons[code] : '추가 확인 필요 (' + code + ')');
 }
+// 가격 보류 사유는 화면과 같은 규칙으로 실제 원인을 말한다(상태 코드 뒤 원인 코드가 있으면 원인만).
+function heldRoomReasons(values: unknown): string {
+  const codes = array(values).map(token).filter((code): code is string => code !== null);
+  const known = new Set(priceHoldReasonTexts(codes));
+  const texts = codes.filter(code => reasonText(code) === null).map(reason).filter(Boolean) as string[];
+  return [...known, ...texts].join(' · ');
+}
 function sourceName(value: unknown) {
   const key = token(value);
   return key && (Object.hasOwn(sources, key) ? sources[key] : key);
@@ -104,6 +113,12 @@ function sourceName(value: unknown) {
 const number = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 function area(value: unknown) {
   return typeof value === 'string' && /^\d{1,12}(?:\.\d{1,20})?$/.test(value) ? value + '㎡' : '미확인';
+}
+// Q-53: 면적의 주 표시는 주택형 표기의 주거전용면적 평형이다. 공급면적으로 대신하지 않는다.
+function exclusiveAreaText(houseType: unknown): string | null {
+  const m2 = exclusiveAreaM2(houseType);
+  const areaClass = exclusiveAreaClass(houseType);
+  return m2 !== null && areaClass !== null ? `${areaClass}㎡형 · 전용 ${m2}㎡` : null;
 }
 function supplyAreaRefText(cplx: Obj) {
   const ref = obj(cplx.supplyAreaReference);
@@ -200,12 +215,13 @@ function comparisonSections(c: Comparison, p: Part) {
   field(notice, '회차', label(target.edition) ?? label(identity.edition));
   if (isDate(identity.noticeDate)) field(notice, '모집공고일', identity.noticeDate);
   field(notice, '주택형', label(target.houseType));
+  field(notice, '주거전용면적', exclusiveAreaText(target.houseType) ?? '전용면적 미확인');
   field(notice, '모델 번호', token(target.modelNo));
   if (number(target.areaClass) && target.areaClass >= 1) {
     field(notice, '평형 기준', target.areaClass + '㎡형(전용면적 정수부)');
   }
   field(notice, unitNoun, label(price.room) ?? (price.scope === 'confirmed_rooms' ? `${unitNoun} 미지정` : '선택 미확인'));
-  field(notice, '공급면적', supply.status === 'confirmed' ? area(supply.m2) : null);
+  field(notice, '공급면적(부가 정보)', supply.status === 'confirmed' ? area(supply.m2) : null);
   const range = noticeRange(price);
   field(
     notice,
@@ -220,7 +236,7 @@ function comparisonSections(c: Comparison, p: Part) {
       label(r.room) ?? `${unitNoun} 미확인`,
       '—',
       '—',
-      array(r.reasons).map(reason).filter(Boolean).join(' · ') || '소계 미확인',
+      heldRoomReasons(r.reasons) || '소계 미확인',
     ]);
   }
   table(notice, [unitNoun, '분양가', '필수 옵션', '소계 또는 보류 사유'], roomRows);

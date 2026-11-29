@@ -82,7 +82,7 @@ Preview에는 Vercel 배포 보호가 켜져 있다. Vercel 로그인과 Supabas
 | `POST /api/v1/analyses/{analysisId}/runs` | 선택한 공고·주택형의 자료 수집이나 기존 수집본의 분석을 접수 | 목록에서 받은 `analysisInput`을 보내면 202와 조회 주소를 받는다. 같은 키로 다른 입력을 보내면 409 |
 | `GET /api/v1/analyses/{analysisId}/runs/{runId}` | 실행 상태를 다시 읽음 | 200. 자료가 준비되면 `snapshotId` 제공 |
 | `GET /api/v1/analyses/{analysisId}/runs/{runId}/result` | 선택한 주택형과 주변 실거래의 저장된 비교 결과를 읽음 | 200이면 완전성·가격 상태·보류 사유를 표시. 출처 표시 권한이 철회되면 403, 다른 계정이면 404, 저장된 결과가 없으면 409 |
-| `GET /api/v1/analyses/{analysisId}/runs/{runId}/evidence` | 비교 결과에 참조된 문서 판본·출처 링크와 거래 식별 근거를 읽음 | 200이면 O-4 단지 상세·O-5 원문 근거 시트에 연결. `/result`와 같은 소유권·출처 표시 권한(403/404/409)과 `private, no-store`를 적용 |
+| `GET /api/v1/analyses/{analysisId}/runs/{runId}/evidence` | 비교 결과에 참조된 문서 판본·출처 링크와 거래 식별 근거, 공고 첫머리 단지 주요정보(`complexInfo`)와 확인 호실의 금액 구성(`priceBreakdowns`)을 읽음 | 200이면 O-4 단지 상세·O-5 원문 근거 시트와 결과 화면의 단지 주요정보 카드·금액 구성에 연결(Q-54). `/result`와 같은 소유권·출처 표시 권한(403/404/409)과 `private, no-store`를 적용 |
 | `GET/POST /api/v1/analyses/{analysisId}/runs/{runId}/conversation`, `POST .../conversation/{turnId}/decision` | 완료된 실행의 비교 대화 조회·질문·조건 변경 제안(자연어 또는 `conditions`)과 승인·거절·취소 | `analysis-conversation/v1`과 `conditionBounds`를 반환(`private, no-store`). 규칙 기반 `answer`를 즉시 반환하며, 에이전트 기능이 켜진 턴에는 `agentReply`(`status`, `model`, `answer`, `citations`, `completedAt`)를 함께 전달한다. 화면은 `answered`일 때만 ‘AI 설명’과 모델 이름을 규칙 기반 답변과 함께 표시하고 `rejected`/`failed`/`expired`/`null`에서는 규칙 기반 답변만 보인다(A-58). 타 계정 404, 조건 불가 409(`conversation_period_unavailable`·`conversation_condition_unavailable`). 같은 요청 ID 재전송은 동일 결과, 중복 승인 시 단일 실행. [에이전트 코어](api/agent-core.md) |
 | `POST /api/v1/analyses/{analysisId}/runs/{runId}/cancel` | 해당 실행을 취소 | 200. 이미 준비 또는 실패로 끝났으면 409 |
 | `GET/POST /api/v1/analyses/{analysisId}/runs/{runId}/upload-supplement` | 보완 필요 상태·사유·대상 공고 조회(GET)와 등록된 본인 PDF의 보완 점검 실행 접수(POST) | POST는 `Idempotency-Key`와 `{"uploadId"}`만 허용하며 202와 조회 `Location` 반환. 브라우저 해시·채택 필드는 400, 미적재 파일 409, 타 계정 404, `private, no-store` |
@@ -118,7 +118,7 @@ TypeScript 화면에서는 `createClient<Database>(url, publishableKey)`로 생�
 
 ## 3. 공유 프로필 변경을 승인한다
 
-데스크톱 메뉴의 **공유 프로필** 또는 모바일의 **계정 → 공유 프로필 열기**에서 확인된 검색 조건과 대기 중인 변경안을 본다. 원 단위 최대 구매 예산, 희망 지역, 공급면적 범위와 입주 월 범위를 지정할 수 있다. 출퇴근 목적지의 저장·해제는 해당 분석의 출퇴근 경로에서 확인한다. 보유 자금과 추가 입금은 원래 분석의 자금표에서 관리한다. [출퇴근 계약](api/commute.md) · [자금표 계약](api/funding-plan.md)
+데스크톱 메뉴의 **공유 프로필** 또는 모바일의 **계정 → 공유 프로필 열기**에서 확인된 검색 조건과 대기 중인 변경안을 본다. 원 단위 최대 구매 예산, 희망 지역, 희망 평형(주거전용면적 정수부 ㎡형) 범위와 입주 월 범위를 지정할 수 있다. 출퇴근 목적지의 저장·해제는 해당 분석의 출퇴근 경로에서 확인한다. 보유 자금과 추가 입금은 원래 분석의 자금표에서 관리한다. [출퇴근 계약](api/commute.md) · [자금표 계약](api/funding-plan.md)
 
 완료된 분석의 비교 대화에 “다음 검색부터 구매 예산을 7억 원으로 바꿔줘”라고 입력하면 이전 값과 제안 값, 근거 문장이 담긴 변경안이 열린다. 사용자가 **공유 프로필에 반영**을 누른 뒤 맞춤 검색을 열면 승인한 값으로 시작한다. 검색 버튼을 눌러 결과를 조회한다. 계약 기간·거래 종류·단지 교체 변경은 같은 분석의 새 실행으로 기록하며 공유 프로필을 바꾸지 않는다. [비교 대화 계약](api/comparison-v1.md#비교-결과에-질문하고-계약-기간을-변경한다)
 
@@ -136,16 +136,22 @@ TypeScript 화면에서는 `createClient<Database>(url, publishableKey)`로 생�
 | --- | --- |
 | `region_codes` | 공식 지역 목록에서 선택한 5자리 코드 배열 |
 | `budget_max_won` | 원 단위 정수 문자열. 예를 들어 7억 원은 `"700000000"` |
-| `supply_area_min_m2`, `supply_area_max_m2` | ㎡ 단위의 양수 십진 문자열로 두 끝값을 전달 |
+| `exclusive_area_class_min`, `exclusive_area_class_max` | 희망 평형(Q-53). 주택형 표기의 주거전용면적 정수부를 1~999 정수(JSON 숫자)로 두 끝값을 함께 전달하며 양 끝을 포함한다. 예: 59㎡형~84㎡형은 `59`, `84` |
+| `supply_area_min_m2`, `supply_area_max_m2` | 이전 기준(공급면적) 저장값. 읽기와 `null` 해제만 받고 새 값은 22023으로 거부한다. 새 평형을 정하면 서버가 이 두 키를 함께 비운다. 이전 기준으로 만든 대기 변경안의 승인은 22023 `search_profile_area_basis_outdated`로 막는다 |
 | `move_in_start_month`, `move_in_end_month` | `YYYY-MM` 형식으로 첫 달과 마지막 달을 전달 |
 
-대화에서 면적 범위를 제안하려면 “공급면적을 84㎡에서 100㎡로”처럼 기준을 지정한다. 희망 지역은 공식 지역 목록과 대조한다. 목록을 불러오지 못하면 지역 검색을 보류하고, 이미 승인한 구매 예산·공급면적·입주 월은 입력란에 복원한다.
+대화에서 희망 면적을 제안하려면 “희망 평형을 59㎡형~84㎡형으로”처럼 ㎡형(전용면적 정수부)으로 말한다. 평 단위·공급면적·소수 면적은 평형으로 환산하지 않고 다시 입력을 안내한다. 이전 기준(공급면적)으로 저장된 값은 화면에 “이전 기준(공급면적)으로 저장된 희망 면적 — 다시 입력해 주세요”로 보이고 맞춤 검색 조건에는 넣지 않으며 그 사실을 알린다. 희망 지역은 공식 지역 목록과 대조한다. 목록을 불러오지 못하면 지역 검색을 보류하고, 이미 승인한 구매 예산·희망 평형·입주 월은 입력란에 복원한다.
 
 결정 전 대기·거절·취소 상태는 현재 조건을 유지한다. 프로필을 승인한 뒤에도 저장된 분석의 조건·결과와 자금 항목은 그 분석에서 그대로 복원된다.
 
 2026-11-23 서울 Supabase 개발 프로젝트에서 임시 계정 두 개로 검수했다. 한 계정이 공식 목록의 지역을 승인하고 같은 예산 변경안을 동시에 두 번 승인했을 때 버전은 변경안마다 한 번씩 올랐다. 다른 계정의 결정 요청은 거부됐으며 다시 로그인해 승인·거절·취소 이력과 원래 비교 결과를 조회했다. 실제 개발 인증에 연결한 로컬 브라우저에서는 합성 비교 결과의 대화에서 예산 8억 원을 승인하고 다음 검색을 열어 입력값을 확인했다. [마이그레이션](../supabase/migrations/20261123133946_shared_search_profile.sql) · [인증 검수](../scripts/smoke_shared_profile.mjs)
 
 ## 4. 화면별 구현 범위와 남은 검수를 확인한다
+
+- **면적 표시(Q-53)**: 모든 화면의 면적 주 표시는 주거전용면적 평형이다(예: `59㎡형 · 전용 59.9314㎡`). 전용면적은 주택형 표기(`HOUSE_TY`, 바깥 공백 무시)나 확인된 전용면적 값에서만 정하고, 둘 다 없으면 ‘전용면적 미확인’으로 둔다. 공급면적은 `공급 81.55㎡`처럼 보조 줄의 부가 정보로 표시한다. 평 환산 표시는 쓰지 않는다. 공유 화면 함수는 `public/app/display.js`의 `houseTypeArea`·`areaMarkup`이고 저장 보고서(화면·PDF)는 `주거전용면적` 행 다음에 `공급면적(부가 정보)` 행을 둔다.
+- **최근 분석(Q-54)**: 사이드바와 내 분석은 `list_recent_analyses(p_limit)` RPC(publishable key·사용자 JWT, 1~50)를 읽는다. 응답 행은 `analysisId`, `runId`, `title`, `status`, `updatedAt`, `modelNo`, `houseType`, `areaClass`다. 새 분석 제목은 게시 공고 목록의 단지명(청약홈 `HOUSE_NM`)이고 없으면 `공고 N · 주택형 M`이다. 제목 아래 보조 줄로 `59㎡형 · 059.9314B`(평형·주택형)를 보여 같은 단지의 분석을 구분한다. 채팅 목록의 최근 분석 줄도 같은 형식이다.
+- **지역 칩(Q-54)**: 공고 카드·달력 일정·공고 상세·맞춤 검색 결과·채팅 공고 카드·분석 화면 머리에 지역을 칩으로 항상 표시한다. 확인 지역은 `regionName`, 코드 미확인 공고는 `addressRegion`과 ‘주소 기준’ 표시, 둘 다 없으면 ‘지역 미확인’이다. 공용 함수는 `regionChip`이며 주소 기준 값은 표시 전용이다. [공고 목록 계약](api/notice-directory.md#공고-목록을-읽는다)
+- **희망 면적 조건(Q-53)**: 맞춤 검색·채팅 확인 카드의 조건은 `exclusiveArea: {basis: 'exclusive_area_class', min, max}`(정수 ㎡형, 양 끝 포함)다. 이전 공급면적 범위 카드(`supplyArea`)는 읽어서 ‘이전 기준’ 안내를 보이고 그대로 실행하지 않는다. [맞춤 검색 계약](api/notice-search.md)
 
 - **진행 중인 청약 목록 페이지**는 B7 화면 통합 대상으로 등록했다. 로그인한 사용자가 예산 입력 전에도 오늘 접수 중인 공고를 열 수 있게 한다. 화면 착수 전 백엔드가 공고 일정과 범위를 받는 전용 조회 계약을 인계한다. 현재 `POST /api/v1/notices/search`는 지역·예산을 요구하는 맞춤 검색용이다. 카드·달력 시안과 검수 사례는 [개발 계획](development-plan.md#진행-중인-청약-목록-페이지를-준비한다)에서 확인한다.
 - 공고 문서 작업자가 처리한 수집본에서는 호실 또는 동·호 라인 × 층 구간(`unit.kind`: `"room"` | `"band"`) 단위로 분양가·필수 옵션과 주택형 공급면적 각각의 확인 상태를 읽을 수 있다. 비교 결과·자금표·보고서·비교 대화 화면은 `unit.kind === "band"`일 때 `'가격 구간'`, 그 외에는 `'호실'` 문구를 표시하고, 개별 호실 번호를 추정하지 않는다. 본문 정정 표지(`in_pdf_correction_unverified`), 공식 색인 해시 변경(`official_document_hash_changed`), 구간 검산 보류(`band_household_count_mismatch`·`band_floor_overlap`) 등 보류 사유와 후속 행동을 함께 표시한다. 지원 서식, LH 외부 첨부 한계와 오프라인 표본 관측 범위는 [공고 문서 작업자](api/notice-documents.md)에서 확인한다.

@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { ApiError, isUuid, readJsonRequest } from './http-input.js';
 import { isDate, isPublicLabel, koreaDate } from './public-fields.js';
 import { applicationStatus, evaluateNoticeSearch, parseNoticeSearchConditions, readIndex } from './notice-search.js';
-import type { ApplicationStatus, CollectionSource, DateRange, Notice, NoticeSearchConditions, ReasonCode, SourceId } from './notice-search.js';
+import type {
+  ApplicationStatus, CollectionSource, DateRange, Notice, NoticeSearchConditions, ReasonCode, SearchReasonCode, SourceId,
+} from './notice-search.js';
 import { parseAnalysisRun } from './analysis-runs.js';
 import type { AnalysisRun } from './analysis-runs.js';
 
@@ -57,13 +59,15 @@ export type ChatSearchSummaryNotice = {
   kind: Exclude<Notice['kind'], 'unsupported'>;
   regionCode: string | null;
   regionName: string | null;
+  // 지역 코드를 확인하지 못한 공고의 주소 기준 표시값(시·도·시·군·구). 지역 판정에는 쓰지 않는다.
+  addressRegion: string | null;
   applicationStatus: ApplicationStatus;
   modelsCount: number;
   matchedRoomsCount: number;
   needsReviewRoomsCount: number;
   minSubtotalWon: string | null;
   maxSubtotalWon: string | null;
-  reasonCodes: ReasonCode[];
+  reasonCodes: SearchReasonCode[];
 };
 
 export type ChatSearchResultSummary = {
@@ -132,6 +136,7 @@ export type LookupNotice = {
   regionCode: string | null;
   regionName: string | null;
   parentRegionCode: string | null;
+  addressRegion: string | null;
   application: DateRange | null;
   applicationSegments: DateRange[] | null;
   applicationStatus: ApplicationStatus;
@@ -341,6 +346,7 @@ function projectNotice(
     sourceIds: notice.sourceIds.filter(source => source !== 'applyhome_notice_pdf'),
     regionCode, regionName: regionVerified ? regions.names.get(regionCode) ?? null : null,
     parentRegionCode: notice.parentRegionCode ?? null,
+    addressRegion: regionVerified ? null : notice.addressRegion ?? null,
     application: application && { ...application },
     applicationSegments: applicationSegments ? applicationSegments.map(range => ({ ...range })) : null,
     applicationStatus: status,
@@ -482,23 +488,13 @@ function parseNoticeAnalysisInput(value: unknown): NoticeAnalysisInput | null {
 
 const maxChatSummaryNotices = 10;
 
-function trimDecimalString(value: string): string {
-  return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
-}
-
 function canonicalizeSearchConditions(conditions: NoticeSearchConditions): NoticeSearchConditions {
   return {
     regionCodes: [...conditions.regionCodes].sort(compareText),
     budgetMaxWon: conditions.budgetMaxWon,
     includeClosed: conditions.includeClosed,
-    ...(conditions.supplyArea
-      ? {
-          supplyArea: {
-            min: trimDecimalString(conditions.supplyArea.min),
-            max: trimDecimalString(conditions.supplyArea.max),
-            unit: conditions.supplyArea.unit,
-          },
-        }
+    ...(conditions.exclusiveArea
+      ? { exclusiveArea: { basis: 'exclusive_area_class' as const, min: conditions.exclusiveArea.min, max: conditions.exclusiveArea.max } }
       : {}),
     ...(conditions.moveIn ? { moveIn: { start: conditions.moveIn.start, end: conditions.moveIn.end } } : {}),
   };
@@ -538,6 +534,7 @@ function summarizeSearchNotice(
     kind: notice.kind as Exclude<Notice['kind'], 'unsupported'>,
     regionCode: notice.regionCode,
     regionName: notice.regionCode ? regionNames.get(notice.regionCode) ?? null : null,
+    addressRegion: notice.regionCode ? null : notice.addressRegion ?? null,
     applicationStatus: notice.applicationStatus,
     modelsCount: notice.models.length,
     matchedRoomsCount: notice.counts.matchedRooms,

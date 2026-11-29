@@ -200,7 +200,9 @@ class CatalogDocumentTests(unittest.TestCase):
                          ('conflict', None, ['correction_relation_unverified'], 'D-04', ['700000000', '710000000']))
         self.assertEqual([e['version'] for e in sale['evidence']], ['sha256:aa', 'sha256:bb'])
         self.assertEqual(room(result, '101동 101호')['requiredOptions']['status'], 'confirmed')
-        self.assertEqual(room(result, '101동 101호')['subtotal']['reasons'], ['sale_price_conflict'])
+        # 화면이 실제 원인(판본 간 적용 관계 미확정)을 말하도록 구체 사유를 분류 사유 뒤에 붙인다(Q-54).
+        self.assertEqual(room(result, '101동 101호')['subtotal']['reasons'],
+                         ['sale_price_conflict', 'correction_relation_unverified'])
         self.assertEqual(room(result, '101동 102호')['subtotal']['won'], '720000000')
         self.assertIn('multiple_documents_same_edition', codes(result))
         agreeing = run(priced('101동 101호', '700000000', '0') + priced('101동 101호', '700000000', '0', document=corrected))
