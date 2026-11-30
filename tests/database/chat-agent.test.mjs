@@ -379,6 +379,8 @@ test('chat recommendation completion persists verified filters without search ap
   assert.equal(message.agentReply.status, 'queued');
   assert.equal(message.agentReply.recommendationConditions, undefined);
   const profileBefore = await rpc('read_search_profile');
+  // 사용자가 첫 카드의 결과를 받기 전에 이미 보낸 발화.
+  const early = await rpc('post_chat_message', chat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
 
   await as('service_role');
   const job = await rpc('claim_chat_agent_reply', 180, message.agentReply.id);
@@ -446,6 +448,21 @@ test('chat recommendation completion persists verified filters without search ap
     { code: 'PT409', message: 'chat_search_proposal_missing' });
   await as('authenticated', peer);
   await assert.rejects(rpc('read_chat_detail', chat.chatId), notFound);
+
+  await as('authenticated', owner);
+  const follow = await rpc('post_chat_message', chat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
+  const otherChat = (await rpc('create_chat', randomUUID(), '합성 별도 대화')).chat;
+  const other = await rpc('post_chat_message', otherChat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
+  await as('service_role');
+  async function getEarlierCards(posted) {
+    const task = await rpc('claim_chat_agent_reply', 180, posted.agentReply.id);
+    const context = await rpc('read_chat_agent_reply_context', task.replyId, task.generation, task.leaseToken);
+    return context.recentMessages.filter(row => row.recommendationConditions)
+      .map(row => [row.role, row.content, row.recommendationConditions]);
+  }
+  assert.deepEqual(await getEarlierCards(early), []);
+  assert.deepEqual(await getEarlierCards(other), []);
+  assert.deepEqual(await getEarlierCards(follow), [['user', message.userMessage.content, recommendationConditions]]);
 
   await as('authenticated', owner);
   await rpc('delete_personal_data', 'message', randomUUID(), message.userMessage.id);
@@ -709,4 +726,41 @@ test('message, chat, and account deletion cascade chat_agent_replies and block i
   const leftB = await one('select count(*)::int as n from private.chat_agent_replies where user_id = $1 and id = $2', [ownerB, msgB.agentReply.id]);
   assert.equal(leftA.n, 0);
   assert.equal(leftB.n, 1);
+});
+
+test('a large historical directory remains complete in the owner API and partial within the worker context budget', async () => {
+  const owner = await createOwner();
+  await configureSources();
+  const idx = makeSyntheticDirectory();
+  const current = { ...idx.notices[0], models: [], sourceIds: ['applyhome_apt'] };
+  const closedTitle = '합성 오래된 모집 공고 '.repeat(12).trim();
+  idx.publicationScope = 'all_available';
+  idx.publicationWindow.start = '2020-01-01';
+  idx.coverage.sources[1].status = 'empty';
+  idx.notices = [
+    ...Array.from({ length: 3500 }, (_, index) => ({
+      ...current, title: closedTitle, noticeNo: String(9_900_100_000 + index), edition: '2020-01-01',
+      application: { start: '2020-01-02', end: '2020-01-03' },
+    })),
+    current,
+  ];
+  await as('service_role');
+  await rpc('publish_notice_directory', json(idx),
+    json({ '11200': '서울특별시 성동구', '11215': '서울특별시 광진구' }));
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const published = await rpc('read_notice_directory_index');
+  assert.equal(published.notices.length, idx.notices.length);
+  assert.equal(published.coverage.status, 'complete');
+  assert.equal(published.publicationScope, 'all_available');
+  const chat = (await rpc('create_chat', randomUUID(), '합성 전체 목록 대화')).chat;
+  const sent = await rpc('post_chat_message', chat.chatId, randomUUID(), '공고를 찾아줘', 'help', null, null);
+  await as('service_role');
+  const job = await rpc('claim_chat_agent_reply', 180, sent.agentReply.id);
+  const context = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+  assert.ok(context.recommendationRegions.length > 4000);
+  assert.ok(Buffer.byteLength(JSON.stringify(context), 'utf8') < 4 * 1024 * 1024);
+  assert.equal(context.directoryIndex.coverage.status, 'partial');
+  assert.ok(context.directoryIndex.notices.length < idx.notices.length);
+  assert.ok(context.directoryIndex.notices.some(notice => notice.noticeNo === current.noticeNo));
 });

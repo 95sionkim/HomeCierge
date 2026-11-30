@@ -6,6 +6,7 @@ import {
   scheduleBadge,
   rangesFor,
   rangeLabel,
+  publicationScopeLabel,
   publicationText,
   inRange,
   dateText,
@@ -16,6 +17,11 @@ import {
   regionChip,
 } from './display.js';
 import { mascot } from './mascot.js';
+
+const observationStamp = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 
 export function sourceChip(synthetic) {
   return `<button type="button" class="source" data-action="source">${icon(synthetic ? 'layers' : 'database')}${synthetic ? '합성 자료' : '청약홈'}</button>`;
@@ -83,6 +89,10 @@ function selectedNotices(state) {
     );
 }
 
+export function directoryMatchCount(state) {
+  return selectedNotices(state).filter(({ notice }) => !state.day || inRange(notice, state.day)).length;
+}
+
 function listHTML(state, records) {
   if (state.directoryLoading && !state.directory)
     return emptyState('loader-circle', '공고를 불러오는 중입니다.');
@@ -94,13 +104,16 @@ function listHTML(state, records) {
       '<button class="action secondary" data-action="reload">다시 조회</button>',
     );
   const matches = records.filter(({ notice }) => !state.day || inRange(notice, state.day));
+  const morePages = Boolean(state.directory?.page.nextCursor);
   if (matches.length) {
     const visible = matches.slice(0, state.visible);
-    return `<div class="notice-grid">${visible.map(({ notice, index }) => card(notice, index, state.directory?.asOf)).join('')}</div>${matches.length > visible.length ? `<div class="more-notices"><button type="button" class="action secondary" data-action="more-notices">공고 더 보기 ${icon('chevron-down')}</button><span class="small muted">${visible.length} / ${matches.length}건</span></div>` : ''}`;
+    const count = morePages ? `${visible.length}건 표시` : `${visible.length} / ${matches.length}건`;
+    return `<div class="notice-grid">${visible.map(({ notice, index }) => card(notice, index, state.directory?.asOf)).join('')}</div>${matches.length > visible.length || morePages ? `<div class="more-notices"><button type="button" class="action secondary" data-action="more-notices"${state.directoryLoading ? ' disabled' : ''}>공고 더 보기 ${icon('chevron-down')}</button><span class="small muted">${count}</span></div>` : ''}`;
   }
   if (state.directoryLoading) return emptyState('loader-circle', '다음 공고를 불러오는 중입니다.');
   const hasFilter = state.filter !== 'all' || state.query || state.day;
   const uncertain =
+    morePages ||
     state.dirError ||
     state.directory?.scopeIssues?.length ||
     state.directory?.counts?.unknown ||
@@ -212,14 +225,16 @@ export function directoryView(state) {
     )
     .join('')}</div>`;
   const coverageIssue = d?.scopeIssues?.length || (d && d.coverage?.status !== 'complete');
+  const scope = publicationScopeLabel(d?.publicationScope);
+  const observed = Date.parse(d?.observedAt);
   return `${hero(state)}<div class="columns"><section class="main-column" aria-labelledby="listing-title"><div class="section-top"><h2 id="listing-title">공고 목록${d ? `<small>${esc(d.counts?.listed ?? '—')}건</small>` : ''}</h2>${viewSelector}</div>
     <div class="toolbar"><div class="filter-row" role="group" data-choice-group aria-label="접수 상태">${filters.map(([key, label]) => `<button class="filter" data-filter="${key}" aria-pressed="${state.filter === key}" tabindex="${state.filter === key ? 0 : -1}">${label}</button>`).join('')}</div></div>
     <div class="utility-row"><label class="search-box">${icon('search')}<span class="sr-only">공고명, 지역 또는 공고번호 검색</span><input id="notice-search" type="search" placeholder="공고명, 지역 또는 공고번호" value="${esc(state.query)}" autocomplete="off"></label><label class="check-field"><input id="include-closed" type="checkbox"${state.includeClosed ? ' checked' : ''}>종료 공고 포함</label></div>
+    ${d ? `<div class="directory-foot" aria-label="수집 범위와 관측 시각">${sourceChip(d.dataOrigin === 'synthetic')}${scope ? `<span>수집 범위 <strong>${esc(scope)}</strong></span>` : ''}<span>모집공고일 ${esc(rangeLabel(d.publicationWindow, false))}</span><span>관측 시각 ${Number.isFinite(observed) ? `${esc(observationStamp.format(observed))} KST` : '미확인'}</span></div>` : ''}
     ${state.dirError && d ? `<div class="scope-note">${icon('triangle-alert')}<div>목록 일부를 불러오지 못했습니다. ${esc(errorText(state.dirError))} <button type="button" class="text-button" data-action="reload">다시 조회</button></div></div>` : ''}
     ${d && state.directoryLoading && state.session ? `<p class="loading-more" role="status">공고 ${d.notices.length}건을 읽었습니다. 다음 목록을 불러오는 중입니다.</p>` : ''}
     ${coverageIssue ? `<div class="scope-note">${icon('circle-help')}<span>관측일 또는 수집 범위를 확인 중입니다. 현재 건수는 일부 공고만 포함할 수 있습니다.</span></div>` : ''}
     <div id="directory-results">${panels.results}</div>
-    ${d ? `<div class="directory-foot">${sourceChip(d.dataOrigin === 'synthetic')}<span>모집공고일 ${esc(rangeLabel(d.publicationWindow, false))} · 한국시간 기준</span></div>` : ''}
   </section><aside id="directory-summary" class="side-stack" aria-label="일정 요약">${panels.summary}</aside></div>`;
 }
 

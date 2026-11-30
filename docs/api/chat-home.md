@@ -9,7 +9,7 @@
 
 응답의 `status`는 조회 완료 `ready`, 일부 자료 미확인 `partial`, 프로필 설정 필요 `profile_incomplete` 중 하나다. `notices[].models`에는 선택 가능한 주택형과 `apiTopPriceWon`이 담긴다. 사용자가 **분석하러 가기**를 누르면 공고·회차·모델을 묶어 분석을 시작하고 내 분석으로 이동한다. PDF 확보와 호실 가격 비교는 분석 단계에서 진행한다.
 
-일반 채팅에서도 청약 공고를 요청할 수 있다. 에이전트가 `recommendations` 의도로 지역·예산·희망 평형·접수 상태를 해석하고, 검증된 `recommendationConditions`를 해당 사용자 메시지에 저장한다. 프로필에 승인된 값은 이번 질문에 생략한 조건을 채운다. `GET /api/v1/chats/{chatId}`는 현재 권한으로 목록을 읽어 `messages[].agentReply.recommendations`로 같은 주택형 카드를 돌려준다. 목록을 읽을 수 없으면 `unavailable`을 표시하며 대화는 계속 열 수 있다. 기존 조건 변경 제안과 프로필 승인은 별도 흐름이다.
+일반 채팅에서도 청약 공고를 요청할 수 있다. 에이전트가 `recommendations` 의도로 지역·예산·희망 평형·접수 상태를 해석하고, 검증된 `recommendationConditions`를 해당 사용자 메시지에 저장한다. 첫 추천은 승인된 프로필에서 생략한 조건을 채운다. 같은 채팅에서 지역만 좁히면 직전 추천 카드에 적용한 분양가 상한·전용 평형·접수 상태를 이어받는다. `GET /api/v1/chats/{chatId}`는 현재 권한으로 목록을 읽어 `messages[].agentReply.recommendations`로 같은 주택형 카드를 돌려준다. 목록을 읽을 수 없으면 `unavailable`을 표시하며 대화는 계속 열 수 있다. 기존 조건 변경 제안과 프로필 승인은 별도 흐름이다.
 
 ## 1. HTTP 경로와 권한을 확인한다
 
@@ -48,12 +48,12 @@
 
 ## 3. 같은 이름 회차 구분과 조회 범위 밖을 표시한다
 
-`GET /api/v1/notices/lookup`과 채팅 안의 공고 찾기는 게시된 공유 색인의 **접수 중·접수 예정·접수 종료·일정 확인 필요** 공고를 모두 조회한다(지원 대상 외 `unsupported` 유형은 제외하고 건수를 `counts.excludedUnsupported`에 남긴다).
+별도 공고 찾기 화면(`#lookup`)의 `GET /api/v1/notices/lookup`과 채팅에서 메시지로 요청한 회차 조회는 게시된 공유 색인의 **접수 중·접수 예정·접수 종료·일정 확인 필요** 공고를 조회한다(지원 대상 외 `unsupported` 유형은 제외하고 건수를 `counts.excludedUnsupported`에 남긴다). 채팅의 **조회한 공고 회차 보기**에서 별도 화면으로 이동해 회차와 주택형을 고를 수 있다.
 
 - **미병합 원칙**: 공고명이 같은 여러 회차를 하나로 합치지 않는다. 각 항목마다 `edition`(모집공고일), `noticeNo`(공고번호), `houseManageNo`(주택관리번호), `kind`(`new_sale` 신규분양·`unranked` 무순위·`remaining` 잔여세대·`resupply` 재공급·`unknown` 유형 확인 필요), `applicationStatus`(접수 상태), `regionName`, `models`와 `sameTitleCount`를 함께 반환한다.
 - **조회 범위·관측 시각**: 응답의 `publicationWindow`, `observedAt`, `coverage`, `scopeIssues`, `outOfScopeNotice`를 화면에 표시한다. 일치하는 항목이 없으면 해당 모집공고일 구간과 관측 시각 안에서 찾지 못했으며 그 밖의 회차는 **조회 범위 밖**임을 안내한다.
 - **부분 수집 보류**: 색인의 `coverage.status`가 `complete`가 아니면 0건을 정상 0건으로 확정하지 않는다. 화면은 "수집이 완전하지 않아 0건으로 확정하지 않습니다"로 보류하고, 서버 함수가 기록하는 assistant 응답도 0건 확정 문구 대신 누락 가능성을 안내하며 찾은 건수에도 같은 단서를 붙인다.
-- **S-03 및 채팅 연결**: 사용자가 회차를 고르면 기존 주택형 선택 다이얼로그(`models[].analysisInput`·`selectionBlockers`)로 이어진다. 채팅 화면에서 분석을 시작하면 `start_chat_notice_workspace(p_chat_id, p_request_key, p_input)`가 새 분석을 해당 채팅에 연결하고 `enqueue_analysis_run`을 같은 트랜잭션에서 실행한다.
+- **S-03 및 채팅 연결**: 사용자가 회차를 고르면 기존 주택형 선택 다이얼로그(`models[].analysisInput`·`selectionBlockers`)로 이어진다. 채팅 공고 카드에서 바로 분석을 시작하거나 채팅에서 회차 조회 화면을 열어 시작하면 `start_chat_notice_workspace(p_chat_id, p_request_key, p_input)`가 새 분석을 해당 채팅에 연결하고 `enqueue_analysis_run`을 같은 트랜잭션에서 실행한다.
 - **분석 제목(Q-54)**: 새 분석의 제목은 게시 공고 목록의 단지명(청약홈 `HOUSE_NM`, 예: `청량리 롯데캐슬 하이루체`)이고, 단지명을 찾지 못하면 이전 자동 라벨 `공고 N · 주택형 M`이다. 마이그레이션 `20261128120000_exclusive_area_basis.sql`은 이전 자동 라벨과 정확히 같은 분석·채팅 제목만, 입력 스냅샷 카탈로그의 `HOUSE_NM` 보고값이나 연결 공고 행에서 확실히 얻은 단지명으로 바꾼다. 사용자가 바꾼 제목은 그대로 둔다. 목록에서는 제목 아래 `59㎡형 · 059.9314B`(평형·주택형) 보조 줄로 같은 단지의 분석을 구분한다.
 - **지역 칩(Q-54)**: 공고 찾기 결과와 검색 요약의 공고 카드에는 지역 칩을 항상 표시한다. 코드가 확인되지 않은 공고는 `addressRegion`(주소 기준, 표시 전용)을, 그것도 없으면 ‘지역 미확인’을 보인다.
 

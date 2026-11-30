@@ -1209,12 +1209,12 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
 if __package__:
     from .agent_chat_recommendations import (
         continues_recommendations, empty_recommendation_request, resolve_chat_recommendation_request,
-        wants_recommendations,
+        narrows_card_to_region, wants_recommendations,
     )
 else:
     from agent_chat_recommendations import (
         continues_recommendations, empty_recommendation_request, resolve_chat_recommendation_request,
-        wants_recommendations,
+        narrows_card_to_region, wants_recommendations,
     )
 
 _CHAT_UNCONFIRMED_EXEC_RE = re.compile(
@@ -1782,12 +1782,14 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         intent = None
 
     raw_recommendation = raw_output.get('recommendationRequest')
-    if (intent in ('search_confirm', 'search_clarify') and isinstance(context.get('recommendationRegions'), list)
-            and context.get('originalAction') == 'help' and raw_output.get('profileProposal') is None
-            and (wants_recommendations(message) or continues_recommendations(message, context.get('recentMessages') or []))):
-        # 이전 출력 형식으로 돌아온 추천 요청도 서버의 새 조건으로 검증한다.
+    if (isinstance(context.get('recommendationRegions'), list) and context.get('originalAction') == 'help'
+            and raw_output.get('profileProposal') is None and (
+                (intent in ('search_confirm', 'search_clarify') and
+                 (wants_recommendations(message) or continues_recommendations(message, context.get('recentMessages') or [])))
+                or (intent in ('help', 'lookup') and narrows_card_to_region(message, context)))):
+        # 특정 지역으로 직전 카드를 좁히는 요청은 일반 도움말이나 공고명 조회로 처리하지 않는다.
         intent = 'recommendations'
-        raw_output = {**raw_output, 'searchProposal': None}
+        raw_output = {**raw_output, 'searchProposal': None, 'lookupQuery': None}
         raw_recommendation = empty_recommendation_request()
 
     answer = raw_output.get('answer')

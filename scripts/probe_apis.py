@@ -211,7 +211,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def run_probe(name, spec, keys, overrides):
+def run_probe(name, spec, keys, overrides, *, timeout=25):
     timestamp = datetime.now(timezone.utc)
     if any(k.lower() in AUTH_PARAMS for k in {**spec['params'], **overrides}):
         return {'probe': name, 'status': 'invalid_params', 'reason': '인증값은 비밀파일에 저장'}, None, None
@@ -246,7 +246,7 @@ def run_probe(name, spec, keys, overrides):
     opener = urllib.request.build_opener(NoRedirect)
     try:
         request = urllib.request.Request(spec['url'] + '?' + urllib.parse.urlencode(params), headers=headers)
-        with opener.open(request, timeout=25) as response:
+        with opener.open(request, timeout=timeout) as response:
             raw = response.read(10 * 1024 * 1024 + 1)
             result.update(http_status=response.status, content_type=response.headers.get('Content-Type'))
             if len(raw) > 10 * 1024 * 1024:

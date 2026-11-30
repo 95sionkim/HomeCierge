@@ -580,3 +580,32 @@ test('an aged publication stops being readable even with all source permissions 
   await as('authenticated', users.verified);
   assert.equal(await read(), null);
 });
+
+test('directory publication accepts complete historical scope above 1000 rows without raising the search limit', async () => {
+  const historical = fixture();
+  historical.publicationScope = 'all_available';
+  historical.publicationWindow.start = '2020-03-08';
+  const [notice] = historical.notices;
+  historical.notices = Array.from({ length: 1002 }, (_, index) => ({
+    ...notice, noticeNo: String(9_900_010_000 + index), edition: '2020-03-08',
+    application: { start: '2020-03-09', end: '2020-03-10' }, inventoryComplete: false,
+    sourceIds: ['applyhome_apt'], models: [],
+  }));
+  const names = { '99990': '합성시', '99999': '합성시 가람구' };
+  const put = (index) => db.query('select public.publish_notice_directory($1,$2)', [JSON.stringify(index), JSON.stringify(names)]);
+  await as('service_role');
+  await assert.rejects(publish(historical), invalid);
+  await assert.rejects(put({ ...historical, publicationScope: 'recent_60_days' }), invalid);
+  await assert.rejects(put({ ...historical, publicationScope: null }), invalid);
+  await assert.rejects(put({
+    ...historical,
+    coverage: { status: 'partial', sources: historical.coverage.sources.map((s, i) => i ? s : { ...s, status: 'partial' }) },
+  }), invalid);
+  await put(historical);
+  await as('authenticated', users.verified);
+  const published = await directory();
+  assert.equal(published.notices.length, 1002);
+  assert.equal(published.publicationScope, 'all_available');
+  assert.equal(published.publicationWindow.start, '2020-03-08');
+  assert.equal(await read(), null);
+});

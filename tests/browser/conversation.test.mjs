@@ -958,13 +958,16 @@ async function verifyCitedConversation(width) {
   const webUrl2 = 'https://example.com/transit';
   const webTitle1 = '합성 교통 "자료" <img src=x onerror="window.__aiXss=3">';
   const webTitle2 = '합성 노선 안내';
+  const lawQuestion = '이 공고에 적용되는 청약 규정은 어디에서 확인해?';
+  const lawUrl = 'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=99900001';
+  const lawTitle = '합성 주택공급 규칙 원문';
 
   const ctx = await browser.newContext({ viewport: { width, height: 900 } });
   await installMockAuth(ctx, owner, [
     { id: aid, latest_run_id: rid, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-11-10T01:00:00Z' },
   ]);
 
-  let pollCount = 0, invalidWebUrl = false;
+  let pollCount = 0, invalidWebUrl = false, lawTurn = null;
   await ctx.route('**/*', async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -976,8 +979,25 @@ async function verifyCitedConversation(width) {
     if (p === `/api/v1/analyses/${aid}/runs/${rid}/result`) {
       return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, result: comparisonFixture } });
     }
-    if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation` && req.method() === 'GET') {
-      pollCount += 1;
+    if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation`) {
+      if (req.method() === 'GET') pollCount += 1;
+      if (req.method() === 'POST') {
+        lawTurn = {
+          id: 'f1000000-0000-4000-8000-000000000016',
+          runId: rid,
+          message: req.postDataJSON().message,
+          intent: 'help',
+          createdAt: '2026-11-10T01:09:00Z',
+          answer: '청약 규정의 공식 근거를 확인합니다.',
+          proposal: null,
+          agentReply: {
+            status: 'answered', model: 'gpt-6.2-sol',
+            answer: '외부 검색\n합성 규정은 법제처 원문에서 확인할 수 있습니다. [1]',
+            citations: [{ kind: 'external_web', reference: lawUrl, label: lawTitle }],
+            completedAt: '2026-11-10T01:09:02Z',
+          },
+        };
+      }
       const firstReply =
         pollCount === 1
           ? { status: 'queued', model: 'gpt-6.2-sol', answer: null, citations: [], completedAt: null }
@@ -1059,6 +1079,7 @@ async function verifyCitedConversation(width) {
                 completedAt: '2026-11-10T01:08:03Z',
               },
             },
+            ...(lawTurn ? [lawTurn] : []),
           ],
         },
       });
@@ -1124,6 +1145,19 @@ async function verifyCitedConversation(width) {
     await titleLinks.first().waitFor();
     assert.equal(await titleLinks.first().getAttribute('href'), webUrl1);
     assert.equal(pollCount, 3);
+
+    assert.equal(await page.getByRole('link', { name: '법령 근거', exact: true }).count(), 0);
+    const lawInput = page.locator('#conversation-input');
+    assert.equal(await lawInput.getAttribute('placeholder'), `예: ${lawQuestion}`);
+    await lawInput.fill(lawQuestion);
+    await lawInput.press('Enter');
+    const lawAnswer = page.locator('.conv-msg-ai').filter({ hasText: '합성 규정은 법제처 원문에서 확인할 수 있습니다.' });
+    const lawSource = lawAnswer.getByRole('region', { name: '웹 출처' }).getByRole('link', { name: lawTitle });
+    await lawSource.waitFor();
+    assert.equal(lawTurn?.message, lawQuestion);
+    assert.equal(await lawAnswer.getByRole('link', { name: `웹 출처 1 ${lawTitle} (새 탭)`, exact: true }).getAttribute('href'), lawUrl);
+    assert.equal(await lawSource.getAttribute('href'), lawUrl);
+    await titleLinks.first().waitFor();
 
     if (width === 1440) {
       invalidWebUrl = true;

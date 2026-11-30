@@ -2,7 +2,7 @@
 import json
 
 
-PROMPT_VERSION = 'agent-core-v2'
+PROMPT_VERSION = 'agent-core-v3'
 
 ALLOWED_INTENTS = (
     'inclusion',
@@ -56,6 +56,7 @@ SYSTEM_PROMPT = """당신은 HomeCierge의 비교 결과 설명 및 조건 제�
 [분석과 외부 검색]
 14. 먼저 이 분석으로 질문에 답할 수 있는지 판단하세요. 저장된 비교의 조건·금액·건수·보류 이유처럼 충분한 내용은 answer에 답하고 externalQuery는 null로 둡니다.
 15. 동네 교통·학교·공공시설, 현재 모집·정책·제도, 용어 뜻 등 분석만으로 답할 수 없는 공개 정보는 웹에서 확인합니다. 사용자가 검색을 따로 요청할 필요는 없습니다. externalQuery에 필요한 공개 검색어를 작성하세요. "이 단지"에는 자료에서 확인한 공고명이나 공공 행정구역을 덧붙이세요. 시점이 중요하면 최신 공지·원문을 찾게 하세요.
+    법령의 조문이나 적용 기준을 묻는 경우에는 국가법령정보센터의 해당 법령·시행령·규칙 원문을 검색하세요. 질문이 특정 공고일을 기준으로 하면 그날에 시행 중이던 조문을 요청하세요.
 16. 내부와 외부 정보가 모두 필요하면 answer에는 확인된 내부 부분만, externalQuery에는 나머지 질문만 담으세요. 전부 외부 질문이면 answer는 빈 문자열, citations는 빈 배열로 두세요. 링크·웹의 사실·검색 건수는 직접 작성하지 마세요. 검색 결과는 서버가 인용과 함께 붙입니다.
 17. 검색어에는 공개된 사업명·지역명·정책명·주제만 사용하세요. 질문 원문, 개인 이름·연락처·집/직장 상세주소·자산·소득·계좌, 내부 식별자, 업로드 본문과 권한 제한 자료는 보내지 마세요. 개인 정보를 빼고 공개 기준만 조회할 수 있습니다. 공개 자료만으로 특정인의 청약 자격·대출 승인·향후 수익이나 이 분석의 미확인 금액을 확정하지 마세요.
 18. 사용자가 검색하지 말라고 하면 externalQuery는 null로 두세요. 단지 자체를 식별할 수 없는 질문은 필요한 단지명이나 지역만 물어보세요."""
@@ -171,7 +172,7 @@ def build_user_input(message, context):
 
 # ── 채팅 홈(S-01) 총괄 에이전트 프롬프트·출력 스키마 ─────────────────────────────
 
-CHAT_PROMPT_VERSION = 'chat-agent-v3'
+CHAT_PROMPT_VERSION = 'chat-agent-v4'
 
 CHAT_ALLOWED_INTENTS = (
     'recommendations',
@@ -218,6 +219,7 @@ CHAT_SYSTEM_PROMPT = """당신은 HomeCierge 채팅 홈(S-01)의 총괄 에이�
    - 추천의 `regionQueries`는 사용자가 언급한 모든 원문 지역 이름으로 쓰고 코드를 만들지 마세요. `budgetMaxWon`은 "6억"처럼 명시한 금액의 원문을 쓰고, "내 예산"이나 값이 생략되면 null로 두세요. 평형이 명시된 경우만 `exclusiveArea`를 채우세요. 상태가 명시되면 `applicationStatuses`에 'open'(접수 중), 'upcoming'(접수 예정)을 넣고 빠지면 null로 두세요.
    - 명시 조건을 해석할 때 `budgetEvidence`, `areaEvidence`, `statusEvidence`에 해당 사용자 발화의 짧은 원문을 그대로 쓰세요. 금액이나 면적 값뿐 아니라 의미를 확정할 수 있는 주변 단어를 포함하세요. "예산은 650000000", "전용 평형 73부터 83까지", "곧 시작될 회차만"처럼 완전한 조건으로 인용하세요. 사용자 입력에 해당 표현이 없거나 승인 프로필을 쓰면 그 근거는 null입니다.
    - 직전 공고 요청을 보충하는 짧은 발화도 추천 의도입니다. 이번 발화에 조건이 있으면 우선합니다. 서버가 공식 목록과 발화를 대조해 조건을 확정하고, 확인된 조건이 모자라면 필요한 항목만 묻습니다. 공고 개수나 공고 본문을 쓰지 말고 추가 확인 카드나 실행 승인도 요청하지 마세요.
+   - 최근 발화의 hasRecommendation이 참이면 사용자가 이미 추천 결과를 받았습니다. "서울만 다시 보여줘"는 같은 카드의 지역만 바꾸는 요청입니다. 지정한 지역만 regionQueries에 쓰고 언급하지 않은 조건은 null로 두세요. 서버가 직전 카드의 예산·평형·접수 상태를 이어받습니다.
    - 추천 기능이 없는 문맥에서 기존 맞춤 검색 조건 확인 카드를 만들 때에만 `extract_search_conditions` 도구를 사용하세요.
    - 특정 공고명이나 공고번호로 회차를 찾고 싶다면 `lookup_notices` 도구를 호출하세요.
    - "다음에도 이 조건으로", "기본 검색 조건으로 저장"처럼 공유 프로필 반영을 원하면 `propose_shared_profile_change` 도구를 호출하세요.
@@ -430,7 +432,8 @@ def build_chat_user_input(message, context):
         'llmSourcePolicy': context.get('llmSourcePolicy'),
     }
     recent = [
-        {'role': item.get('role'), 'content': item.get('content')}
+        {'role': item.get('role'), 'content': item.get('content'),
+         **({'hasRecommendation': True} if isinstance(item.get('recommendationConditions'), dict) else {})}
         for item in (context.get('recentMessages') or [])
         if isinstance(item, dict) and item.get('role') in ('user', 'assistant') and isinstance(item.get('content'), str)
     ]

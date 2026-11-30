@@ -87,7 +87,7 @@ export function readChatRecommendationConditions(value: unknown) {
 
 export function evaluateDirectoryRecommendations(index: ReturnType<typeof readDirectoryIndex>, conditions: Conditions,
   asOf: string, statuses: OpenStatus[] = openStatuses) {
-  const { dataOrigin, observedAt, publicationWindow, regionCodes, names, coverage, notices } = index;
+  const { dataOrigin, observedAt, publicationWindow, publicationScope, regionCodes, names, coverage, notices } = index;
   if (dataOrigin !== 'collected') throw new Error('invalid_search_index');
   const results: Recommendation[] = [];
   let incomplete = coverage.status !== 'complete' || asOf !== koreaDate.format(new Date(observedAt));
@@ -129,5 +129,5 @@ export function evaluateDirectoryRecommendations(index: ReturnType<typeof readDi
   }
   results.sort(compareNotices);
   return { contractVersion, status: incomplete ? 'partial' as const : 'ready' as const, asOf, observedAt,
-    publicationWindow, notices: results };
+    publicationWindow, ...(publicationScope ? { publicationScope } : {}), notices: results };
 }

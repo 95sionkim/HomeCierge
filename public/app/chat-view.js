@@ -1,6 +1,6 @@
 import * as api from './client.js';
 import { mascot } from './mascot.js';
-import { isChatRecommendationResult, recommendationCard, recommendationId, recommendationInput } from './home-recommendations.js';
+import { isChatRecommendationResult, recommendationCard, recommendationId, recommendationInput, recommendationPublicationLabel } from './home-recommendations.js';
 import {
   esc,
   icon,
@@ -11,6 +11,7 @@ import {
   publicationText,
   rangesFor,
   rangeLabel,
+  publicationScopeLabel,
   dateText,
   errorText,
   won,
@@ -166,6 +167,7 @@ function loginGateView(mode) {
 
 function lookupScopeBanner(lookup) {
   const windowLabel = rangeLabel(lookup.publicationWindow, false);
+  const scope = publicationScopeLabel(lookup.publicationScope);
   const observedLabel = formatStamp(lookup.observedAt);
   const sources = (lookup.coverage?.sources ?? [])
     .map((src) => `${sourceLabels[src.source] ?? src.source} · ${coverageLabels[src.status] ?? '확인 필요'}`)
@@ -173,6 +175,7 @@ function lookupScopeBanner(lookup) {
   const incomplete = lookup.scopeIssues?.length || lookup.coverage?.status !== 'complete';
   return `<div class="lookup-scope-box" aria-label="조회 범위와 관측 시각">
     <div class="lookup-scope-meta">
+      ${scope ? `<span>수집 범위 <strong>${esc(scope)}</strong></span>` : ''}
       <span>${icon('database')}모집공고일 범위 <strong>${esc(windowLabel)}</strong></span>
       <span>관측 시각 <strong>${esc(observedLabel)} KST</strong></span>
     </div>
@@ -226,7 +229,7 @@ function lookupCardMarkup(notice, selectedKey) {
   </label>`;
 }
 
-function lookupPanelMarkup(s, inChat) {
+function lookupPanelMarkup(s) {
   const modeOptions = [
     ['auto', '자동 판별'],
     ['name', '공고명'],
@@ -276,6 +279,7 @@ function lookupPanelMarkup(s, inChat) {
           <h3>검색 결과 <small>${esc(s.lookup.counts.matched)}건${truncated ? ` (상위 ${s.lookup.counts.returned}건 표시)` : ''}</small></h3>
           ${s.lookup.counts.sameTitleGroups > 0 ? badge('partial', 'info', '같은 이름 회차 구분') : ''}
         </div>
+        ${truncated ? '<p class="lookup-scope-limit">더 오래된 회차를 보려면 공고명 전체 또는 10자리 공고번호로 범위를 좁혀 찾아보세요.</p>' : ''}
         ${
           s.lookup.counts.sameTitleGroups > 0
             ? '<p class="lookup-dup-banner" role="note">같은 이름의 공고가 여러 회차 존재합니다. 이름만 같은 다른 회차를 합치지 않았으므로 공고일·공고번호·주택관리번호를 확인해 고르세요.</p>'
@@ -287,7 +291,7 @@ function lookupPanelMarkup(s, inChat) {
         <div class="lookup-actions-bar">
           <button type="button" class="action primary" data-chat-view="select-edition"${selected ? '' : ' disabled'}>${esc(ctaLabel)} ${icon('arrow-right')}</button>
           ${
-            !inChat
+            !s.lookupChatId
               ? `<button type="button" class="action secondary" data-chat-view="open-in-new-chat"${s.creatingChat ? ' disabled' : ''}>${icon('message-square')}${s.creatingChat ? '채팅 생성 중' : '새 채팅에 기록하고 이어가기'}</button>`
               : ''
           }
@@ -676,7 +680,7 @@ function renderChatRecommendations(reply, s) {
   const budgetLabel = typeof budget === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(budget) ? ` · 분양가 예산 ${won(budget)}` : '';
   return `<section class="chat-recommendations" aria-label="추천 청약">
     <h3>조건에 맞는 청약 공고</h3>
-    <p class="small muted">청약홈 API · ${esc(dateText(result.asOf))} 기준${esc(budgetLabel)}</p>
+    <p class="small muted">청약홈 API · ${esc(recommendationPublicationLabel(result))}${esc(budgetLabel)}</p>
     ${s.recommendationStartError?.replyId === reply.id ? `<p class="plan-error" role="alert">${esc(s.recommendationStartError.message)}</p>` : ''}
     ${notices.length ? `<div class="chat-list-grid">
       ${notices.map(notice => recommendationCard(notice, s.recommendationModels, Boolean(s.recommendationStarting),
@@ -710,7 +714,7 @@ function renderAgentReplyMarkup(reply, s) {
 
   const lookupShortcut = reply.lookupQuery?.query
     ? `<div class="chat-agent-inline-actions">
-        <button type="button" class="action secondary compact" data-chat-agent="run-lookup" data-query="${esc(reply.lookupQuery.query)}" data-mode="${esc(reply.lookupQuery.mode || 'auto')}">${icon('search')}공고 찾기 패널에서 보기</button>
+        <button type="button" class="action secondary compact" data-chat-agent="run-lookup" data-query="${esc(reply.lookupQuery.query)}" data-mode="${esc(reply.lookupQuery.mode || 'auto')}">${icon('arrow-up-right')}공고 회차 보기</button>
       </div>`
     : '';
 
@@ -820,7 +824,7 @@ function chatDetailMarkup(s) {
   }
   const chat = s.chat;
   const hasTimeline = s.messages.length > 0 || s.analyses.length > 0;
-  return `<div class="chat-page-wrap">
+  return `<div class="chat-page-wrap chat-detail-wrap">
     <header class="chat-detail-header">
       <div class="chat-header-main">
         <a class="text-button compact-back" href="#home">${icon('arrow-left')}채팅 홈</a>
@@ -846,54 +850,27 @@ function chatDetailMarkup(s) {
       </div>
     </header>
 
-    <div class="chat-workspace-grid">
-      <section class="chat-thread-panel" aria-label="대화 및 분석 시간순 기록">
-        <div class="chat-timeline" id="chat-timeline">
-          ${
-            hasTimeline
-              ? renderTimelineList(s)
-              : `<div class="empty-state compact-empty">${icon('message-square')}<h3>대화를 시작해 보세요.</h3><p>희망 지역과 분양가 예산을 말해 보세요. 접수 중이거나 예정된 공고를 찾아봅니다.</p></div>`
-          }
-        </div>
-        <form id="chat-message-form" class="chat-composer-card compact-composer" novalidate>
-          <label class="sr-only" for="chat-message-input">채팅 메시지 입력</label>
-          <textarea id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="예: 광진구에서 7억 이하로 접수 예정인 청약 찾아줘" ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
-          ${s.messageError ? `<p class="plan-error" role="alert">${esc(s.messageError)}</p>` : ''}
-          <div class="chat-composer-foot">
-            <span class="small muted">Enter 전송 · Shift+Enter 줄바꿈</span>
-            <button type="submit" class="action primary compact" ${s.sendingMessage ? 'disabled' : ''}>${icon('send')}${s.sendingMessage ? '전송 중' : '전송'}</button>
-          </div>
-        </form>
-      </section>
-
-      <aside class="chat-lookup-column" aria-label="공고 찾기 및 연결된 분석">
-        ${lookupPanelMarkup(s, true)}
+    <section class="chat-thread-panel" aria-label="대화 및 분석 시간순 기록">
+      <div class="chat-timeline" id="chat-timeline" role="region" aria-label="채팅 기록" tabindex="0">
         ${
-          s.analyses.length
-            ? `<section class="chat-linked-panel" aria-labelledby="chat-linked-heading">
-                <h2 id="chat-linked-heading">이 채팅의 분석 <small>${s.analyses.length}건</small></h2>
-                <div class="chat-linked-list">
-                  ${s.analyses
-                    .map((a) => {
-                      const href = a.latestRunId ? `#run/${esc(a.analysisId)}/${esc(a.latestRunId)}` : null;
-                      return `<div class="chat-linked-row">
-                        <div class="chat-linked-copy">
-                          <strong>${esc(a.title)}</strong>
-                          <small>${esc([a.houseType ? analysisAreaLine(a) : a.modelNo ? `모델 ${a.modelNo}` : null, a.noticeNo ? `공고 ${a.noticeNo}` : null].filter(Boolean).join(' · ') || '상세 확인')}</small>
-                        </div>
-                        <div class="chat-linked-actions">
-                          ${analysisStatusBadge(a)}
-                          ${href ? `<a class="text-button" href="${href}">결과 ${icon('arrow-right')}</a>` : ''}
-                        </div>
-                      </div>`;
-                    })
-                    .join('')}
-                </div>
-              </section>`
-            : ''
+          hasTimeline
+            ? renderTimelineList(s)
+            : `<div class="empty-state compact-empty">${icon('message-square')}<h3>대화를 시작해 보세요.</h3><p>희망 지역과 분양가 예산을 말해 보세요. 접수 중이거나 예정된 공고를 찾아봅니다.</p></div>`
         }
-      </aside>
-    </div>
+        ${s.lookup?.notices?.length ? `<div class="chat-agent-inline-actions">
+          <button type="button" class="action secondary compact" data-chat-view="open-lookup-result">${icon('arrow-up-right')}조회한 공고 회차 보기</button>
+        </div>` : ''}
+      </div>
+      <form id="chat-message-form" class="chat-composer-card compact-composer" novalidate>
+        <label class="sr-only" for="chat-message-input">채팅 메시지 입력</label>
+        <textarea id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="예: 광진구에서 7억 이하로 접수 예정인 청약 찾아줘" ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
+        ${s.messageError ? `<p class="plan-error" role="alert">${esc(s.messageError)}</p>` : ''}
+        <div class="chat-composer-foot">
+          <span class="small muted">Enter 전송 · Shift+Enter 줄바꿈</span>
+          <button type="submit" class="action primary compact" ${s.sendingMessage ? 'disabled' : ''}>${icon('send')}${s.sendingMessage ? '전송 중' : '전송'}</button>
+        </div>
+      </form>
+    </section>
   </div>`;
 }
 
@@ -901,13 +878,13 @@ function standaloneLookupMarkup(s) {
   return `<div class="chat-page-wrap">
     <header class="chat-detail-header">
       <div class="chat-header-main">
-        <a class="text-button compact-back" href="#home">${icon('arrow-left')}채팅 홈</a>
+        <a class="text-button compact-back" href="${s.lookupChatId ? `#chat/${esc(s.lookupChatId)}` : '#home'}">${icon('arrow-left')}${s.lookupChatId ? '채팅으로 돌아가기' : '채팅 홈'}</a>
         <h1 id="page-heading">공고 찾기</h1>
         <p class="chat-header-meta">공고명이나 공고번호로 같은 이름의 회차를 구분해 선택한 뒤 주택형 선택과 분석 시작으로 이어집니다.</p>
       </div>
     </header>
     <div class="standalone-lookup-wrap">
-      ${lookupPanelMarkup(s, false)}
+      ${lookupPanelMarkup(s)}
     </div>
   </div>`;
 }
@@ -933,11 +910,13 @@ function initialState() {
     recommendationStarting: null,
     recommendationStartError: null,
     lookupMode: 'auto',
+    lookupChatId: null,
     lookupQuery: '',
     lookupLoading: false,
     lookupError: null,
     lookupFormError: '',
     lookup: null,
+    lookupReceivedAt: null,
     selectedKey: null,
     creatingChat: false,
     pendingNewChatKey: null,
@@ -954,13 +933,27 @@ function initialState() {
   };
 }
 
-export function createChatView({ root, render, announce, user, navigate, openAuth, openNoticeModels, onOpenChat, onReviewProfileChange, onChatsChanged, onStartRecommendation }) {
+export function createChatView({ root, render, announce, user, navigate, openAuth, openNoticeModels, onOpenChat, onOpenLookup, onReviewProfileChange, onChatsChanged, onStartRecommendation }) {
   let s = initialState();
   let generation = 0;
   let detailController = null;
   let lookupController = null;
   let decisionController = null;
   let pollTimer = null;
+
+  function syncKeyboardViewport() {
+    const viewport = window.visualViewport;
+    // 모바일 키보드가 레이아웃을 그대로 두고 보이는 높이만 줄인 경우를 처리한다.
+    const isOpen = root.querySelector('#chat-message-input:focus') &&
+      viewport?.scale === 1 && window.innerHeight - viewport.height > 100;
+    root.classList.toggle('chat-keyboard-open', Boolean(isOpen));
+    if (isOpen) root.style.setProperty('--chat-visible-height', `${viewport.height}px`);
+    else root.style.removeProperty('--chat-visible-height');
+  }
+
+  window.visualViewport?.addEventListener('resize', syncKeyboardViewport);
+  root.addEventListener('focusin', syncKeyboardViewport);
+  root.addEventListener('focusout', () => requestAnimationFrame(syncKeyboardViewport));
 
   function clearPoll() {
     if (pollTimer !== null) {
@@ -1016,6 +1009,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
 
   function applyLookupResult(lookup, lookupError = null) {
     s.lookup = lookup ?? null;
+    s.lookupReceivedAt = lookup && !lookupError ? Date.now() : null;
     s.lookupError = lookupError ? (typeof lookupError === 'string' ? { code: lookupError } : lookupError) : null;
     if (lookup?.query) {
       s.lookupQuery = lookup.query.raw;
@@ -1441,12 +1435,13 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     }
   }
 
-  function enter({ kind, chatId = null, mode = 'auto', invalid = false, initialLookup = null }) {
+  function enter({ kind, chatId = null, mode = 'auto', invalid = false, initialLookup = null, linkedLookup = null }) {
     ++generation;
     abortAll();
     s = initialState();
     s.routeKind = kind;
     s.chatId = chatId;
+    s.lookupChatId = linkedLookup?.chatId ?? null;
     s.lookupMode = mode === 'name' || mode === 'number' ? mode : 'auto';
     if (initialLookup) {
       applyLookupResult(initialLookup.lookup, initialLookup.lookupError);
@@ -1462,9 +1457,13 @@ export function createChatView({ root, render, announce, user, navigate, openAut
         return;
       }
       void loadChatDetail(chatId);
-    } else {
+    } else if (linkedLookup?.lookup) {
+      applyLookupResult(linkedLookup.lookup);
       render();
-    }
+    } else if (linkedLookup?.query) {
+      s.lookupQuery = linkedLookup.query;
+      void runLookup(linkedLookup.query, s.lookupMode);
+    } else render();
   }
 
   root.addEventListener('click', (event) => {
@@ -1515,19 +1514,11 @@ export function createChatView({ root, render, announce, user, navigate, openAut
         }
       } else if (action === 'open-notice-lookup') {
         const noticeNo = agentBtn.dataset.noticeNo;
-        if (noticeNo) {
-          s.lookupQuery = noticeNo;
-          s.lookupMode = 'number';
-          void runLookup(noticeNo, 'number');
-        }
+        if (noticeNo && s.chat) onOpenLookup({ chatId: s.chat.chatId, query: noticeNo, mode: 'number' });
       } else if (action === 'run-lookup') {
         const q = agentBtn.dataset.query;
         const m = agentBtn.dataset.mode || 'auto';
-        if (q) {
-          s.lookupQuery = q;
-          s.lookupMode = ['auto', 'name', 'number'].includes(m) ? m : 'auto';
-          void runLookup(q, s.lookupMode);
-        }
+        if (q && s.chat) onOpenLookup({ chatId: s.chat.chatId, query: q, mode: m });
       } else if (action === 'review-profile' && replyId) {
         const reply = findAgentReply(replyId);
         if (reply?.profileProposal?.changeId) {
@@ -1554,10 +1545,13 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       render();
     } else if (action === 'retry-lookup') {
       void runLookup(s.lookupQuery, s.lookupMode);
+    } else if (action === 'open-lookup-result' && s.chat && s.lookup) {
+      onOpenLookup({ chatId: s.chat.chatId, mode: s.lookupMode, query: s.lookupQuery,
+        lookup: s.lookup, lookupReceivedAt: s.lookupReceivedAt });
     } else if (action === 'select-edition') {
       const selected = s.lookup?.notices?.find((n) => noticeKey(n) === s.selectedKey);
       if (selected) {
-        openNoticeModels(selected, s.routeKind === 'chat' ? s.chat?.chatId ?? null : null);
+        openNoticeModels(selected, s.lookupChatId);
       }
     } else if (action === 'open-in-new-chat') {
       void openLookupInNewChat();

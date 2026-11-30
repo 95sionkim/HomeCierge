@@ -75,7 +75,8 @@ _TIMED_APPLY = re.compile(r'(?:곧|지금|당장|추후|나중에).{0,12}(?:접�
 _CLOSED = re.compile(r'(?:마감|종료)(?:된)?\s*(?:공고|건|것|포함|만)')
 _LIST_TOPIC = re.compile(r'공고|분양|청약')
 _LIST_ACTION = re.compile(r'찾|검색|정리|목록|보여|추천|조회|진행|예정|맞는|있(?:어|나|나요|을까)')
-_FOLLOWUP = re.compile(r'^(?:그러면|그럼|그중|그\s*조건|거기에|거기서|아까)|(?:로|으로)\s*(?:바꿔|좁혀)|(?:만|도)\s*(?:보여|추가)')
+_FOLLOWUP = re.compile(r'^(?:그러면|그럼|그중|그\s*조건|거기에|거기서|아까)|(?:로|으로)\s*(?:바꿔|좁혀)|(?:만|도)\s*(?:다시\s*)?(?:보여|추가)')
+_ONLY_REGION = re.compile(r'(?:그럼\s*|그러면\s*|그중(?:에서)?\s*)?(.+?)만\s*(?:다시\s*)?보여\s*(?:줘요?|주세요)[.!?]?')
 _REPLACE_REGION = re.compile(r'\s*(?:은|는|을|를)?\s*(?:빼고|제외|말고)')
 _PRIVATE_JUDGMENT = re.compile(
     r'(?:내가|제가|우리\s*가구|내\s*가점).{0,30}(?:자격|1순위|당첨|대출\s*한도)'
@@ -97,28 +98,41 @@ def continues_recommendations(message, recent_messages):
             or _OPEN.search(message) or _UPCOMING.search(message)
             or re.fullmatch(r'[가-힣]{2,10}(?:요)?[.!]?', message.strip())):
         return False
-    recent_user = [entry['content'] for entry in recent_messages
+    recent_user = [entry for entry in recent_messages
                    if isinstance(entry, dict) and entry.get('role') == 'user' and isinstance(entry.get('content'), str)]
-    return any(wants_recommendations(previous) for previous in recent_user[-3:])
+    return any(entry.get('hasRecommendation') or entry.get('recommendationConditions')
+               or wants_recommendations(entry['content']) for entry in recent_user[-3:])
 
 
 def empty_recommendation_request():
     return dict.fromkeys(REQUEST_KEYS | EVIDENCE_KEYS)
 
 
-def _user_messages(message, context):
-    yield message
+def _recommendation_history(message, context):
+    """최근 카드 뒤에 사용자가 보충한 말과 해당 카드의 적용 조건을 함께 읽는다."""
+    texts = [message]
     if wants_recommendations(message) and not _FOLLOWUP.search(message):
-        return
+        return texts, {}
     for entry in reversed(context.get('recentMessages') or []):
         if not isinstance(entry, dict) or entry.get('role') != 'user' or not isinstance(entry.get('content'), str):
             continue
         previous = entry['content']
+        if isinstance(entry.get('recommendationConditions'), dict):
+            return texts, entry['recommendationConditions']
         if _PRIVATE_JUDGMENT.search(previous):
-            return
-        yield previous
+            break
+        texts.append(previous)
         if wants_recommendations(previous):
-            return
+            break
+    return texts, {}
+
+
+def narrows_card_to_region(message, context):
+    match = _ONLY_REGION.fullmatch(message.strip())
+    if not match or not _recommendation_history(message, context)[1]:
+        return False
+    _, names = _region_index(context.get('recommendationRegions'))
+    return ' '.join(match[1].split()) in names or match[1].strip() == '수도권'
 
 
 def _region_index(entries):
@@ -302,7 +316,7 @@ def _area_from_evidence(span):
     return None
 
 
-def _latest_statuses(texts, request):
+def _latest_statuses(texts, request, default):
     for text in texts:
         if _CLOSED.search(text):
             return None
@@ -320,7 +334,7 @@ def _latest_statuses(texts, request):
             return None
         if _TIMED_APPLY.search(text):
             return None
-    return list(APP_STATUSES)
+    return [status for status in APP_STATUSES if status in default]
 
 
 def _valid_request(request):
@@ -374,16 +388,17 @@ def resolve_chat_recommendation_request(request, message, context):
         return None, '공식 지역 목록을 확인하지 못했습니다. 잠시 뒤 다시 요청해 주세요.', []
     if CAPITAL_REGION_CODES <= by_code.keys():
         names['수도권'] = CAPITAL_REGION_CODES
-    texts = list(_user_messages(message, context))
+    texts, previous = _recommendation_history(message, context)
     profile = context.get('sharedProfile') if isinstance(context.get('sharedProfile'), dict) else {}
     stored = profile.get('conditions') if isinstance(profile.get('conditions'), dict) else {}
 
     codes, has_regions = _latest_regions(texts, names, request['regionQueries'])
     if not has_regions:
-        saved_codes = stored.get('region_codes')
+        saved_codes = previous.get('regionCodes', stored.get('region_codes'))
         if isinstance(saved_codes, list) and all(isinstance(code, str) and code in by_code for code in saved_codes):
             codes = set(saved_codes)
 
+    saved_budget = previous.get('salePriceBudgetMaxWon', stored.get('sale_price_budget_max_won'))
     budget, has_budget = None, False
     for text in texts:
         budget, has_budget = _budget_from_text(text)
@@ -399,12 +414,14 @@ def resolve_chat_recommendation_request(request, message, context):
             has_budget = True
             break
         if _PROFILE_BUDGET.search(text):
+            saved_budget = stored.get('sale_price_budget_max_won')
             break
     if not has_budget:
-        saved_budget = stored.get('sale_price_budget_max_won')
         if isinstance(saved_budget, str) and _WON.fullmatch(saved_budget):
             budget = saved_budget
 
+    saved_area = normalize_area_class_range(stored.get('exclusive_area_class_min'), stored.get('exclusive_area_class_max'))
+    default_area = previous.get('exclusiveArea', saved_area)
     area, has_area, valid_area = None, False, True
     for text in texts:
         area, has_area, valid_area = _area_from_text(text)
@@ -421,11 +438,12 @@ def resolve_chat_recommendation_request(request, message, context):
             has_area, valid_area = True, False
             break
         if _PROFILE_AREA.search(text):
+            default_area = saved_area
             break
     if not has_area:
-        area = normalize_area_class_range(stored.get('exclusive_area_class_min'), stored.get('exclusive_area_class_max'))
+        area = default_area
 
-    statuses = _latest_statuses(texts, request)
+    statuses = _latest_statuses(texts, request, previous.get('applicationStatuses', APP_STATUSES))
     missing = []
     if not codes or len(codes) > 50:
         missing.append('희망 지역을 시·도나 시·군·구, 읍·면·동 이름으로')

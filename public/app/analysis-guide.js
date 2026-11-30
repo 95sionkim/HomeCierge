@@ -9,7 +9,6 @@ export const reviewSections = Object.freeze({
   comparison: '가격 비교',
   funding: '내 자금',
   commute: '출퇴근',
-  law: '법령 근거',
   news: '지역 뉴스',
   report: '보고서',
 });
@@ -81,10 +80,6 @@ const guides = {
   commute: {
     question: '이 집에서 목적지까지 얼마나 걸리는지 볼게요.',
     detail: '대중교통과 자동차 경로를 따로 조회하고, 조회하지 못한 수단은 이유와 함께 보여 드려요.',
-  },
-  law: {
-    question: '공고 조건의 법령 근거를 원문과 함께 볼게요.',
-    detail: '개인의 청약 자격은 판정하지 않고, 근거 조문과 확인 범위를 함께 보여 드려요.',
   },
   news: {
     question: '이 지역의 최근 뉴스를 원문 링크와 함께 볼게요.',

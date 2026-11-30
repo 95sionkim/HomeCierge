@@ -31,6 +31,10 @@ const monthPattern = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const maxAreaClass = 999;
 const koreaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' });
 const maxIndexBytes = 2 * 1024 * 1024;
+const maxDirectoryIndexBytes = 8 * 1024 * 1024;
+export const maxDirectoryNotices = 20_000;
+const directoryScopes = ['all_available', 'recent_60_days', 'recent_30_days'] as const;
+type PublicationScope = typeof directoryScopes[number];
 const utf8 = new TextEncoder();
 const maxNoticesPerList = 50;
 // 세 그룹을 12개씩 담으면 모델 최대 36개와 호실 최대 24개에 근거를 붙인다.
@@ -74,6 +78,7 @@ export type Notice = {
 };
 type Index = {
   dataOrigin: typeof dataOrigins[number]; observedAt: string; publicationWindow: DateRange;
+  publicationScope?: PublicationScope;
   regionCodes: ReadonlySet<string>; coverage: Coverage; notices: Notice[];
 };
 
@@ -250,13 +255,20 @@ function readNotice(value: unknown): Notice {
     ...(applicationSegments ? { applicationSegments } : {}) };
 }
 
-export function readIndex(value: unknown): Index {
-  indexAssert(hasShape(value, ['contractVersion', 'dataOrigin', 'observedAt', 'publicationWindow', 'coverage', 'notices'], ['regionCodes']));
-  const { contractVersion, dataOrigin, observedAt, coverage } = value;
+export function readIndex(value: unknown, purpose: 'search' | 'directory' = 'search'): Index {
+  const directory = purpose === 'directory';
+  const fields = directory ? ['regionCodes', 'publicationScope'] : ['regionCodes'];
+  indexAssert(hasShape(value, ['contractVersion', 'dataOrigin', 'observedAt', 'publicationWindow', 'coverage', 'notices'], fields));
+  const { contractVersion, dataOrigin, observedAt, coverage, publicationScope } = value;
   const publicationWindow = readRange(value.publicationWindow, isDate);
   indexAssert(contractVersion === 'notice-search-index/v1' && isChoice(dataOrigins, dataOrigin)
     && isTimestamp(observedAt)
     && publicationWindow && hasShape(coverage, ['status', 'sources']));
+  indexAssert(publicationScope === undefined || isChoice(directoryScopes, publicationScope));
+  if (publicationScope === 'recent_60_days' || publicationScope === 'recent_30_days') {
+    const days = publicationScope === 'recent_60_days' ? 60 : 30;
+    indexAssert(Date.parse(publicationWindow.end) - Date.parse(publicationWindow.start) === (days - 1) * 86_400_000);
+  }
   const { status } = coverage;
   indexAssert(isChoice(coverageStatuses, status));
   const sources = readList(coverage.sources, collectionSources.length, entry => {
@@ -277,7 +289,7 @@ export function readIndex(value: unknown): Index {
   indexAssert((dataOrigin === 'synthetic' || catalogCodes.length > 0)
     && catalogCodes.every((code, i) => i === 0 || catalogCodes[i - 1] < code));
   const regionCodes = new Set(catalogCodes);
-  const notices = readList(value.notices, 1000, readNotice);
+  const notices = readList(value.notices, directory ? maxDirectoryNotices : 1000, readNotice);
   assertUnique(notices.map(notice => `${notice.houseManageNo}:${notice.noticeNo}`));
   if (regionCodes.size) {
     indexAssert(notices.every(({ regionCode, parentRegionCode }) => (regionCode === null || regionCodes.has(regionCode))
@@ -287,8 +299,9 @@ export function readIndex(value: unknown): Index {
     const hasNotices = notices.some(notice => notice.sourceIds.includes(source));
     indexAssert(sourceStatus === 'partial' || hasNotices === (sourceStatus === 'complete'));
   }
-  indexAssert(utf8.encode(JSON.stringify(value)).byteLength <= maxIndexBytes);
-  return { dataOrigin, observedAt, publicationWindow, regionCodes, coverage: { status, sources }, notices };
+  indexAssert(utf8.encode(JSON.stringify(value)).byteLength <= (directory ? maxDirectoryIndexBytes : maxIndexBytes));
+  return { dataOrigin, observedAt, publicationWindow, regionCodes, coverage: { status, sources }, notices,
+    ...(publicationScope === undefined ? {} : { publicationScope }) };
 }
 
 export type ApplicationStatus = 'open' | 'upcoming' | 'closed' | 'unknown';

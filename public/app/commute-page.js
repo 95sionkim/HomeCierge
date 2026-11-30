@@ -158,6 +158,7 @@ function routeCard(mode, r, demo) {
 export function createCommutePage({ root, render }) {
   let ctx, previewRequest, preview, previewError, originEditing, originDraft, originEdited;
   let profileRequest, routeRequest, transitRequest, profile, profileError, saving, change, draft, result, error, message, edited;
+  let composingAddress, addressNeedsRender;
 
   function reset() {
     previewRequest?.abort();
@@ -166,6 +167,8 @@ export function createCommutePage({ root, render }) {
     transitRequest?.abort();
     ctx = previewRequest = preview = previewError = profileRequest = routeRequest = transitRequest = profile = profileError = change = result = error = null;
     originEditing = originEdited = saving = edited = false;
+    composingAddress = null;
+    addressNeedsRender = false;
     originDraft = draft = message = '';
   }
 
@@ -234,6 +237,17 @@ export function createCommutePage({ root, render }) {
     return Boolean(ctx && !ctx.guest && preview?.status === 'ready' && (preview.origin.address === null || originEditing));
   }
 
+  function canQuery() {
+    return Boolean(ctx && preview?.status === 'ready' && !routeRequest && !transitRequest && !saving && !change
+      && !composingAddress?.isConnected && draft.trim()
+      && (isManualOrigin() ? originDraft.trim() : preview.origin.address));
+  }
+
+  function updateQueryButton(form) {
+    const button = form.querySelector('button[type="submit"]');
+    if (button) button.disabled = !canQuery();
+  }
+
   async function fetchClientTransit(transitQuery) {
     const here = ctx;
     const tc = new AbortController();
@@ -266,11 +280,9 @@ export function createCommutePage({ root, render }) {
   }
 
   async function query() {
-    if (!ctx || !preview || preview.status !== 'ready' || routeRequest || transitRequest || saving || change || document.hidden) return;
+    if (!canQuery() || document.hidden) return;
     const destination = draft.trim();
-    const manual = isManualOrigin();
-    const originInput = manual ? originDraft.trim() : null;
-    if (!destination || (manual ? !originInput : !preview.origin.address)) return;
+    const originInput = isManualOrigin() ? originDraft.trim() : null;
     const here = ctx;
     const c = new AbortController();
     transitRequest?.abort();
@@ -391,11 +403,7 @@ export function createCommutePage({ root, render }) {
       return heading + `<p class="ref-state" role="status">${icon('circle-pause')}${esc(messages[preview.status])}</p>`;
     }
     const saved = profile?.commute_destination;
-    const manual = isManualOrigin();
     const busy = Boolean(routeRequest || transitRequest);
-    const hasOrigin = Boolean(preview?.status === 'ready' && (manual ? originDraft.trim() : preview.origin.address));
-    const hasDestination = Boolean(draft.trim());
-    const canSubmit = hasOrigin && hasDestination && !busy && !saving && !change;
     const summary = result && result.status !== 'ready'
       ? `<p class="ref-state" role="status">${icon('circle-pause')}${esc(resultHoldMessage(result))}</p>`
       : '';
@@ -411,7 +419,7 @@ export function createCommutePage({ root, render }) {
       <input id="commute-destination" name="destination" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(draft)}" ${demo || saving || change ? 'readonly' : ''}>
       ${!demo && saved && draft === saved ? '<small>공유 프로필에 저장한 목적지를 불러왔습니다.</small>' : ''}
       <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요. 서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회하며, 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.'}</small></div></div>
-      <div class="commute-actions"><button class="action primary" type="submit" ${canSubmit ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
+      <div class="commute-actions"><button class="action primary" type="submit" ${canQuery() ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
       ${!demo && profile && !change ? '<button class="text-action" type="button" data-commute="review">공유 목적지로 저장</button>' : ''}
       ${!demo && saved && !change ? '<button class="text-action" type="button" data-commute="clear">공유 목적지 해제</button>' : ''}
       ${profileError && !profileRequest ? '<button class="text-action" type="button" data-commute="reload">공유 목적지 다시 읽기</button>' : ''}</div>
@@ -426,33 +434,57 @@ export function createCommutePage({ root, render }) {
       </section>` : ''}`;
   }
 
-  root.addEventListener('input', e => {
-    if (!ctx) return;
-    if (e.target.id === 'commute-destination') {
-      const hadValue = Boolean(draft.trim());
-      draft = e.target.value;
+  function isAddressField(field) {
+    return ctx && !ctx.guest && field instanceof HTMLInputElement && field.form?.id === 'commute-query'
+      && (field.id === 'commute-destination' || field.id === 'commute-origin') && !field.readOnly;
+  }
+
+  function updateAddress(field) {
+    const destination = field.id === 'commute-destination';
+    const previous = destination ? draft : originDraft;
+    const value = field.value;
+    if (destination) {
+      draft = value;
       edited = true;
-      const hasValue = Boolean(draft.trim());
-      const update = Boolean(result || routeRequest || transitRequest || error || message || hadValue !== hasValue);
-      routeRequest?.abort();
-      transitRequest?.abort();
-      routeRequest = transitRequest = result = error = null;
-      message = '';
-      if (update) render();
-      return;
-    }
-    if (e.target.id === 'commute-origin') {
-      const hadValue = Boolean(originDraft.trim());
-      originDraft = e.target.value;
+    } else {
+      originDraft = value;
       originEdited = true;
-      const hasValue = Boolean(originDraft.trim());
-      const update = Boolean(result || routeRequest || transitRequest || error || message || hadValue !== hasValue);
+    }
+
+    if (value !== previous) {
+      const saved = profile?.commute_destination;
+      const hintChanged = destination && saved && (previous === saved) !== (value === saved);
+      addressNeedsRender ||= Boolean(result || routeRequest || transitRequest || error || message || hintChanged);
       routeRequest?.abort();
       transitRequest?.abort();
       routeRequest = transitRequest = result = error = null;
       message = '';
-      if (update) render();
     }
+    updateQueryButton(field.form);
+    if (addressNeedsRender && !composingAddress?.isConnected) {
+      addressNeedsRender = false;
+      render();
+    }
+  }
+
+  root.addEventListener('compositionstart', ({ target }) => {
+    if (!isAddressField(target)) return;
+    composingAddress = target;
+    updateAddress(target);
+  });
+
+  root.addEventListener('compositionend', ({ target }) => {
+    if (!isAddressField(target)) return;
+    composingAddress = null;
+    // 마지막 input 이벤트와 독립적으로 조합이 끝난 입력칸의 값을 적용한다.
+    updateAddress(target);
+  });
+
+  root.addEventListener('input', ({ target, isComposing }) => {
+    if (!isAddressField(target)) return;
+    if (isComposing) composingAddress = target;
+    else if (composingAddress === target) composingAddress = null;
+    updateAddress(target);
   });
 
   root.addEventListener('submit', e => {

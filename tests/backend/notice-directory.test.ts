@@ -75,6 +75,31 @@ function editCursor(cursor: string, change: Record<string, unknown>) {
   return Buffer.from(JSON.stringify({ ...state, ...change }), 'utf8').toString('base64url');
 }
 
+test('the full historical directory can reach offsets beyond the old 1000-notice bound', () => {
+  const rows = Array.from({ length: 1002 }, (_, frame) => listOnly(frame, {
+    edition: '2020-03-08', application: { start: '2020-03-09', end: '2020-03-10' },
+  }));
+  const collected = index(rows, { publicationScope: 'all_available', publicationWindow: { start: '2020-03-08', end: asOf } });
+  const first = list(collected, { includeClosed: true, limit: 50 });
+  assert.equal(first.counts.closed, 1002);
+  assert.equal(first.publicationScope, 'all_available');
+  const oldLimit = list(collected, { includeClosed: true, limit: 50, cursor: editCursor(first.page.nextCursor!, {
+    n: 1001,
+    k: rows[1000].houseManageNo + ':' + rows[1000].noticeNo,
+  }) });
+  assert.deepEqual(numbers(oldLimit), [rows[1001].noticeNo]);
+});
+
+test('a narrowed collection scope reports its actual period and rejects inconsistent ranges', () => {
+  const scoped = index([], { publicationScope: 'recent_60_days', publicationWindow: { start: '2026-05-03', end: asOf } });
+  const result = list(scoped);
+  assert.equal(result.publicationScope, 'recent_60_days');
+  assert.equal(result.zeroStatus.open, 'confirmed_zero');
+  assert.deepEqual(result.publicationWindow, { start: '2026-05-03', end: asOf });
+  assert.throws(() => list({ ...scoped, publicationScope: 'recent_30_days' }), /invalid_notice_search_index/);
+  assert.throws(() => list({ ...scoped, publicationScope: null }), /invalid_notice_search_index/);
+});
+
 test('reads only the supported query keys once each with explicit defaults', () => {
   assert.deepEqual(parseNoticeDirectoryQuery(new URLSearchParams()), defaults);
   assert.deepEqual(parseNoticeDirectoryQuery(new URLSearchParams('includeClosed=true&limit=50&cursor=eyJ2IjoxfQ')),

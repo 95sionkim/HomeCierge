@@ -12,29 +12,42 @@ import zlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 from urllib import error, request
 from urllib.parse import urlencode
 
 from build_notice_search_index import (
-    CONTRACT_VERSION, MAX_INDEX_BYTES, MAX_NOTICES, NOTICE_SOURCES, PDF_SOURCE, SEOUL,
+    CONTRACT_VERSION, DIRECTORY_SCOPE_DAYS, MAX_DIRECTORY_INDEX_BYTES, MAX_DIRECTORY_NOTICES, PDF_SOURCE, SEOUL,
     build_notice_search_index, index_summary, json_size, read_region_codes_bytes,
 )
 from probe_apis import NoRedirect
 from review_notice_documents import live_api_transport
 from worker_rpc import WorkerRpc, WorkerRpcError
 
-PUBLICATION_DAYS = 90  # 시작일과 종료일을 모두 포함한다.
 PAGE_SIZE = 100
-LIST_PAGE_LIMIT = 10  # 두 피드 각각
-DETAIL_NOTICE_LIMIT = MAX_NOTICES  # 목록 안에서 종료되지 않은 해당 유형의 공고를 모두 확인한다.
+LIST_PAGE_LIMIT = None  # 각 피드가 보고한 마지막 페이지까지.
+DETAIL_NOTICE_LIMIT = MAX_DIRECTORY_NOTICES  # 목록 안에서 종료되지 않은 해당 유형의 공고를 모두 확인한다.
 DETAIL_PAGE_LIMIT = 2  # 공고 재대조와 주택형 조회 각각
+COLLECTION_SECONDS = 60
 REFRESH_TIME_LIMIT = timedelta(minutes=30)
 REGION_INPUT_LIMIT = 4 * 1024 * 1024
 REGION_DOWNLOAD_URL = 'https://www.code.go.kr/etc/codeFullDown.do'
 REGION_REFERER = 'https://www.code.go.kr/stdcode/regCodeL.do'
 RETRY_DELAYS = (2, 4, None)  # 최초 요청 포함 최대 3회
 RPC = 'publish_notice_directory'
+
+
+class CollectionDeadline(RuntimeError):
+    """한 수집 범위의 실측 시간이 60초에 도달했다."""
+
+
+def seconds_left(deadline):
+    if deadline is None:
+        return float('inf')
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise CollectionDeadline()
+    return remaining
 
 
 def transient_http(status):
@@ -90,38 +103,43 @@ def load_regions(path=None, digest=None):
     return read_region_codes_bytes(data)
 
 
-def retrying_transport(fetch, attempts):
+def retrying_transport(fetch, attempts, deadline):
     def get_page(source, scope, page, size):
         for delay in RETRY_DELAYS:
+            seconds_left(deadline)
             attempts[source] += 1
             try:
                 response = fetch(source, scope, page, size)
             except (OSError, http.client.HTTPException):
                 response = {'source': source, 'scope': scope, 'page': page, 'pageSize': size, 'httpStatus': None,
                             'transportError': 'connection', 'observedAt': None, 'body': None}
+            seconds_left(deadline)
             if (delay is None or not isinstance(response, dict)
                     or not (transient_http(response.get('httpStatus'))
                             or response.get('transportError') in ('connection', 'timeout'))):
                 return response
-            sleep(delay)
+            sleep(min(delay, seconds_left(deadline)))
 
     return get_page
 
 
-def publish_directory(index, names, client, report):
+def validate_publication(index, names, report):
     if (index.get('contractVersion') != CONTRACT_VERSION or index.get('dataOrigin') != 'collected'
             or index['coverage']['status'] != 'complete'):
         raise ValueError('두 공식 목록을 모두 확인한 실수집 색인만 게시할 수 있습니다.')
     if not names or sorted(names) != index['regionCodes']:
         raise ValueError('지역코드와 공식 지역명 목록이 일치해야 합니다.')
     report['indexBytes'] = json_size(index)
-    if report['indexBytes'] > MAX_INDEX_BYTES:
+    if report['indexBytes'] > MAX_DIRECTORY_INDEX_BYTES:
         report['reason'] = 'index_size_limit_reached'
         raise ValueError('공고 목록 색인이 게시 크기 상한을 넘었습니다.')
     if any(PDF_SOURCE in notice['sourceIds'] or any(model['rooms'] or model['areaEvidence']
            or model['supplyAreaM2'] is not None for model in notice['models']) for notice in index['notices']):
         raise ValueError('공고 목록에는 청약홈 API에서 확인한 정보만 게시할 수 있습니다.')
 
+
+def publish_directory(index, names, client, report):
+    validate_publication(index, names, report)
     # 목록 전용 RPC로만 게시해 맞춤 검색의 호실·가격·공식 원문 근거를 보존한다.
     arguments = {'p_index': index, 'p_regions': names}
     for attempt, delay in enumerate(RETRY_DELAYS, 1):
@@ -144,7 +162,9 @@ def publish_directory(index, names, client, report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--live', action='store_true', required=True, help='두 청약홈 목록과 주택형 API 실조회')
-    parser.add_argument('--publish', action='store_true', required=True, help='실수집한 목록을 작업자 실행 환경의 DB에 게시')
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument('--publish', action='store_true', help='실수집한 목록을 작업자 실행 환경의 DB에 게시')
+    operation.add_argument('--measure', action='store_true', help='게시 없이 청약홈 실제 수집 시간과 범위만 측정')
     parser.add_argument('--region-codes', type=Path, help='현행 공식 법정동 전체자료로 확인한 로컬 TXT 또는 ZIP')
     parser.add_argument('--region-codes-sha256', help='로컬 전체자료 파일의 SHA-256 지문')
     args = parser.parse_args(argv)
@@ -152,41 +172,66 @@ def main(argv=None):
         parser.error('--region-codes와 --region-codes-sha256를 함께 사용하세요.')
     observed_at = datetime.now(timezone.utc)
     today = observed_at.astimezone(SEOUL).date()
-    start, end = (today - timedelta(days=PUBLICATION_DAYS - 1)).isoformat(), today.isoformat()
-    max_api_pages = len(NOTICE_SOURCES) * LIST_PAGE_LIMIT + 2 * DETAIL_NOTICE_LIMIT * DETAIL_PAGE_LIMIT
+    end = today.isoformat()
     report = {
         'stage': 'worker_configuration', 'observedAt': observed_at.isoformat(),
-        'publicationWindow': {'start': start, 'end': end}, 'listDiagnostics': {}, 'apiAttempts': Counter(),
-        'budget': {'publicationDays': PUBLICATION_DAYS, 'rowsPerPage': PAGE_SIZE, 'listPagesPerFeed': LIST_PAGE_LIMIT,
-                   'notices': MAX_NOTICES, 'detailNotices': DETAIL_NOTICE_LIMIT, 'pagesPerDetailRequest': DETAIL_PAGE_LIMIT,
-                   'attemptsPerRequest': len(RETRY_DELAYS), 'maxApplyhomeAttempts': max_api_pages * len(RETRY_DELAYS),
+        'collectionAttempts': [], 'listDiagnostics': {}, 'apiAttempts': Counter(),
+        'budget': {'secondsBeforeFallback': COLLECTION_SECONDS, 'rowsPerPage': PAGE_SIZE, 'listPagesPerFeed': LIST_PAGE_LIMIT,
+                   'notices': MAX_DIRECTORY_NOTICES, 'detailNotices': DETAIL_NOTICE_LIMIT, 'pagesPerDetailRequest': DETAIL_PAGE_LIMIT,
+                   'attemptsPerRequest': len(RETRY_DELAYS),
                    'pdfGets': 0},
     }
     try:
-        client = WorkerRpc(os.environ)
+        client = WorkerRpc(os.environ) if args.publish else None
         report['stage'] = 'api_configuration'
-        fetch = retrying_transport(live_api_transport(), report['apiAttempts'])
+        deadline = None
+        raw_fetch = live_api_transport(request_timeout=lambda: min(25, seconds_left(deadline)))
         report['stage'] = 'region_input'
         regions = load_regions(args.region_codes, args.region_codes_sha256)
         names = regions.names()
         report['stage'] = 'collect'
-        index = build_notice_search_index(
-            start, end, regions, fetch, data_origin='collected', observed_at=report['observedAt'],
-            page_size=PAGE_SIZE, max_pages=LIST_PAGE_LIMIT, max_detail_notices=DETAIL_NOTICE_LIMIT,
-            max_detail_pages=DETAIL_PAGE_LIMIT, max_document_requests=0, detail_active_only=True,
-            details_require_complete_lists=True, model_diagnostics=True, list_diagnostics=report['listDiagnostics'],
-        )
-        report.update(index_summary(index, published=False))
-        report['reasonCounts'] = Counter(reason for notice in index['notices'] for reason in notice['reasonCodes'])
-        completed_at = datetime.now(timezone.utc)
-        if index['coverage']['status'] != 'complete':
-            report.update(status='kept_previous', reason='list_collection_incomplete')
-        elif completed_at.astimezone(SEOUL).date() != today or completed_at - observed_at >= REFRESH_TIME_LIMIT:
-            report.update(status='kept_previous', reason='observation_expired')
+        index = None
+        for scope, days in DIRECTORY_SCOPE_DAYS.items():
+            start = (today - timedelta(days=days - 1)).isoformat() if days else None
+            started = monotonic()
+            deadline = None if days == 30 else started + COLLECTION_SECONDS
+            diagnostics = {}
+            attempt = {'publicationScope': scope}
+            report['collectionAttempts'].append(attempt)
+            try:
+                result = build_notice_search_index(
+                    start, end, regions, retrying_transport(raw_fetch, report['apiAttempts'], deadline),
+                    data_origin='collected', observed_at=report['observedAt'], page_size=PAGE_SIZE,
+                    max_pages=LIST_PAGE_LIMIT, max_detail_notices=DETAIL_NOTICE_LIMIT,
+                    max_detail_pages=DETAIL_PAGE_LIMIT, max_document_requests=0, detail_active_only=True,
+                    details_require_complete_lists=True, model_diagnostics=True, list_diagnostics=diagnostics,
+                    directory_scope=scope,
+                )
+                seconds_left(deadline)
+            except CollectionDeadline:
+                attempt.update(status='deadline_exceeded', elapsedSeconds=round(monotonic() - started, 3))
+                continue
+            attempt.update(status=result['coverage']['status'], elapsedSeconds=round(monotonic() - started, 3))
+            report['listDiagnostics'] = diagnostics
+            index = result
+            break
+        if index is None:
+            report.update(status='kept_previous', reason='collection_deadline_exceeded')
         else:
-            report['stage'] = 'publish_directory'
-            publish_directory(index, names, client, report)
-            report['status'] = 'published'
+            report.update(index_summary(index, published=False), publicationScope=index['publicationScope'])
+            report['reasonCounts'] = Counter(reason for notice in index['notices'] for reason in notice['reasonCodes'])
+            completed_at = datetime.now(timezone.utc)
+            if index['coverage']['status'] != 'complete':
+                report.update(status='kept_previous', reason='list_collection_incomplete')
+            elif completed_at.astimezone(SEOUL).date() != today or completed_at - observed_at >= REFRESH_TIME_LIMIT:
+                report.update(status='kept_previous', reason='observation_expired')
+            elif args.measure:
+                validate_publication(index, names, report)
+                report['status'] = 'measured'
+            else:
+                report['stage'] = 'publish_directory'
+                publish_directory(index, names, client, report)
+                report['status'] = 'published'
     except WorkerRpcError as exc:
         report.update(status='publication_unconfirmed' if report.get('publicationUnconfirmed') else 'kept_previous',
                       rpcHttpStatus=exc.status, rpcCode=exc.code)
@@ -194,7 +239,7 @@ def main(argv=None):
         # 인증값·URL·자료 원문·공고 식별자는 예외 문장에서 읽거나 출력하지 않는다.
         report['status'] = 'refused' if report['stage'] == 'worker_configuration' else 'kept_previous'
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
-    return 0 if report['status'] == 'published' else 2
+    return 0 if report['status'] in ('published', 'measured') else 2
 
 
 if __name__ == '__main__':

@@ -98,15 +98,16 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     check(new URL(page.url()).hash === hash, 'be11_browser_restore_same_run');
     await page.getByRole('link',{name:'내 자금',exact:true}).click();
     await page.locator('.fund-entry strong').getByText('0원',{exact:true}).waitFor();
-    step = 'reference_permissions';
-    await page.getByRole('link',{name:'법령 근거',exact:true}).click();
-    await page.getByText('출처 표시 보류',{exact:true}).waitFor();
-    await referenceDisplay(true);
-    await page.getByRole('button',{name:'다시 확인'}).click();
-    await page.getByText('합성 모집공고 확인',{exact:true}).waitFor();
-    check((await page.getByRole('link',{name:'당시 시행본 원문'}).getAttribute('href'))
-      === 'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=99900002&efYd=20250201','workspace_historical_law_link');
+    step = 'analysis_legacy_law_address';
+    let lawRequests = 0;
+    page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/legal-evidence')) lawRequests++; });
+    await page.goto(origin + '/' + hash + '/law');
+    await page.waitForURL(url => url.hash === hash);
+    await page.locator('[data-result-status]').waitFor();
+    check(await page.getByRole('link',{name:'법령 근거',exact:true}).count() === 0,'workspace_no_law_tab');
+    check(lawRequests === 0,'workspace_no_law_tab_request');
     step = 'automatic_first_news_page';
+    await referenceDisplay(true);
     let newsRequests = 0;
     page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/regional-news')) newsRequests++; });
     await page.getByRole('link',{name:'지역 뉴스',exact:true}).click();
@@ -117,9 +118,6 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.getByRole('button',{name:'다시 조회'}).click();
     await page.getByText('출처 표시 보류',{exact:true}).waitFor();
     check(await original.count() === 0,'workspace_revoked_news_removed');
-    await page.getByRole('link',{name:'법령 근거',exact:true}).click();
-    await page.getByText('출처 표시 보류',{exact:true}).waitFor();
-    check(await page.getByRole('link',{name:'당시 시행본 원문'}).count() === 0,'workspace_revoked_law_removed');
   } catch {
     // 공급자 오류, 브라우저 상태, 계정·인증값이 CI 로그에 실리지 않도록 단계만 기록한다.
     check(false, 'be11_browser_' + step);

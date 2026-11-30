@@ -11,7 +11,7 @@ from urllib import error, request
 from uuid import UUID
 
 from ingestion_pages import LiveProbeTransport, loads_source_json
-from probe_apis import NoRedirect, ROOT
+from probe_apis import NoRedirect, ROOT, run_probe
 from replay_ingestion import collect_notice_catalog, ingest
 from store_ingestion import save_snapshot
 
@@ -40,12 +40,16 @@ def read_owned_upload(analysis_id, upload_id, token, port=3001, *, opener=None):
     return {'id': canonical_upload_id, 'content': content} if 0 < len(content) <= MAX_PDF_BYTES else None
 
 
-def live_api_transport():
+def live_api_transport(*, request_timeout=None):
     key = os.environ.get('DATA_GO_KR_SERVICE_KEY')
     if not key:
         raise ValueError('공공데이터포털 키를 작업자 환경에 설정하세요.')
     specs = json.loads((ROOT / 'docs/api/probes.json').read_text(encoding='utf-8'))['probes']
-    return LiveProbeTransport(specs, {'DATA_GO_KR_SERVICE_KEY': key})
+    probe = run_probe
+    if request_timeout is not None:
+        def probe(*args):
+            return run_probe(*args, timeout=request_timeout())
+    return LiveProbeTransport(specs, {'DATA_GO_KR_SERVICE_KEY': key}, probe=probe)
 
 
 def review_law_for_notice(catalog, *, publish):

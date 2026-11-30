@@ -220,6 +220,13 @@ export function rangeLabel(range, short = true) {
     : `${dateText(range.start, short)} – ${dateText(range.end, short)}`;
 }
 
+export function publicationScopeLabel(scope) {
+  if (scope === 'all_available') return '제공되는 전체 기간';
+  if (scope === 'recent_60_days') return '최근 60일';
+  if (scope === 'recent_30_days') return '최근 30일';
+  return null;
+}
+
 export function supplyLabel(value) {
   if (typeof value !== 'string' || value.length > 24 || !/^\d+(\.\d+)?$/.test(value)) return '면적 미확인';
   const [whole, fraction = ''] = value.split('.');
