@@ -159,7 +159,7 @@ for (const width of [1440, 390]) {
       const errors = [];
       page.on('pageerror', (err) => errors.push(err.message));
       await page.goto(`${origin}/#run/${aid}/${rid1}`);
-      await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+      await page.locator('.conversation-panel').waitFor({ state: 'attached' });
       const opener = page.getByRole('button', { name: '조건 변경', exact: true });
       await opener.click();
       const dialog = page.getByRole('dialog', { name: '비교 조건' });

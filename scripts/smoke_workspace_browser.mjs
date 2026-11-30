@@ -1,5 +1,6 @@
 // 격리된 Supabase의 임시 사용자로 화면을 조작한다. 청약홈과 실거래 제공자 입력은 합성이다.
 import { chromium } from 'playwright-core';
+import { isSharedProfileConfigured } from '../public/app/profile-settings.js';
 
 export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice, runWorker, check, referenceDisplay }) {
   check(['127.0.0.1', 'localhost'].includes(new URL(dbOrigin).hostname), 'be11_browser_local_db_required');
@@ -28,12 +29,19 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
       await page.locator('#auth-password').fill(owner.password);
       await page.locator('#auth-form [type="submit"]').click();
       await page.locator('[data-action="account"]:visible').first().waitFor();
+      const profile = await owner.client.rpc('read_search_profile', { p_before: null });
+      check(!profile.error, 'workspace_login_profile');
+      if (!isSharedProfileConfigured(profile.data)) {
+        await page.getByRole('dialog', { name: '프로필을 먼저 설정해 주세요' }).getByRole('button', { name: '나중에' }).click();
+      }
     }
     step = 'login';
     await page.goto(origin + '/#notices');
     await login();
     step = 'region_picker';
-    await page.getByRole('link', {name:'맞춤 검색',exact:true}).first().click();
+    check(await page.locator('nav a[href="#search"]').count() === 0, 'workspace_search_missing_from_menu');
+    // 저장된 대화가 사용하던 호실별 검색 주소에서도 출처 철회를 확인한다.
+    await page.evaluate(() => { location.hash = '#search'; });
     await page.locator('#criteria-regions option[value="서울특별시 광진구"]').waitFor({state:'attached'});
     await page.locator('#criteria-region').fill('11215');
     await page.locator('#criteria-budget').fill('710000000');
@@ -98,14 +106,10 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.getByText('합성 모집공고 확인',{exact:true}).waitFor();
     check((await page.getByRole('link',{name:'당시 시행본 원문'}).getAttribute('href'))
       === 'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=99900002&efYd=20250201','workspace_historical_law_link');
-    step = 'on_demand_news';
+    step = 'automatic_first_news_page';
     let newsRequests = 0;
     page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/regional-news')) newsRequests++; });
     await page.getByRole('link',{name:'지역 뉴스',exact:true}).click();
-    const fetchNews = page.getByRole('button',{name:'지역 뉴스 보기'});
-    await fetchNews.waitFor();
-    check(newsRequests === 0,'workspace_news_no_background_request');
-    await fetchNews.click();
     const original = page.getByRole('link',{name:'합성 뉴스 제목'});
     await original.waitFor();
     check(newsRequests === 1 && await original.getAttribute('href') === 'https://example.org/article/1','workspace_news_original');

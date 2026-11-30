@@ -102,13 +102,16 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('the root opens today’s notices and the sidebar new conversation link focuses the chat home composer', async () => {
+test('the root opens chat home, with notices available in the menu and no separate custom search entry', async () => {
   const { context, apiCalls } = await guestContext({ viewport: { width: 1440, height: 900 } });
   try {
     const page = await context.newPage();
     await page.goto(origin + '/');
+    await page.locator('#chat-home-input').waitFor();
+    assert.equal(await page.title(), '채팅 홈 | HomeCierge');
+    assert.equal(await page.locator('nav a[href="#search"]').count(), 0);
+    await page.locator('.rail-menu a[href="#notices"]').click();
     await page.locator('#notice-search').waitFor();
-    assert.equal(await page.title(), '오늘의 청약 | HomeCierge');
     const brand = page.locator('.rail .rail-brand');
     assert.equal(await brand.getAttribute('aria-label'), '홈시어지 HomeCierge 홈');
     assert.equal(await brand.locator('img.mascot').getAttribute('alt'), '');
@@ -125,7 +128,7 @@ test('the root opens today’s notices and the sidebar new conversation link foc
 });
 
 for (const width of [1440, 390]) {
-  test(`analysis at ${width}px shows the journey, selection summary, ordered review tabs, tab guide and next action`, async () => {
+  test(`analysis at ${width}px shows the journey, ordered review tabs, tab guide and accessible conversation`, async () => {
     const { context, apiCalls } = await guestContext({ viewport: { width, height: 900 } });
     try {
       const page = await context.newPage();
@@ -158,25 +161,31 @@ for (const width of [1440, 390]) {
       assert.equal(await guide.locator('.tab-guide-question').innerText(), '선택한 집의 가격을 근거와 함께 볼게요.');
       assert.equal(await guide.locator('img.mascot').getAttribute('data-mascot'), 'complete');
 
-      // 다음 행동은 본문 뒤, 하단 비교 대화 앞에 있고 그라데이션 주요 버튼이다.
-      const next = page.getByRole('link', { name: '내 자금·납부 일정 확인' });
-      assert.equal(await next.getAttribute('href'), '#sample/saved/funding');
-      assert.match(await next.evaluate((el) => getComputedStyle(el).backgroundImage), /linear-gradient/);
-      const [stageBottom, nextTop, chatTop] = await page.evaluate(() => [
-        document.querySelector('.comparison-stage').getBoundingClientRect().bottom,
-        document.querySelector('.next-step').getBoundingClientRect().top,
-        document.querySelector('.conversation-panel').getBoundingClientRect().top,
-      ]);
-      assert.ok(stageBottom <= nextTop + 1 && nextTop < chatTop);
+      assert.equal(await page.locator('.next-step').count(), 0);
+      assert.equal(await page.locator('.comparison-stage .conversation-panel').count(), 0);
+      if (width === 1440) {
+        const [chatRight, resultsLeft] = await page.evaluate(() => [
+          document.querySelector('.analysis-chat').getBoundingClientRect().right,
+          document.querySelector('.analysis-results').getBoundingClientRect().left,
+        ]);
+        assert.ok(chatRight < resultsLeft);
+      } else {
+        const toggle = page.getByRole('button', { name: '비교 대화', exact: true });
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        await toggle.click();
+        await page.getByRole('heading', { name: '비교 대화', exact: true }).waitFor();
+        await toggle.click();
+      }
 
-      // 키보드로 다음 행동을 열면 내 자금 탭이 현재 탭이 되고, 그 탭의 머리와 다음 행동이 바뀐다.
-      await next.focus();
-      assert.equal(await next.evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle), 'solid');
-      await next.press('Enter');
+      // 키보드로 탭을 열면 검토 탭의 현재 위치와 안내가 바뀐다.
+      const fundingTab = page.getByRole('link', { name: '내 자금', exact: true });
+      await page.getByRole('link', { name: '가격 비교', exact: true }).press('Tab');
+      assert.equal(await fundingTab.evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle), 'solid');
+      await fundingTab.press('Enter');
       await page.locator('.fund-total').waitFor();
       assert.equal(await page.locator('.analysis-tabs a[aria-current="page"]').innerText(), '내 자금');
       await page.locator('.tab-guide[data-guide="funding"]').waitFor();
-      assert.equal(await page.getByRole('link', { name: '출퇴근 확인' }).getAttribute('href'), '#sample/saved/commute');
+      assert.equal(await page.locator('.next-step').count(), 0);
 
       // 보고서 탭은 04 검토 정리 단계이며 다음 행동이 없다.
       await page.getByRole('link', { name: '보고서', exact: true }).click();

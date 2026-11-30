@@ -435,7 +435,7 @@ async function installMockSupabase(context, initialUser = null) {
                       contractVersion: 'shared-profile/v1',
                       revision: 1,
                       updatedAt: '2026-11-23T01:00:00Z',
-                      conditions: { budget_max_won: '700000000' },
+                      conditions: { region_codes: ['11215'], sale_price_budget_max_won: '700000000' },
                       destination: null,
                       proposals: [],
                       nextCursor: null,

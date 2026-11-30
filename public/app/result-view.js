@@ -230,7 +230,7 @@ const sampleScenarioLinks = [
   ['held', '확대 보류 (#sample/held)'],
 ];
 
-export function comparisonView(data, title, tradeKind = 'sale', conversationHtml = '', samplePreset = null, supplementHtml = '', evidenceDetail = null) {
+export function comparisonView(data, title, tradeKind = 'sale', samplePreset = null, supplementHtml = '', evidenceDetail = null) {
   if (!data || data.contractVersion !== 'comparison/v1')
     return emptyState('circle-help', '결과를 표시할 수 없습니다.', '확인 가능한 분석 결과 형식이 필요합니다.');
   const complete = data.completeness === 'complete', partial = data.completeness === 'partial';
@@ -240,9 +240,6 @@ export function comparisonView(data, title, tradeKind = 'sale', conversationHtml
   const summary = verifiedScope && data.comparables?.length
     ? scope.name + '에서 비교 단지 ' + data.comparables.length + '곳을 확인했습니다.'
     : complete ? '적용한 조건으로 가격과 거래 근거를 확인했습니다.' : partial ? '확인된 값과 근거가 부족한 항목을 함께 표시합니다.' : '저장된 분석에서 확인하지 못한 항목을 살펴보세요.';
-  const jumpButton = conversationHtml
-    ? `<button type="button" class="action secondary compact conv-jump-btn" data-conv="jump-composer">${icon('message-square')}대화로 질문하기</button>`
-    : '';
   const presetNav = samplePreset
     ? `<nav class="sample-scenario-nav" aria-label="합성 비교 예시 선택"><span class="sample-scenario-label">합성 예시</span>${sampleScenarioLinks
         .map(
@@ -252,9 +249,9 @@ export function comparisonView(data, title, tradeKind = 'sale', conversationHtml
         .join('')}</nav>`
     : '';
   const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p></div>
-    <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}${jumpButton}</div></header>
+    <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
     ${presetNav}${holdPanel(data)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
-  return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}"${conversationHtml ? ' class="comparison-workspace"' : ''}>${stage}${conversationHtml}</section>`;
+  return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}">${stage}</section>`;
 }
 
 export function sampleHeld(n, m, asOf) {
@@ -295,7 +292,7 @@ export function sampleHeld(n, m, asOf) {
   };
 }
 
-export function runView(state, conversationHtml = '', originRun = null, supplementHtml = '') {
+export function runView(state, originRun = null, supplementHtml = '') {
   const { run, comparison, runError, session } = state;
   if (!session)
     return emptyState(
@@ -319,7 +316,7 @@ export function runView(state, conversationHtml = '', originRun = null, suppleme
       x.edition === run.input?.edition,
   );
   const title = n?.title ?? state.analyses?.find((x) => x.runId === run.runId)?.title ?? '청약 분석';
-  if (run.status === 'finished' && comparison) return comparisonView(comparison, title, state.tradeKind, conversationHtml, null, supplementHtml, state.evidenceDetail);
+  if (run.status === 'finished' && comparison) return comparisonView(comparison, title, state.tradeKind, null, supplementHtml, state.evidenceDetail);
   const active = ['queued', 'running', 'retry_wait'].includes(run.status);
   const originLink =
     originRun && originRun.analysisId === run.analysisId && originRun.toRunId === run.runId

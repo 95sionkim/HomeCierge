@@ -14,6 +14,12 @@ const OWNER_B = { id: 'b2000000-0000-4000-8000-000000000002', email: 'beta@examp
 const AS_OF = '2026-11-22';
 const OBSERVED_AT = '2026-11-22T00:17:00+09:00';
 const PUB_WINDOW = { start: '2026-08-25', end: '2026-11-22' };
+const CONFIGURED_PROFILE = {
+  contractVersion: 'shared-profile/v1', revision: 2, updatedAt: '2026-11-21T09:00:00Z', destination: null,
+  conditions: { region_codes: ['11200'], sale_price_budget_max_won: '750000000',
+    exclusive_area_class_min: 59, exclusive_area_class_max: 84 },
+  proposals: [], nextCursor: null,
+};
 
 function makeSyntheticIndex() {
   return {
@@ -69,7 +75,10 @@ function makeSyntheticIndex() {
         application: { start: '2026-11-20', end: '2026-11-24' },
         moveIn: null,
         inventoryComplete: false,
-        models: [{ modelNo: '01', houseType: '084.0000A', supplyAreaM2: null, areaEvidence: [], rooms: [] }],
+        models: [
+          { modelNo: '01', houseType: '084.0000A', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '750000000' },
+          { modelNo: '02', houseType: '059.0000C', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '650000000' },
+        ],
         sourceIds: ['applyhome_apt', 'applyhome_apt_model'],
         reasonCodes: [],
       },
@@ -136,6 +145,7 @@ function createInMemoryStore() {
       getProfile: async () => null,
       getUploadContent: async () => null,
       getNoticeSearchIndex: async () => index,
+      readSearchProfile: async () => CONFIGURED_PROFILE,
       runAnalysis: async (op) => {
         if (op.action === 'get') {
           const run = runs.get(op.runId);
@@ -278,10 +288,12 @@ function createInMemoryStore() {
   return { handler };
 }
 
-async function attachAuthAdapter(context, initialUser) {
-  await context.addInitScript((user) => {
+async function attachAuthAdapter(context, initialUser, { profile = CONFIGURED_PROFILE, profileError = null } = {}) {
+  await context.addInitScript(({ user, profile, profileError }) => {
     let current = user;
     const listeners = [];
+    window.__profileReads = 0;
+    window.__noticeStarts = [];
     window.__setSyntheticUser = (next) => {
       current = next;
       const session = next ? { user: { id: next.id, email: next.email, is_anonymous: false }, access_token: next.token } : null;
@@ -312,28 +324,31 @@ async function attachAuthAdapter(context, initialUser) {
       setHeader() { return this; },
       abortSignal() { return this; },
       then(resolve) {
-        return Promise.resolve({
-          data: {
-            contractVersion: 'shared-profile/v1',
-            revision: 2,
-            updatedAt: '2026-11-21T09:00:00Z',
-            destination: null,
-            conditions: { region_codes: ['11215'], budget_max_won: '1200000000' },
-            proposals: [],
-            nextCursor: null,
-          },
-          error: null,
-        }).then(resolve);
+        window.__profileReads++;
+        return Promise.resolve({ data: profileError ? null : profile, error: profileError }).then(resolve);
       },
     };
     globalThis.supabase = {
       createClient: () => ({
         auth,
         from: () => emptyQuery,
-        rpc: () => profileRpc,
+        rpc: (name, params) => {
+          if (name === 'start_notice_workspace') {
+            window.__noticeStarts.push(params.p_input);
+            return { setHeader: () => Promise.resolve({
+              data: {
+                analysisId: 'e3000000-0000-4000-8000-000000000001',
+                runId: 'e3000000-0000-4000-8000-000000000002',
+                input: params.p_input,
+              },
+              error: null,
+            }) };
+          }
+          return profileRpc;
+        },
       }),
     };
-  }, initialUser);
+  }, { user: initialUser, profile, profileError });
 }
 
 let server, browser, origin, store;
@@ -356,6 +371,70 @@ before(async () => {
 after(async () => {
   await browser?.close();
   if (server?.listening) await new Promise((resolve) => server.close(resolve));
+});
+
+test('home recommends matching API models and starts the selected analysis only after the card action', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    await attachAuthAdapter(context, OWNER_A);
+    await context.route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+    const page = await context.newPage();
+    await page.goto(origin + '/#home');
+    const card = page.getByRole('article', { name: '합성 가람 아파트' });
+    await card.waitFor();
+    assert.equal(await card.getByText('7억 5,000만 원', { exact: true }).count(), 1);
+    await card.getByRole('combobox', { name: '주택형' }).selectOption('02');
+    assert.equal(await card.getByText('6억 5,000만 원', { exact: true }).count(), 1);
+    assert.deepEqual(await page.evaluate(() => window.__noticeStarts), []);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await card.getByRole('button', { name: /분석하러 가기/ }).click();
+    await page.locator('.mobile-nav a[href="#analyses"][aria-current="page"]').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__noticeStarts), [{
+      kind: 'notice', noticeSource: 'applyhome_apt', houseManageNo: '9900000101', noticeNo: '9900000101',
+      edition: '2026-11-10', modelNo: '02',
+    }]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('the first profile prompt appears once for missing settings after confirmed profile lookup', async () => {
+  const context = await browser.newContext();
+  try {
+    await attachAuthAdapter(context, OWNER_A, { profile: { ...CONFIGURED_PROFILE, conditions: {} } });
+    await context.route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+    const page = await context.newPage();
+    await page.goto(origin + '/#home');
+    const prompt = page.getByRole('dialog').filter({ hasText: '프로필을 먼저 설정해 주세요' });
+    await prompt.waitFor();
+    await prompt.getByRole('button', { name: '나중에' }).click();
+    await page.locator('.rail-menu a[href="#notices"]').click();
+    await page.locator('.rail-menu a[href="#notices"][aria-current="page"]').waitFor();
+    await page.locator('.rail-brand').click();
+    await page.locator('#chat-home-input').waitFor();
+    assert.equal(await prompt.count(), 0);
+    assert.equal(await page.locator('.home-recommendation').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('profile lookup failure and guest access do not show the first profile prompt', async () => {
+  for (const user of [OWNER_A, null]) {
+    const context = await browser.newContext();
+    try {
+      await attachAuthAdapter(context, user, { profileError: { code: 'PGRST001' } });
+      await context.route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+      const page = await context.newPage();
+      await page.goto(origin + '/#home');
+      await page.locator('#chat-home-input').waitFor();
+      if (user) await page.waitForFunction(() => window.__profileReads > 0);
+      else assert.equal(await page.evaluate(() => window.__profileReads), 0);
+      assert.equal(await page.getByRole('dialog').filter({ hasText: '프로필을 먼저 설정해 주세요' }).count(), 0);
+    } finally {
+      await context.close();
+    }
+  }
 });
 
 for (const width of [1440, 390]) {

@@ -64,6 +64,7 @@
   - 브라우저는 `transitQuery`를 받았을 때만 `GET https://api.odsay.com/v1/api/searchPubTransPathT?SX=…&SY=…&EX=…&EY=…&OPT=0&apiKey=<encodeURIComponent>`를 호출한다(`credentials: 'omit'`, `cache: 'no-store'`, `redirect: 'error'`, `referrerPolicy: 'strict-origin-when-cross-origin'`, 5초 제한, 응답 크기 1 MiB 상한). 오류 코드 해석은 `-98` → `points_too_close`, `-99` → `no_route`, `500`+인증 문구 또는 `ApiKeyAuthFailed`·HTTP 401/403 → `provider_denied`, `searchType` 1·2 → `connections_unverified`, HTTP 429 → `rate_limited`, 그 외·시간 초과·형식 이상 → `provider_unavailable`이다. 화면에는 `powered by www.ODsay.com` 출처 표기를 유지한다.
   - 타인·누락 수집본은 404, 입력 형식 오류는 400, 지원하지 않는 메서드는 405(`Allow: GET, POST, OPTIONS`), 분당 6회 초과는 429와 `Retry-After: 60`으로 응답한다.
 - **공유 목적지 확인**: `confirm_commute_destination`은 소유자·프로필 버전·변경값을 받아 승인과 저장을 한 번에 처리한다. **공유 목적지로 저장**과 **공유 목적지 해제**는 사용자가 현재 값·변경 값을 확인하고 승인했을 때만 프로필에 반영한다.
+- **프로필 목적지 불러오기**: **공유 프로필**에서 도로명과 건물번호 또는 지번을 직접 입력해 저장할 수 있다. **출퇴근 경로** 탭은 현재 계정의 저장값을 목적지 칸에 자동으로 채운다. 해당 목적지는 사용자가 **경로 조회**를 눌러야 조회에 쓰이며, 탭에서 주소를 수정한 경우 확인 후 공유 프로필에 반영할 수 있다.
 
 ## ODsay URI(웹) 키 등록
 

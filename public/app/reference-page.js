@@ -348,7 +348,8 @@ export function createReferencePage({ root, render }) {
   function enter(ctx) {
     reset();
     context = ctx;
-    if (ctx.section === 'law') void load();
+    // 탭을 열 때 첫 쪽을 다시 요청해 현재 출처 표시 권한을 확인한다.
+    void load(1);
   }
   function view() {
     if (!context) return '';

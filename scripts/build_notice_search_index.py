@@ -39,6 +39,7 @@ PROVINCE_ALIASES = {
     '세종': '세종특별자치시', '세종시': '세종특별자치시', '경기': '경기도', '강원': '강원특별자치도',
     '충북': '충청북도', '충남': '충청남도', '전북': '전북특별자치도', '전남': '전라남도',
     '경북': '경상북도', '경남': '경상남도', '제주': '제주특별자치도',
+    '전남광주통합특별시': '전남광주통합특별시',
 }
 # 청약홈 공식 API 명세 15098547의 응답 항목. 순위별 RCPTDE는 API에 날짜 하나만 있다.
 APT_RANK_DATES = tuple(f'GNRL_RNK{rank}_{area}_RCPTDE'
@@ -68,7 +69,7 @@ def address_tokens(value):
 
 
 class RegionCodes:
-    def __init__(self, codes, subdivisions=None):
+    def __init__(self, codes, subdivisions=None, locality_codes=None):
         self.codes = codes
         self.parents = {name[:length] for name in codes for length in range(1, len(name))}
         self.municipal_names = {name[-1] for name in codes}
@@ -78,6 +79,17 @@ class RegionCodes:
             raise ValueError('현존 시·군·구 코드 수가 게시 가능한 상한을 넘었습니다.')
         # 일반구가 있는 시의 현존 읍·면·동 행: (시 경로, 읍·면·동 이름) -> 그 읍·면·동이 속한 일반구 코드.
         self.subdivisions = {key: frozenset(value) for key, value in (subdivisions or {}).items()}
+        self.locality_codes = locality_codes or {}
+
+    def locality(self, tokens, district_code):
+        """공급 주소의 현존 법정동·읍·면을 확인된 시·군·구 안에서 일치시킨다."""
+        for length in range(min(len(tokens), self.max_depth + 1), 1, -1):
+            matches = self.locality_codes.get(tokens[:length], ())
+            if len(matches) == 1:
+                code = next(iter(matches))
+                if code[:5] == district_code:
+                    return code
+        return None
 
     def resolve(self, address):
         return self.match(address_tokens(address))[0]
@@ -150,6 +162,7 @@ def read_region_codes_bytes(data):
         raise ValueError('법정동코드 전체자료의 TSV 머리글을 확인하세요.')
     codes = defaultdict(set)
     subdivisions = defaultdict(set)
+    localities = defaultdict(set)
     for row in rows:
         if not row:
             continue
@@ -160,12 +173,15 @@ def read_region_codes_bytes(data):
             codes[address_tokens(name)].add(code[:5])
         elif status == '존재' and code[2:5] != '000' and code[5:8] != '000' and code[8:] == '00':
             tokens = address_tokens(name)
+            if tokens[-1].endswith(('읍', '면', '동', '가')):
+                localities[tokens].add(code)
             # 시·일반구·읍면동 경로의 읍·면·동만 일반구 소속 확인에 사용한다(리 행은 쓰지 않는다).
             if len(tokens) >= 4 and tokens[-2].endswith('구') and tokens[-3].endswith('시'):
                 subdivisions[(tokens[:-2], tokens[-1])].add(code[:5])
+                localities[(*tokens[:-2], tokens[-1])].add(code)
     if not codes:
         raise ValueError('법정동코드 전체자료에 현존 시·군·구가 없습니다.')
-    return RegionCodes(codes, subdivisions)
+    return RegionCodes(codes, subdivisions, localities)
 
 
 def iso_date(value):
@@ -317,6 +333,7 @@ def listing_facts(source, row, regions):
     return {
         'title': public_text(row.get('HOUSE_NM'), 200), 'kind': kind, 'regionCode': region,
         'parentRegionCode': parent, 'application': application, 'applicationSegments': segments,
+        'localityCode': regions.locality(address, region) if region else None,
         'moveIn': move, 'address': address, 'addressRegion': address_region(address, regions),
         'publication': publication,
         'link': row.get('PBLANC_URL'), 'total': household_count(row.get('TOT_SUPLY_HSHLDCO')),
@@ -342,6 +359,8 @@ def merge_facts(records, candidate):
     candidate.pop('parentRegionCode', None)
     if candidate['regionCode'] is not None and 'parentRegionCode' not in conflicts and facts['parentRegionCode']:
         candidate['parentRegionCode'] = facts['parentRegionCode']
+    if candidate['regionCode'] is not None and 'localityCode' not in conflicts and facts['localityCode']:
+        candidate['localityCode'] = facts['localityCode']
     # 지역 코드를 확인하지 못한 공고에만 주소의 시·도·시·군·구 부분을 '주소 기준' 표시용으로 싣는다.
     candidate.pop('addressRegion', None)
     if candidate['regionCode'] is None and 'address' not in conflicts and facts['addressRegion']:
@@ -423,9 +442,15 @@ def public_models(catalog, allowed, reasons):
         model_rooms = rooms[model_no]
         if not model_rooms or any(room['subtotalWon'] is None for room in model_rooms):
             reasons.add('price_unverified')
-        models.append({'modelNo': model_no, 'houseType': house_type,
-                       'supplyAreaM2': value['m2'] if area_refs else None, 'areaEvidence': area_refs,
-                       'rooms': model_rooms})
+        public_model = {'modelNo': model_no, 'houseType': house_type,
+                        'supplyAreaM2': value['m2'] if area_refs else None, 'areaEvidence': area_refs,
+                        'rooms': model_rooms}
+        top = model['topAmount']
+        # 청약홈 주택형 최고분양가(만원)를 수집 시 원으로 환산한 값. PDF 호실가·옵션을 섞지 않는다.
+        if (catalog['housingTypesStatus'] == 'reported' and model['status'] == 'linked'
+                and top['status'] == 'reported' and top['won'] != '0'):
+            public_model['apiTopPriceWon'] = top['won']
+        models.append(public_model)
     return models
 
 
@@ -579,7 +604,7 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
     if not valid_timestamp(observed_at):
         raise ValueError('관측 시각에는 RFC 3339 오프셋이 필요합니다.')
     today = datetime.fromisoformat(observed_at.replace('Z', '+00:00')).astimezone(SEOUL).date().isoformat()
-    for value, low, high in ((page_size, 1, 100), (max_pages, 1, 20), (max_detail_notices, 0, 100),
+    for value, low, high in ((page_size, 1, 100), (max_pages, 1, 20), (max_detail_notices, 0, MAX_NOTICES),
                              (max_detail_pages, 1, 10), (max_document_requests, 0, 100)):
         if type(value) is not int or not low <= value <= high:
             raise ValueError('페이지 또는 상세 조회의 기술 한도를 확인하세요.')

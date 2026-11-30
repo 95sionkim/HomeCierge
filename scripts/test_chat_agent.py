@@ -373,7 +373,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertNotIn('supply_area_min_m2', agent_prompts.CHAT_PROFILE_KEYS)
 
     def test_shared_profile_proposal_draft_never_auto_approves(self):
-        ctx = make_synthetic_chat_context(profile_conditions={'budget_max_won': '900000000'})
+        ctx = make_synthetic_chat_context(profile_conditions={'sale_price_budget_max_won': '900000000'})
         out = agent_orchestrator.run_chat_turn(
             '광진구랑 성동구에서 7억 이하로 찾아주고 다음에도 이 조건으로 써줘',
             ctx,
@@ -384,7 +384,7 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out['searchProposal']['regionCodes'], ['11200', '11215'])
         self.assertIsNotNone(out['profileProposal'])
         self.assertEqual(out['profileProposal']['patch']['region_codes'], ['11200', '11215'])
-        self.assertEqual(out['profileProposal']['patch']['budget_max_won'], '700000000')
+        self.assertEqual(out['profileProposal']['patch']['sale_price_budget_max_won'], '700000000')
         self.assertIn('O-3', out['answer'])
 
         # 에이전트가 공유 프로필을 이미 변경했다고 사칭하면 차단한다.
@@ -396,11 +396,9 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             'profileProposal': {
                 'set': {
                     'region_codes': None,
-                    'budget_max_won': '700000000',
+                    'sale_price_budget_max_won': '700000000',
                     'exclusive_area_class_min': None,
                     'exclusive_area_class_max': None,
-                    'move_in_start_month': None,
-                    'move_in_end_month': None,
                 },
                 'clear': [],
                 'reason': '다음 검색 예산 변경',

@@ -1,14 +1,14 @@
+import { profileRegionCode } from './profile-settings.js';
+
 // 공유 검색 프로필 자연어 변경 요청을 해석한다. 일반 비교 대화·질문·부정은 null로 돌려보낸다.
 const MAX_CODE_POINTS = 800;
 const CONTROL_OR_SURROGATE = /[\u0000-\u0009\u000b-\u001f\u007f]|\p{Cs}/u;
 
-const REGION_CODE_RE = /^[0-9]{5}$/;
 const WON_RE = /^(?:0|[1-9]\d{0,19})$/;
 const AREA_CLASS_RE = /^[1-9]\d{0,2}$/;
-const MONTH_RE = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/;
 
 const EXPLICIT_SCOPE_RE =
-  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|예산|희망\s*지역|희망\s*면적|희망\s*평형|평형|전용\s*면적|공급\s*면적|입주))/u;
+  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|분양가\s*예산|예산|희망\s*지역|희망\s*면적|희망\s*평형|평형|전용\s*면적|공급\s*면적|입주))/u;
 
 const CURRENT_ONLY_SCOPE_RE =
   /(?:이번\s*(?:분석|비교)(?:만|에만)|이\s*(?:분석|비교)(?:만|에만)|현재\s*(?:분석|비교)(?:만|에만))/u;
@@ -38,7 +38,7 @@ const RELATIVE_DELTA_RE = /(?:더\s*(?:올려|낮춰|줄여|늘려|높여)|만�
 const DISALLOWED_BUDGET_BOUND_RE = /(?:이상|초과|미만)/u;
 
 const FIELD_ANCHOR_RE =
-  /(최대\s*구매\s*예산|구매\s*예산\s*상한|최대\s*구매\s*가격|구매\s*가격\s*상한|구매\s*예산|최대\s*예산|예산\s*상한|구매\s*가격|예산|희망\s*공급\s*면적|공급\s*면적|희망\s*전용\s*면적|전용\s*면적|희망\s*평형|평형|희망\s*면적|면적|희망\s*입주\s*시기|입주\s*예정월|입주\s*시기|입주\s*예정|입주\s*월|입주월|입주|희망\s*지역|검색\s*지역|지역)/gu;
+  /(분양가\s*(?:\(옵션\s*제외\)\s*)?(?:예산|상한)|최대\s*구매\s*예산|구매\s*예산\s*상한|최대\s*구매\s*가격|구매\s*가격\s*상한|구매\s*예산|최대\s*예산|예산\s*상한|구매\s*가격|예산|희망\s*공급\s*면적|공급\s*면적|희망\s*전용\s*면적|전용\s*면적|희망\s*평형|평형|희망\s*면적|면적|희망\s*입주\s*시기|입주\s*예정월|입주\s*시기|입주\s*예정|입주\s*월|입주월|입주|희망\s*지역|검색\s*지역|지역)/gu;
 
 const FIELD_KEY_MAP = new Map([
   ['최대 구매 예산', 'budget'],
@@ -106,6 +106,7 @@ function codePointLength(value) {
 }
 
 function normalizeAnchor(raw) {
+  if (raw.startsWith('분양가')) return 'budget';
   const collapsed = raw.replace(/\s+/gu, ' ').trim();
   return FIELD_KEY_MAP.get(collapsed) ?? FIELD_KEY_MAP.get(collapsed.replace(/\s+/gu, '')) ?? null;
 }
@@ -196,18 +197,18 @@ function parseDecimalWithScale(raw, scaleZeros) {
 // 한국어 원 단위 금액 표현을 부동소수점 없이 정확한 BigInt 원 문자열로 해석한다.
 function parseKoreanWonExact(rawExpr) {
   const expr = rawExpr.trim();
-  if (!expr) return { error: '구매 예산 금액을 입력하세요. 예: 7억 원, 7억 5천만 원' };
+  if (!expr) return { error: '분양가 예산 금액을 입력하세요. 예: 7억 원, 7억 5천만 원' };
   if (/[-−+]/u.test(expr) || /(?:마이너스|음수)/u.test(expr)) {
-    return { error: '구매 예산은 0원 이상의 정수로 입력하세요.' };
+    return { error: '분양가 예산은 0원 이상의 정수로 입력하세요.' };
   }
   if (AMBIGUOUS_MONEY_RE.test(expr)) {
-    return { error: '구매 예산은 범위나 추정 없이 하나의 확정 금액으로 입력하세요. 예: 7억 5천만 원' };
+    return { error: '분양가 예산은 범위나 추정 없이 하나의 확정 금액으로 입력하세요. 예: 7억 5천만 원' };
   }
   if (DISALLOWED_BUDGET_BOUND_RE.test(expr)) {
-    return { error: '구매 예산은 상한 금액으로 지정합니다. 예: 7억 원 또는 7억 원 이하' };
+    return { error: '분양가 예산은 상한 금액으로 지정합니다. 예: 7억 원 또는 7억 원 이하' };
   }
   if (/[eE]/u.test(expr)) {
-    return { error: '구매 예산은 일반 숫자나 한국어 금액 단위로 입력하세요.' };
+    return { error: '분양가 예산은 일반 숫자나 한국어 금액 단위로 입력하세요.' };
   }
 
   let body = expr.replace(/\s*(?:이하|까지)\s*$/u, '').trim();
@@ -217,7 +218,7 @@ function parseKoreanWonExact(rawExpr) {
     body = body.slice(0, -1).trim();
   }
   if (!body || body.includes('원')) {
-    return { error: '구매 예산 금액 형식을 확인할 수 없습니다. 예: 7억 5천만 원' };
+    return { error: '분양가 예산 금액 형식을 확인할 수 없습니다. 예: 7억 5천만 원' };
   }
 
   const majorUnits = [
@@ -233,10 +234,10 @@ function parseKoreanWonExact(rawExpr) {
     const idx = body.indexOf(symbol);
     if (idx === -1) continue;
     if (body.indexOf(symbol, idx + 1) !== -1) {
-      return { error: '구매 예산의 금액 단위가 중복됐습니다. 예: 7억 5천만 원' };
+      return { error: '분양가 예산의 금액 단위가 중복됐습니다. 예: 7억 5천만 원' };
     }
     if (idx < lastIdx) {
-      return { error: '구매 예산의 금액 단위 순서가 올바르지 않습니다. 예: 7억 5천만 원' };
+      return { error: '분양가 예산의 금액 단위 순서가 올바르지 않습니다. 예: 7억 5천만 원' };
     }
     foundUnits.push({ symbol, zeros, factor, idx });
     lastIdx = idx;
@@ -266,13 +267,13 @@ function parseKoreanWonExact(rawExpr) {
       }
       const scaled = parseDecimalWithScale(segment, unit.zeros);
       if (scaled === null) {
-        return { error: '구매 예산은 원 단위 정수로 떨어지는 금액만 입력할 수 있습니다.' };
+        return { error: '분양가 예산은 원 단위 정수로 떨어지는 금액만 입력할 수 있습니다.' };
       }
       total += scaled;
     } else {
       const value = parseSegmentValue(segment, !hasHigherUnit);
       if (value === null || (hasHigherUnit && value === 0n)) {
-        return { error: '구매 예산 금액을 정확히 해석할 수 없습니다. 예: 7억 5천만 원' };
+        return { error: '분양가 예산 금액을 정확히 해석할 수 없습니다. 예: 7억 5천만 원' };
       }
       total += value * unit.factor;
     }
@@ -285,18 +286,18 @@ function parseKoreanWonExact(rawExpr) {
       return { error: '금액 단위가 모호합니다. 예: 7억 5천만 원 또는 750,000,000원' };
     }
     if (remainder.includes('.')) {
-      return { error: '구매 예산은 원 단위 정수로 입력하세요.' };
+      return { error: '분양가 예산은 원 단위 정수로 입력하세요.' };
     }
     const remValue = parseSegmentValue(remainder, !hasHigherUnit);
     if (remValue === null || (hasHigherUnit && remValue === 0n)) {
-      return { error: '구매 예산 금액을 정확히 해석할 수 없습니다. 예: 700,000,000원' };
+      return { error: '분양가 예산 금액을 정확히 해석할 수 없습니다. 예: 700,000,000원' };
     }
     total += remValue;
   }
 
   const result = total.toString();
   if (!WON_RE.test(result)) {
-    return { error: '구매 예산은 20자리 이하의 원 단위 정수로 입력하세요.' };
+    return { error: '분양가 예산은 20자리 이하의 원 단위 정수로 입력하세요.' };
   }
   return { won: result };
 }
@@ -340,49 +341,6 @@ function parseAreaClassRange(rawExpr) {
   return { min, max };
 }
 
-function parseMonthToken(token) {
-  const iso = /^(\d{4})[-.](\d{2})$/.exec(token);
-  if (iso) {
-    const formatted = `${iso[1]}-${iso[2]}`;
-    return MONTH_RE.test(formatted) ? formatted : null;
-  }
-  const korean = /^(\d{4})년\s*(\d{1,2})월$/.exec(token);
-  if (korean) {
-    const formatted = `${korean[1]}-${korean[2].padStart(2, '0')}`;
-    return MONTH_RE.test(formatted) ? formatted : null;
-  }
-  return null;
-}
-
-function parseMoveInRange(rawExpr) {
-  const expr = rawExpr.trim();
-  if (!expr) return { error: '입주 시기는 시작월과 종료월(YYYY-MM)을 함께 입력하세요. 예: 2027-01~2027-06' };
-  if (/\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d+\s*일/u.test(expr)) {
-    return { error: '입주 시기는 날짜가 아니라 YYYY-MM 형식의 월 범위로 입력하세요. 예: 2027-01~2027-06' };
-  }
-  if (/(?:내년|올해|상반기|하반기|분기|년\s*안|년\s*이내|개월|또는|아니면|혹은|말고|이상|이하|이후|이전)/u.test(expr)) {
-    return { error: '입주 시기는 YYYY-MM 형식의 시작월과 종료월을 함께 입력하세요. 예: 2027-01~2027-06' };
-  }
-
-  const cleaned = expr.replace(/\s*(?:까지|사이)\s*$/u, '').trim();
-  const monthPat = '(\\d{4}(?:[-.]\\d{1,2}|년\\s*\\d{1,2}월))';
-  const rangeRe = new RegExp(`^${monthPat}\\s*(?:~|～|–|—|에서|부터)\\s*${monthPat}$`, 'u');
-  const match = rangeRe.exec(cleaned);
-  if (!match) {
-    return { error: '입주 시기는 시작월과 종료월(YYYY-MM)을 함께 입력하세요. 예: 2027-01~2027-06' };
-  }
-
-  const start = parseMonthToken(match[1]);
-  const end = parseMonthToken(match[2]);
-  if (!start || !end) {
-    return { error: '유효한 입주 예정월(YYYY-MM)을 입력하세요. 예: 2027-01~2027-06' };
-  }
-  if (start > end) {
-    return { error: '입주 종료월은 시작월 이후여야 합니다.' };
-  }
-  return { start, end };
-}
-
 function parseRegionsList(rawExpr, regions, fullSlice) {
   if (/(?:추가해|추가하|더해|빼\s*줘|빼\s*주|제외해|제외하)/u.test(fullSlice)) {
     return {
@@ -390,19 +348,19 @@ function parseRegionsList(rawExpr, regions, fullSlice) {
     };
   }
   if (/(?:또는|아니면|혹은|말고|중에서)/u.test(rawExpr)) {
-    return { error: '희망 지역은 적용할 시·군·구를 명확히 지정하세요.' };
+    return { error: '희망 지역을 명확히 지정하세요.' };
   }
   const catalog = Array.isArray(regions)
-    ? regions.filter((r) => r && typeof r.code === 'string' && REGION_CODE_RE.test(r.code))
+    ? regions.filter((r) => r && typeof r.code === 'string' && profileRegionCode.test(r.code))
     : [];
 
   const tokens = rawExpr
-    .split(/(?:,|·|및|\s+하고\s+|\s+와\s+|\s+과\s+|(?<=[시군구])\s*(?:와|과)\s+)/u)
+    .split(/(?:,|·|및|\s+하고\s+|\s+와\s+|\s+과\s+|(?<=[시도군구읍면동])\s*(?:와|과)\s+)/u)
     .map((part) => part.trim())
     .filter(Boolean);
 
   if (!tokens.length) {
-    return { error: '희망 지역은 시·군·구 이름이나 5자리 코드로 입력하세요.' };
+    return { error: '희망 지역은 전체 지역명이나 법정동 코드로 입력하세요.' };
   }
 
   const codes = [];
@@ -412,25 +370,27 @@ function parseRegionsList(rawExpr, regions, fullSlice) {
     const clean = (token) => token.replace(/(?:으로|로)$/u, '').trim();
     const resolve = (term) => {
       if (!term) return null;
-      if (REGION_CODE_RE.test(term)) {
+      if (profileRegionCode.test(term)) {
         if (!catalog.length) return { code: term };
         const found = catalog.filter((r) => r.code === term);
         if (found.length === 1) return { code: found[0].code };
         return { error: `지역 코드 ${term}을 현재 공고 검색 지역 목록에서 확인할 수 없습니다.` };
       }
       if (!catalog.length) {
-        return { error: '지역 목록이 없어 지역명을 확인할 수 없습니다. 공유 프로필 화면에서 시·군·구를 선택하세요.' };
+        return { error: '지역 목록이 없어 지역명을 확인할 수 없습니다. 공유 프로필 화면에서 지역을 선택하세요.' };
       }
       const exact = catalog.filter((r) => r.name === term);
       if (exact.length === 1) return { code: exact[0].code };
       if (exact.length > 1) {
-        return { error: `같은 이름의 지역(${term})이 여러 곳 있습니다. 5자리 지역 코드를 입력하세요.` };
+        const province = exact.find(region => region.code.length === 2);
+        if (province && exact.every(region => region.code.startsWith(province.code))) return { code: province.code };
+        return { error: `같은 이름의 지역(${term})이 여러 곳 있습니다. 법정동 코드를 입력하세요.` };
       }
       const suffix = catalog.filter((r) => typeof r.name === 'string' && r.name.split(/\s+/u).at(-1) === term);
       if (suffix.length === 1) return { code: suffix[0].code };
       if (suffix.length > 1) {
         return {
-          error: `같은 이름의 지역(${term})이 여러 곳 있습니다. 시·도를 포함한 전체 지역명이나 5자리 코드를 입력하세요.`,
+          error: `같은 이름의 지역(${term})이 여러 곳 있습니다. 시·도를 포함한 전체 지역명이나 법정동 코드를 입력하세요.`,
         };
       }
       return null;
@@ -443,7 +403,7 @@ function parseRegionsList(rawExpr, regions, fullSlice) {
     }
     if (!resolved) {
       return {
-        error: `희망 지역(${rawToken})을 확인할 수 없습니다. 공유 프로필 화면에서 시·군·구를 선택하세요.`,
+        error: `희망 지역(${rawToken})을 확인할 수 없습니다. 공유 프로필 화면에서 지역을 선택하세요.`,
       };
     }
     if (resolved.error) return resolved;
@@ -510,7 +470,7 @@ export function parseSharedProfileMessage(message, regions = []) {
     return { error: '보유 현금·잔액·이체·추가 자금·대출 정보는 공유 프로필이 아니라 각 분석의 호실 자금표에서 관리합니다.' };
   }
   if (COMMUTE_RE.test(plain)) {
-    return { error: '출퇴근 목적지는 이 흐름에서 변경할 수 없습니다. 분석 화면의 출퇴근 경로 탭에서 확인 후 변경하세요.' };
+    return { error: '출퇴근 목적지는 공유 프로필의 주소 입력란에서 변경하세요.' };
   }
   if (ANALYSIS_EDIT_RE.test(plain)) {
     return { error: '분석별 비교 기간·단지·주택형 조건은 공유 프로필이 아니라 해당 분석 화면에서 따로 변경합니다.' };
@@ -520,17 +480,18 @@ export function parseSharedProfileMessage(message, regions = []) {
   for (const match of plain.matchAll(FIELD_ANCHOR_RE)) {
     const field = normalizeAnchor(match[0]);
     if (!field) continue;
+    if (field === 'moveIn') return { error: '희망 입주 시기는 공유 프로필에서 사용하지 않습니다.' };
     anchors.push({ field, start: match.index, end: match.index + match[0].length, raw: match[0] });
   }
 
   if (!anchors.length) {
     if (CLEAR_VERB_RE.test(plain)) {
       return {
-        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 구매 예산, 희망 평형, 입주 시기)을 지정하거나 공유 프로필 화면에서 수정하세요.',
+        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 분양가 예산, 희망 평형)을 지정하거나 공유 프로필 화면에서 수정하세요.',
       };
     }
     return {
-      error: '변경할 공유 프로필 항목(희망 지역, 구매 예산, 희망 평형, 입주 시기)과 값을 함께 입력하세요. 예: 다음 검색부터 구매 예산을 7억 원으로 바꿔줘',
+      error: '변경할 공유 프로필 항목(희망 지역, 분양가 예산, 희망 평형)과 값을 함께 입력하세요. 예: 다음 검색부터 분양가 예산을 7억 원으로 바꿔줘',
     };
   }
 
@@ -568,7 +529,7 @@ export function parseSharedProfileMessage(message, regions = []) {
     const isClear = !valueExpr && CLEAR_VERB_RE.test(rawSlice);
     if (isClear) {
       if (current.field === 'budget') {
-        patch.budget_max_won = null;
+        patch.sale_price_budget_max_won = null;
       } else if (current.field === 'area') {
         patch.exclusive_area_class_min = null;
         patch.exclusive_area_class_max = null;
@@ -576,9 +537,6 @@ export function parseSharedProfileMessage(message, regions = []) {
         // 이전 기준(공급면적) 저장값의 해제만 허용한다.
         patch.supply_area_min_m2 = null;
         patch.supply_area_max_m2 = null;
-      } else if (current.field === 'moveIn') {
-        patch.move_in_start_month = null;
-        patch.move_in_end_month = null;
       } else if (current.field === 'region') {
         patch.region_codes = null;
       }
@@ -592,23 +550,21 @@ export function parseSharedProfileMessage(message, regions = []) {
     }
 
     if (current.field === 'budget') {
+      if (/(?:필수\s*)?옵션(?:을|까지)?\s*(?:포함|합산)/u.test(plain)) {
+        return { error: '공유 프로필에는 옵션을 제외한 분양가 한도를 입력해 주세요.' };
+      }
       const sliceForRelative = consumedPrefixAsValue ? `${prefixRemainder} ${rawSlice}` : rawSlice;
       if (isRelativeBudgetDelta(sliceForRelative)) {
-        return { error: '증감 폭이 아니라 적용할 최종 구매 예산 금액을 입력하세요. 예: 7억 5천만 원으로 바꿔줘' };
+        return { error: '증감 폭이 아니라 적용할 최종 분양가 예산 금액을 입력하세요. 예: 7억 5천만 원으로 바꿔줘' };
       }
       const parsed = parseKoreanWonExact(valueExpr);
       if (parsed.error) return { error: parsed.error };
-      patch.budget_max_won = parsed.won;
+      patch.sale_price_budget_max_won = parsed.won;
     } else if (current.field === 'area') {
       const parsed = parseAreaClassRange(valueExpr);
       if (parsed.error) return { error: parsed.error };
       patch.exclusive_area_class_min = parsed.min;
       patch.exclusive_area_class_max = parsed.max;
-    } else if (current.field === 'moveIn') {
-      const parsed = parseMoveInRange(valueExpr);
-      if (parsed.error) return { error: parsed.error };
-      patch.move_in_start_month = parsed.start;
-      patch.move_in_end_month = parsed.end;
     } else if (current.field === 'region') {
       const parsed = parseRegionsList(valueExpr, regions, rawSlice);
       if (parsed.error) return { error: parsed.error };

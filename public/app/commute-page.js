@@ -409,6 +409,7 @@ export function createCommutePage({ root, render }) {
       ${renderOriginPoint(demo)}
       <div class="commute-point"><span aria-hidden="true" class="route-dot end"></span><div><label for="commute-destination">목적지 주소</label>
       <input id="commute-destination" name="destination" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(draft)}" ${demo || saving || change ? 'readonly' : ''}>
+      ${!demo && saved && draft === saved ? '<small>공유 프로필에 저장한 목적지를 불러왔습니다.</small>' : ''}
       <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요. 서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회하며, 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.'}</small></div></div>
       <div class="commute-actions"><button class="action primary" type="submit" ${canSubmit ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
       ${!demo && profile && !change ? '<button class="text-action" type="button" data-commute="review">공유 목적지로 저장</button>' : ''}

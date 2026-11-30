@@ -22,7 +22,7 @@ export function createProfileReview({ dialog, openDialog, announce, editProfile,
     const p = job.proposal;
     const disabled = job.busy ? ' disabled' : '';
     const item = p && !job.reopening ? renderProfileChangeCard(p, { showActions: false }) : '';
-    const stateLabel = { approved: '다음 맞춤 검색에 적용했습니다.', rejected: '변경안을 거절했습니다.', cancelled: '변경안을 취소했습니다.' };
+    const stateLabel = { approved: '다음 청약 추천에 적용했습니다.', rejected: '변경안을 거절했습니다.', cancelled: '변경안을 취소했습니다.' };
     let actions = '<button type="button" class="action secondary" data-action="open-profile">공유 프로필 보기</button>';
     if (job.error) {
       if (job.error.code === 'backend_unavailable') actions += '<button type="button" class="action primary" data-review="retry">다시 시도</button>';
@@ -32,7 +32,7 @@ export function createProfileReview({ dialog, openDialog, announce, editProfile,
     }
     const status = job.error ? errorText(job.error) : job.busy
       ? (job.decision ? '결정을 저장하고 있습니다.' : '현재 값과 변경할 값을 확인하고 있습니다.')
-      : (p?.status === 'pending' ? '승인하면 다음 맞춤 검색부터 적용됩니다.' : stateLabel[p?.status] || '');
+      : (p?.status === 'pending' ? '승인하면 다음 청약 추천부터 적용됩니다.' : stateLabel[p?.status] || '');
     const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.review : null;
     openDialog(frame('공유 프로필 변경안', '현재 분석은 저장된 조건으로 계속 볼 수 있습니다.',
       `<div data-profile-review-dialog>${item}<p class="form-message${job.error ? '' : ' success'}" role="status">${esc(status)}</p><div class="form-actions">${actions}</div></div>`));
@@ -112,7 +112,7 @@ export function createProfileReview({ dialog, openDialog, announce, editProfile,
       job.proposal = row ?? { ...job.proposal, status };
       job.decision = null;
       announce(status === 'approved' ? '다음 검색에 쓸 공유 프로필을 변경했습니다.' : '변경안 결정을 저장했습니다.');
-      onDecided?.(job.proposal);
+      onDecided?.(job.proposal, data);
     } catch (error) {
       if (job === active) job.error = error;
     } finally {

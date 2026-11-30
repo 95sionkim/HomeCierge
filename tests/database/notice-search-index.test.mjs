@@ -98,14 +98,21 @@ test('a directory refresh is atomic with its region names and preserves previous
   index.observedAt = new Date().toISOString();
   const item = index.notices[0];
   item.title = '합성 갱신 공고';
+  item.localityCode = '9999910100';
   item.sourceIds = [feeds[0], 'applyhome_apt_model'];
   item.inventoryComplete = false;
-  item.models = [{ ...item.models[0], supplyAreaM2: null, areaEvidence: [], rooms: [] }];
+  item.models = [{ ...item.models[0], supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '710000000' }];
   const names = { '99990': '합성시', '99999': '합성시 가람구' };
   const put = (value, labels = names) => db.query('select public.publish_notice_directory($1,$2)',
     [JSON.stringify(value), JSON.stringify(labels)]);
   await as('service_role');
   await publish(full);
+  for (const fields of [
+    { localityCode: '9999010100' },
+    { models: [{ ...item.models[0], apiTopPriceWon: '710000001' }] },
+  ]) {
+    await assert.rejects(put({ ...index, notices: [{ ...item, ...fields }] }), invalid);
+  }
   await put(index);
   await put(index);
   await assert.rejects(put(index, { ...names, '99999': '합성 새이름구' }), conflict);
@@ -121,6 +128,8 @@ test('a directory refresh is atomic with its region names and preserves previous
   const browsed = await directory();
   assert.deepEqual(browsed.regionNames, names);
   assert.equal(browsed.notices[0].title, item.title);
+  assert.equal(browsed.notices[0].localityCode, '9999910100');
+  assert.equal(browsed.notices[0].models[0].apiTopPriceWon, '710000000');
   assert.deepEqual(await read(), full);
 });
 
@@ -128,6 +137,7 @@ test('directory reads share timelines but only return permitted model identities
   await as('authenticated', users.verified);
   assert.equal(await directory(), null);
   const index = fixture();
+  index.notices[0].models[0].apiTopPriceWon = '710000000';
   await as('service_role');
   await publish(index);
   await db.exec("update public.source_registry set display_permission='denied' where id='applyhome_notice_pdf'");
@@ -137,7 +147,8 @@ test('directory reads share timelines but only return permitted model identities
   const item = published.notices[0];
   assert.equal(published.observedAt, index.observedAt);
   assert.deepEqual(item.application, index.notices[0].application);
-  assert.deepEqual(item.models, [{ modelNo: '01', houseType: '084.0000A', supplyAreaM2: null, areaEvidence: [], rooms: [] }]);
+  assert.deepEqual(item.models, [{ modelNo: '01', houseType: '084.0000A', supplyAreaM2: null,
+    areaEvidence: [], rooms: [], apiTopPriceWon: '710000000' }]);
   assert.deepEqual(item.sourceIds, [feeds[0], 'applyhome_apt_model']);
   assert.equal(item.inventoryComplete, false);
   assert.equal(item.moveIn, null);

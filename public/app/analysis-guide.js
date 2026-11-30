@@ -1,4 +1,4 @@
-// 분석 화면의 안내 틀(디자인 시안 v1.1): 단계 표시 → 선택 요약 → (조건 바·검토 탭) → 탭 머리 → 본문 → 다음 행동.
+// 분석 화면의 안내 틀: 단계 표시 → 선택 요약 → 조건 바·검토 탭 → 탭 머리 → 본문.
 // 캐릭터의 질문·안내는 해요체, 데이터·상태 문구는 합니다체를 쓴다. 캐릭터는 판단을 표현하지 않는다.
 import { esc, icon, houseTypeArea, supplyLabel } from './display.js';
 import { noticeRange, priceLabel, priceUnitNoun } from './comparison-values.js';
@@ -40,7 +40,7 @@ function priceSummary(price) {
  * @param {{ data: any, input?: any, recent?: any, notice?: any, noticeIndex: number }} options
  */
 export function selectionSummary({ data, input, recent, notice, noticeIndex }) {
-  // 근거 탭에 바로 들어오면 비교 결과를 읽지 않는다. 같은 회차·모델이나 같은 실행의 목록 정보로 표시한다.
+  // 근거 탭의 선택 요약에는 같은 회차·모델이나 같은 실행의 목록 정보를 사용한다.
   const modelNo = input?.modelNo || recent?.modelNo;
   const target = data?.target ?? notice?.models?.find(m => m.modelNo === modelNo) ?? recent;
   const name = data?.target?.name || recent?.title || notice?.title || (input?.noticeNo ? `공고 ${input.noticeNo}` : '선택한 공고');
@@ -116,19 +116,4 @@ export function tabGuide(section, data) {
     ${mascot(guideMascot(section, data), { size: 60, className: 'tab-guide-mascot' })}
     <div><span class="tab-guide-speaker">홈시어지</span><p class="tab-guide-question">${esc(guide.question)}</p><p class="tab-guide-detail">${esc(detail)}</p></div>
   </div>`;
-}
-
-const nextSteps = {
-  comparison: { to: 'funding', prompt: '다음으로 준비할 돈을 살펴볼까요?', label: '내 자금·납부 일정 확인', symbol: 'wallet' },
-  funding: { to: 'commute', prompt: '생활 동선도 확인해 볼까요?', label: '출퇴근 확인', symbol: 'map-pin' },
-  commute: { to: 'law', prompt: '공고 조건의 근거도 살펴볼까요?', label: '법령 근거 확인', symbol: 'library-big' },
-  law: { to: 'news', prompt: '지역 소식도 함께 볼까요?', label: '지역 뉴스 보기', symbol: 'file-text' },
-  news: { to: 'report', prompt: '확인한 내용을 정리해 둘까요?', label: '검토 내용 정리', symbol: 'file-text' },
-};
-
-// 본문 아래 다음 행동. base는 구획을 뺀 분석 주소(#run/…/… 또는 #sample/…)다.
-export function nextStep(section, base) {
-  const step = nextSteps[section];
-  if (!step) return '';
-  return `<div class="next-step"><span>${esc(step.prompt)}</span><a class="action primary next-step-action" href="${esc(base + '/' + step.to)}">${icon(step.symbol)}${esc(step.label)}${icon('arrow-right')}</a></div>`;
 }

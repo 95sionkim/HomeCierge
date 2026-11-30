@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""개발 작업자가 청약홈 공고 목록과 공개 주택형을 갱신한다."""
+"""작업자가 청약홈 공고 목록과 공개 주택형을 갱신한다."""
 import argparse
 import hashlib
 import http.client
@@ -27,7 +27,7 @@ from worker_rpc import WorkerRpc, WorkerRpcError
 PUBLICATION_DAYS = 90  # 시작일과 종료일을 모두 포함한다.
 PAGE_SIZE = 100
 LIST_PAGE_LIMIT = 10  # 두 피드 각각
-DETAIL_NOTICE_LIMIT = 40  # 접수 중 → 예정 → 일정 미확인, 종료 공고는 생략
+DETAIL_NOTICE_LIMIT = MAX_NOTICES  # 목록 안에서 종료되지 않은 해당 유형의 공고를 모두 확인한다.
 DETAIL_PAGE_LIMIT = 2  # 공고 재대조와 주택형 조회 각각
 REFRESH_TIME_LIMIT = timedelta(minutes=30)
 REGION_INPUT_LIMIT = 4 * 1024 * 1024
@@ -120,7 +120,7 @@ def publish_directory(index, names, client, report):
         raise ValueError('공고 목록 색인이 게시 크기 상한을 넘었습니다.')
     if any(PDF_SOURCE in notice['sourceIds'] or any(model['rooms'] or model['areaEvidence']
            or model['supplyAreaM2'] is not None for model in notice['models']) for notice in index['notices']):
-        raise ValueError('공고 목록에는 공개 주택형 식별 정보만 게시할 수 있습니다.')
+        raise ValueError('공고 목록에는 청약홈 API에서 확인한 정보만 게시할 수 있습니다.')
 
     # 목록 전용 RPC로만 게시해 맞춤 검색의 호실·가격·공식 원문 근거를 보존한다.
     arguments = {'p_index': index, 'p_regions': names}
@@ -144,7 +144,7 @@ def publish_directory(index, names, client, report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--live', action='store_true', required=True, help='두 청약홈 목록과 주택형 API 실조회')
-    parser.add_argument('--publish', action='store_true', required=True, help='실수집한 목록을 개발 DB에 게시')
+    parser.add_argument('--publish', action='store_true', required=True, help='실수집한 목록을 작업자 실행 환경의 DB에 게시')
     parser.add_argument('--region-codes', type=Path, help='현행 공식 법정동 전체자료로 확인한 로컬 TXT 또는 ZIP')
     parser.add_argument('--region-codes-sha256', help='로컬 전체자료 파일의 SHA-256 지문')
     args = parser.parse_args(argv)

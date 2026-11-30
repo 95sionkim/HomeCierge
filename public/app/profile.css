@@ -610,6 +610,7 @@
   gap: 6px;
 }
 .profile-field-group > label,
+.profile-field-head > strong,
 .profile-field-head > label,
 .profile-field-head > legend {
   font-size: 14px;
@@ -642,7 +643,8 @@
   background: var(--partial-soft);
   color: var(--partial);
 }
-.profile-edit-form input {
+.profile-edit-form input,
+.profile-destination-form input {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -685,6 +687,78 @@
 .profile-region-warn p {
   color: var(--foreground);
 }
+.profile-region-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.profile-region-level {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.profile-region-level h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.profile-region-cards {
+  display: grid;
+  gap: 6px;
+  max-height: 248px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.profile-region-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 4px;
+}
+.profile-region-card button,
+button.profile-region-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.profile-region-card button .icon,
+.profile-region-check .icon {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+}
+.profile-region-card .profile-region-check {
+  justify-content: center;
+}
+.profile-region-card.is-browsing > button:first-child,
+.profile-region-check[aria-pressed="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.profile-region-check:disabled,
+.profile-region-card button:disabled {
+  cursor: default;
+  opacity: .65;
+}
+@media (max-width: 700px) {
+  .profile-region-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-region-cards {
+    max-height: 164px;
+  }
+}
 .profile-form-actions {
   display: flex;
   flex-wrap: wrap;
@@ -693,7 +767,7 @@
   padding-top: 4px;
 }
 
-/* 출퇴근 목적지 (읽기 전용 분리 카드) */
+/* 선택 출퇴근 목적지 */
 .profile-destination-card {
   background: var(--card);
 }
@@ -727,6 +801,34 @@
 .profile-dest-value strong.is-empty {
   color: var(--muted);
   font-weight: 500;
+}
+.profile-destination-form {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+}
+.profile-destination-form > label {
+  font-size: 13px;
+  font-weight: 650;
+}
+.profile-destination-review {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.profile-destination-review dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.profile-destination-review dl > div {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 4px;
+}
+.profile-destination-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 변경 이력 테이블 */

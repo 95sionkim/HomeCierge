@@ -1308,14 +1308,12 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         add_region_code(code)
     if sc.get('region_codes'):
         grounded['counts'].add(len(sc['region_codes']))
-    add_amount(sc.get('budget_max_won'))
+    add_amount(sc.get('sale_price_budget_max_won'))
     # 희망 평형(㎡형)의 숫자는 답변에서 '59㎡형'처럼 ㎡ 숫자로 검사된다. 이전 기준 공급면적 저장값도 언급될 수 있다.
     add_area(sc.get('exclusive_area_class_min'), 'm2')
     add_area(sc.get('exclusive_area_class_max'), 'm2')
     add_area(sc.get('supply_area_min_m2'), 'm2')
     add_area(sc.get('supply_area_max_m2'), 'm2')
-    add_month(sc.get('move_in_start_month'))
-    add_month(sc.get('move_in_end_month'))
 
     directory = context.get('directoryIndex') if isinstance(context.get('directoryIndex'), dict) else None
     if directory is not None:
@@ -1403,11 +1401,9 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             grounded['counts'].add(len(codes))
             for code in codes:
                 add_region_code(code)
-        add_amount(patch.get('budget_max_won'))
+        add_amount(patch.get('sale_price_budget_max_won'))
         add_area(patch.get('exclusive_area_class_min'), 'm2')
         add_area(patch.get('exclusive_area_class_max'), 'm2')
-        add_month(patch.get('move_in_start_month'))
-        add_month(patch.get('move_in_end_month'))
 
     if isinstance(lookup_query, dict):
         add_ident(lookup_query.get('query'))

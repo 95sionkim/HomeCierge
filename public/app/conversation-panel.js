@@ -202,7 +202,6 @@ function loadGuestConversation() {
 
 export function createConversationPanel({
   root,
-  render,
   announce,
   onApprovedRun,
   onSharedProfile,
@@ -224,6 +223,8 @@ export function createConversationPanel({
   let decisionError = null;
   let statusMessage = '';
   let composing = false;
+  let expanded = false;
+  let threadScroll = 0;
   let guestSeq = 0;
   let loadController = null;
   let sendController = null;
@@ -281,6 +282,8 @@ export function createConversationPanel({
     decisionError = null;
     statusMessage = '';
     composing = false;
+    expanded = false;
+    threadScroll = 0;
     guestSeq = 0;
   }
 
@@ -295,21 +298,33 @@ export function createConversationPanel({
     );
   }
 
+  function captureScroll() {
+    const thread = root.querySelector('#conversation-panel-slot .conv-thread');
+    if (ctx && thread?.clientHeight) threadScroll = thread.scrollTop;
+  }
+
+  function restoreScroll() {
+    const thread = root.querySelector('#conversation-panel-slot .conv-thread');
+    if (ctx && thread?.clientHeight)
+      thread.scrollTop = threadScroll === 'end' ? thread.scrollHeight : threadScroll;
+  }
+
   function syncPanel({ scrollBottom = false, focusSelector = null } = {}) {
+    captureScroll();
+    if (scrollBottom) threadScroll = 'end';
     const slot = root.querySelector('#conversation-panel-slot');
-    if (!slot) {
-      render();
-      return;
-    }
+    if (!slot) return;
+    const active = document.activeElement;
+    const activeInPanel = slot.contains(active);
+    const activeId = activeInPanel && active.id ? '#' + CSS.escape(active.id) : null;
+    const inputSelection = activeId === '#conversation-input' ? [active.selectionStart, active.selectionEnd] : null;
     slot.innerHTML = innerView();
-    if (scrollBottom) {
-      const thread = slot.querySelector('.conv-thread');
-      if (thread) thread.scrollTop = thread.scrollHeight;
-    }
-    if (focusSelector) {
-      const target = slot.querySelector(focusSelector);
-      target?.focus({ preventScroll: true });
-    }
+    restoreScroll();
+    if (!activeInPanel && active !== document.body) return;
+    const selector = focusSelector ?? activeId;
+    const target = selector ? slot.querySelector(selector) : null;
+    target?.focus({ preventScroll: true });
+    if (inputSelection && target?.id === 'conversation-input') target.setSelectionRange(...inputSelection);
   }
 
   function updateComposerControls() {
@@ -379,7 +394,7 @@ export function createConversationPanel({
 
   function enter(context) {
     if (isSameContext(context)) {
-      ctx = { ...ctx, ...context };
+      Object.assign(ctx, context);
       return;
     }
     reset();
@@ -409,6 +424,7 @@ export function createConversationPanel({
     if (onOpenReport && /^(?:(?:지금까지(?:의)?\s*(?:내용|분석)|(?:이|현재|이번)\s*(?:분석|결과))\s*(?:을|를)?\s*)?(?:종합\s*)?보고서(?:로|를)?\s*(?:정리|저장|생성|작성|열기|보여|만들어|열어)(?:해)?\s*(?:줘|주세요|주십시오)?[.!]?$/u.test(message.trim())) {
       draft = '';
       failedSubmission = null;
+      syncPanel();
       onOpenReport();
       return;
     }
@@ -1023,7 +1039,7 @@ export function createConversationPanel({
           ${originLink}
         </div>
       </header>
-      <div class="conv-thread" aria-label="비교 대화 내역">${threadContent}</div>
+      <div id="conversation-thread" class="conv-thread" role="region" aria-label="비교 대화 내역" tabindex="0">${threadContent}</div>
       <div class="conv-footer">
         ${statusMessage ? `<p class="conv-status" role="status">${icon('loader-circle', 'spin')}<span>${esc(statusMessage)}</span></p>` : ''}
         ${renderSubmitError()}
@@ -1048,7 +1064,31 @@ export function createConversationPanel({
 
   function view() {
     if (!ctx) return '';
-    return `<div id="conversation-panel-slot">${innerView()}</div>`;
+    return `<aside class="analysis-chat" aria-label="분석 대화" data-expanded="${expanded}">
+      <button type="button" id="analysis-chat-toggle" class="action secondary analysis-chat-toggle" data-conv="toggle-chat" aria-expanded="${expanded}" aria-controls="conversation-panel-slot">${icon('message-square')}비교 대화 ${icon('chevron-down')}</button>
+      <div id="conversation-panel-slot">${innerView()}</div>
+    </aside>`;
+  }
+
+  function setExpanded(next) {
+    captureScroll();
+    expanded = next;
+    const button = root.querySelector('#analysis-chat-toggle');
+    if (!button) return;
+    button.setAttribute('aria-expanded', String(expanded));
+    button.closest('.analysis-chat').dataset.expanded = String(expanded);
+    restoreScroll();
+  }
+
+  function focusConditionResult() {
+    setExpanded(true);
+    const card = root.querySelector('.conv-turn:last-child .conv-approve');
+    const target = failedSubmission
+      ? root.querySelector('[data-conv="retry-send"]')
+      : card?.querySelector('[data-decision="approve"], [data-action="auth"]');
+    const focus = target ?? root.querySelector('#conversation-input');
+    focus?.scrollIntoView({ block: 'nearest' });
+    focus?.focus({ preventScroll: true });
   }
 
   root.addEventListener('compositionstart', (event) => {
@@ -1101,17 +1141,8 @@ export function createConversationPanel({
     const button = event.target.closest('[data-conv]');
     if (!ctx || !button) return;
     const action = button.dataset.conv;
-    if (action === 'jump-composer') {
-      const input = root.querySelector('#conversation-input');
-      const panel = root.querySelector('.conversation-panel');
-      panel?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
-      if (input) {
-        input.scrollIntoView({ behavior: 'auto', block: 'center' });
-        input.focus({ preventScroll: true });
-        const end = input.value.length;
-        input.setSelectionRange(end, end);
-      }
-      announce('비교 대화 입력란으로 이동했습니다.');
+    if (action === 'toggle-chat') {
+      setExpanded(!expanded);
       return;
     }
     if (action === 'example') {
@@ -1170,7 +1201,11 @@ export function createConversationPanel({
     enter,
     reset,
     view,
+    getRenderContext: () => ctx,
+    captureScroll,
+    restoreScroll,
     getConditionBounds: () => conditionBounds,
     submitConditionEdit,
+    focusConditionResult,
   };
 }

@@ -100,13 +100,13 @@ function createAgentChatStore() {
   const profileState = {
     revision: 1,
     updatedAt: '2026-11-21T09:00:00Z',
-    conditions: { region_codes: ['11215'], budget_max_won: '900000000' },
+    conditions: { region_codes: ['11215'], sale_price_budget_max_won: '900000000' },
     proposals: [
       {
         id: profileChangeId,
         baseRevision: 1,
-        previous: { region_codes: ['11215'], budget_max_won: '900000000' },
-        patch: { region_codes: ['11200', '11215'], budget_max_won: '700000000' },
+        previous: { region_codes: ['11215'], sale_price_budget_max_won: '900000000' },
+        patch: { region_codes: ['11200', '11215'], sale_price_budget_max_won: '700000000' },
         reason: '채팅에서 요청한 탐색 조건 재사용',
         status: 'pending',
         createdAt: '2026-11-22T01:00:05Z',
@@ -391,7 +391,7 @@ function createAgentChatStore() {
     resetSearchExecutions: () => { searchExecutions = 0; },
     approveProfileProposal: () => {
       profileState.revision += 1;
-      profileState.conditions = { region_codes: ['11200', '11215'], budget_max_won: '700000000' };
+      profileState.conditions = { region_codes: ['11200', '11215'], sale_price_budget_max_won: '700000000' };
       profileState.proposals[0].status = 'approved';
       profileState.proposals[0].decidedAt = nextIso();
     },

@@ -17,6 +17,8 @@ const { parseSharedProfileMessage, isSharedProfileMessage } = (await import(modu
 
 // 모든 지역 코드는 합성 단위 검사 표본이다.
 const sampleRegions: RegionOption[] = [
+  { code: '11', name: '서울특별시' },
+  { code: '1120010100', name: '서울특별시 성동구 상왕십리동' },
   { code: '11215', name: '서울특별시 광진구' },
   { code: '11200', name: '서울특별시 성동구' },
   { code: '11140', name: '서울특별시 중구' },
@@ -24,8 +26,10 @@ const sampleRegions: RegionOption[] = [
   { code: '41135', name: '경기도 성남시 분당구' },
 ];
 
-test('명시적 범위의 한국어 구매 예산 변경 요청을 정확한 BigInt 원 문자열로 해석한다', () => {
+test('명시적 범위의 한국어 분양가 예산 변경 요청을 정확한 BigInt 원 문자열로 해석한다', () => {
   const cases: [string, string][] = [
+    ['기본 분양가 예산을 7억 원으로 바꿔줘', '700000000'],
+    ['공유 프로필 분양가(옵션 제외) 예산을 7억 원으로 설정해줘', '700000000'],
     ['다음 검색부터 구매 예산을 7억 원으로 바꿔줘', '700000000'],
     ['공유 프로필의 구매 예산을 7억 5천만 원으로 바꿔줘', '750000000'],
     ['다음 검색부터 구매 예산을 7억원으로 바꿔주세요', '700000000'],
@@ -49,13 +53,13 @@ test('명시적 범위의 한국어 구매 예산 변경 요청을 정확한 Big
     assert.equal(isSharedProfileMessage(message), true, message);
     assert.deepEqual(
       parseSharedProfileMessage(message, sampleRegions),
-      { patch: { budget_max_won: expectedWon }, reason: message },
+      { patch: { sale_price_budget_max_won: expectedWon }, reason: message },
       message,
     );
   }
 
   assert.deepEqual(parseSharedProfileMessage('공유 프로필의 구매 예산을 비워줘'), {
-    patch: { budget_max_won: null },
+    patch: { sale_price_budget_max_won: null },
     reason: '공유 프로필의 구매 예산을 비워줘',
   });
 });
@@ -123,7 +127,7 @@ test('실제 보유 현금·잔액·이체·대출·출퇴근 목적지·분석 
   }
 });
 
-test('근거 있는 희망 평형·입주월·희망 지역 쌍과 해제, 다중 항목을 검증한다', () => {
+test('희망 평형, 법정동 다중 선택과 이전 입주월 변경 차단을 검증한다', () => {
   // Q-53: 희망 면적은 주거전용면적 정수부(평형)의 양 끝 포함 정수 ㎡형 범위다.
   const classPatch = (min: number | null, max: number | null) => ({
     exclusive_area_class_min: min,
@@ -165,34 +169,23 @@ test('근거 있는 희망 평형·입주월·희망 지역 쌍과 해제, 다�
   assert.deepEqual(
     parseSharedProfileMessage('다음 검색부터 희망 평형을 59㎡형~84㎡형으로 하고 구매 예산은 7억 원으로 바꿔줘'),
     {
-      patch: { ...classPatch(59, 84), budget_max_won: '700000000' },
+      patch: { ...classPatch(59, 84), sale_price_budget_max_won: '700000000' },
       reason: '다음 검색부터 희망 평형을 59㎡형~84㎡형으로 하고 구매 예산은 7억 원으로 바꿔줘',
     },
   );
 
-  assert.deepEqual(parseSharedProfileMessage('다음 검색부터 입주 시기를 2027-01~2027-06으로 바꿔줘'), {
-    patch: { move_in_start_month: '2027-01', move_in_end_month: '2027-06' },
-    reason: '다음 검색부터 입주 시기를 2027-01~2027-06으로 바꿔줘',
-  });
-  assert.deepEqual(parseSharedProfileMessage('공유 프로필의 입주 예정월을 2027년 1월부터 2027년 6월까지로 변경해줘'), {
-    patch: { move_in_start_month: '2027-01', move_in_end_month: '2027-06' },
-    reason: '공유 프로필의 입주 예정월을 2027년 1월부터 2027년 6월까지로 변경해줘',
-  });
-  assert.deepEqual(parseSharedProfileMessage('공유 프로필의 입주 시기를 해제해줘'), {
-    patch: { move_in_start_month: null, move_in_end_month: null },
-    reason: '공유 프로필의 입주 시기를 해제해줘',
-  });
-
-  for (const badMoveIn of [
-    '공유 프로필의 입주 시기를 2027-06~2027-01로 바꿔줘',
-    '공유 프로필의 입주 시기를 2027-13~2028-01로 바꿔줘',
-    '공유 프로필의 입주 시기를 2027-01-01~2027-06-30으로 바꿔줘',
-    '공유 프로필의 입주 시기를 2027-01부터로 바꿔줘',
-    '공유 프로필의 입주 시기를 내년 상반기로 바꿔줘',
+  for (const message of [
+    '다음 검색부터 입주 시기를 2027-01~2027-06으로 바꿔줘',
+    '공유 프로필의 입주 시기를 해제해줘',
+    '공유 프로필의 예산은 필수 옵션 포함 7억으로 바꿔줘',
   ]) {
-    const parsed = parseSharedProfileMessage(badMoveIn);
-    assert.ok(parsed && 'error' in parsed, badMoveIn);
+    assert.ok('error' in (parseSharedProfileMessage(message) as object), message);
   }
+  const mixedRegionRequest = '다음 검색부터 희망 지역을 서울특별시, 성동구, 상왕십리동으로 바꿔줘';
+  assert.deepEqual(parseSharedProfileMessage(mixedRegionRequest, sampleRegions), {
+    patch: { region_codes: ['11', '11200', '1120010100'] },
+    reason: mixedRegionRequest,
+  });
 
   assert.deepEqual(parseSharedProfileMessage('다음 검색부터 희망 지역을 광진구로 바꿔줘', sampleRegions), {
     patch: { region_codes: ['11215'] },
@@ -238,7 +231,7 @@ test('근거 있는 희망 평형·입주월·희망 지역 쌍과 해제, 다�
       sampleRegions,
     ),
     {
-      patch: { region_codes: ['11215', '11200'], budget_max_won: '750000000' },
+      patch: { region_codes: ['11215', '11200'], sale_price_budget_max_won: '750000000' },
       reason: '다음 검색부터 희망 지역은 서울특별시 광진구, 성동구로 하고 구매 예산은 7억 5천만 원으로 바꿔줘',
     },
   );
