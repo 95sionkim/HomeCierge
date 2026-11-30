@@ -66,7 +66,8 @@ let epoch = 0,
   historyVersion = 0,
   routeVersion = 0,
   restoreVersion = 0,
-  pollTimer;
+  pollTimer,
+  runReadController;
 let dialogNotice = null,
   dialogChatId = null,
   pendingChatLookup = null,
@@ -455,7 +456,7 @@ function resetPrivate(keepPrivacy = false) {
   directoryController = null;
   ++historyVersion;
   ++routeVersion;
-  clearTimeout(pollTimer);
+  stopRunReads();
   Object.assign(state, {
     directory: null,
     analyses: [],
@@ -967,14 +968,53 @@ function render() {
   } else if (previousControl) defaultFocus(previousControl);
   chatView.restoreTimeline(chatScroll);
 }
-async function readRun(route, version = routeVersion) {
-  if (!state.session || state.suspended || document.hidden) return;
-  const account = epoch;
-  const valid = () => version === routeVersion && account === epoch;
+function stopRunReads() {
   clearTimeout(pollTimer);
+  runReadController?.abort();
+  runReadController = null;
+}
+
+function waitForRunRetry(delay, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, delay);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+async function readRun(route, version = routeVersion) {
+  if (!state.session || state.suspended || document.hidden || version !== routeVersion) return;
+  stopRunReads();
+  const account = epoch;
+  const hash = location.hash;
+  const controller = new AbortController();
+  runReadController = controller;
+  const { signal } = controller;
+  const valid = () => runReadController === controller && version === routeVersion &&
+    account === epoch && hash === location.hash && !document.hidden;
+  const read = async (request) => {
+    for (let retry = 0; valid(); retry++) {
+      try {
+        return await request(route.analysisId, route.runId, signal);
+      } catch (error) {
+        const transient = error?.code === 'backend_unavailable' &&
+          (error.status == null || [500, 502, 503, 504].includes(error.status));
+        if (!valid() || !transient || retry === 2) throw error;
+        // 이 실행의 GET만 다시 읽고 화면을 떠나면 대기도 취소한다.
+        await waitForRunRetry(1000 * 2 ** retry, signal);
+      }
+    }
+    throw new DOMException('Analysis read was superseded', 'AbortError');
+  };
   state.runError = null;
   try {
-    const r = await api.getRun(route.analysisId, route.runId);
+    const r = await read(api.getRun);
     if (!valid()) return;
     if (r.analysisId !== route.analysisId || r.runId !== route.runId) throw new Error('unbound result');
     state.run = r;
@@ -989,7 +1029,7 @@ async function readRun(route, version = routeVersion) {
     }
     if (r.status === 'finished' && route.section === 'report') {
       try {
-        const data = await api.getResult(r.analysisId, r.runId);
+        const data = await read(api.getResult);
         if (!valid()) return;
         state.comparison = boundComparison(data, route, r.snapshotId);
       } catch (error) {
@@ -1011,7 +1051,7 @@ async function readRun(route, version = routeVersion) {
       loadReference(route, title || (r.input?.noticeNo ? '공고 ' + r.input.noticeNo : ''), r.snapshotId);
       if (state.conditionsOpen) void loadReferenceConditions();
     } else if (r.status === 'finished') {
-      const data = await api.getResult(route.analysisId, route.runId);
+      const data = await read(api.getResult);
       if (!valid()) return;
       state.comparison = boundComparison(data, route, r.snapshotId);
       if (route.section === 'funding') void loadFunding(route, data.result, r.snapshotId);
@@ -1032,7 +1072,9 @@ async function readRun(route, version = routeVersion) {
         }
       }
     } else if (['queued', 'running', 'retry_wait'].includes(r.status)) {
-      pollTimer = setTimeout(() => void readRun(route, version), 4000);
+      pollTimer = setTimeout(() => {
+        if (valid()) void readRun(route, version);
+      }, 4000);
     }
   } catch (error) {
     if (valid()) state.runError = error;
@@ -1178,7 +1220,7 @@ function routeChanged(focus = false) {
   commutePage.reset();
   uploadSupplementPanel.reset();
   conditionEditor.close();
-  clearTimeout(pollTimer);
+  stopRunReads();
   clearEvidenceState();
   closeDialog();
   if (!sameAnalysis) state.run = state.sample = null;
@@ -1675,7 +1717,6 @@ document.querySelector('.skip-link').addEventListener('click', (event) => {
 });
 window.addEventListener('hashchange', () => routeChanged(true));
 function suspendPrivate() {
-  clearTimeout(pollTimer);
   if (!state.session || state.suspended) return;
   resetPrivate();
   state.suspended = true;

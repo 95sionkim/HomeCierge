@@ -230,7 +230,7 @@ async function request(path, method = 'GET', body, signal, media = 'json', extra
     data = await response.json();
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError') throw error;
-    throw apiError('backend_unavailable');
+    throw apiError('backend_unavailable', response?.status);
   }
   if (!response.ok) throw apiError(publicErrors.has(data?.error) ? data.error : 'backend_unavailable', response.status);
   return data;
@@ -794,14 +794,14 @@ function runPath(analysisId, runId) {
   if (!uuid.test(analysisId) || !uuid.test(runId)) throw apiError('invalid_run_input');
   return '/api/v1/analyses/' + analysisId + '/runs/' + runId;
 }
-export function getRun(analysisId, runId) {
-  return request(runPath(analysisId, runId));
+export function getRun(analysisId, runId, signal) {
+  return request(runPath(analysisId, runId), 'GET', undefined, signal);
 }
 export function cancelRun(analysisId, runId) {
   return request(runPath(analysisId, runId) + '/cancel', 'POST');
 }
-export function getResult(analysisId, runId) {
-  return request(runPath(analysisId, runId) + '/result');
+export function getResult(analysisId, runId, signal) {
+  return request(runPath(analysisId, runId) + '/result', 'GET', undefined, signal);
 }
 export function getComparisonEvidence(analysisId, runId, signal) {
   return request(runPath(analysisId, runId) + '/evidence', 'GET', undefined, signal);
