@@ -10,16 +10,18 @@ import { serveWorkspace } from '../../dev/static.ts';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PUBLIC_KEYS = [
   'region_codes',
-  'budget_max_won',
+  'sale_price_budget_max_won',
   'exclusive_area_class_min',
   'exclusive_area_class_max',
   'supply_area_min_m2',
   'supply_area_max_m2',
-  'move_in_start_month',
-  'move_in_end_month',
 ];
 
+// 공식 코드 형식을 따르는 브라우저용 합성 목록이다.
 const OFFICIAL_REGIONS = [
+  { code: '11', name: '서울특별시' },
+  { code: '41', name: '경기도' },
+  { code: '1120010100', name: '서울특별시 성동구 상왕십리동' },
   { code: '11215', name: '서울특별시 광진구' },
   { code: '11200', name: '서울특별시 성동구' },
   { code: '11680', name: '서울특별시 강남구' },
@@ -90,6 +92,7 @@ async function installMockBackend(context, initialState) {
       for (const k of [
         'region_codes',
         'budget_max_won',
+        'sale_price_budget_max_won',
         'exclusive_area_class_min',
         'exclusive_area_class_max',
         'supply_area_min_m2',
@@ -155,6 +158,21 @@ async function installMockBackend(context, initialState) {
       }
 
       const prof = ensureProfile(currentUser.id);
+
+      if (name === 'list_profile_regions') {
+        return init.regionsMode === 'fail'
+          ? { data: null, error: { code: 'PT403', message: 'profile_regions_unavailable' } }
+          : { data: { contractVersion: 'profile-regions/v1', regions: init.regions }, error: null };
+      }
+
+      if (name === 'confirm_commute_destination') {
+        if (args.p_user_id !== currentUser.id) return { data: null, error: { code: '42501' } };
+        if (args.p_base_revision !== prof.revision) return { data: null, error: { code: '40001' } };
+        prof.destination = args.p_destination;
+        prof.revision += 1;
+        prof.updatedAt = new Date(proposalClock += 60_000).toISOString();
+        return { data: null, error: null };
+      }
 
       if (name === 'read_search_profile') {
         return formatPayload(prof, args?.p_before ?? null);
@@ -375,7 +393,7 @@ async function installMockBackend(context, initialState) {
         rpc: (name, args) => makeRpcBuilder(name, args),
       }),
     };
-  }, initialState);
+  }, { ...initialState, regions: OFFICIAL_REGIONS });
 }
 
 async function routeApi(context, { regionsMode = 'ok', aid = null, rid = null, snap = null } = {}) {
@@ -458,14 +476,14 @@ test('guest #profile requires login, leaks no private data/draft, and isolates a
       [userA.id]: {
         revision: 2,
         updatedAt: '2026-11-20T03:00:00Z',
-        conditions: { region_codes: ['11215'], budget_max_won: '700000000' },
+        conditions: { region_codes: ['11215'], sale_price_budget_max_won: '700000000' },
         destination: '서울특별시 광진구 아차산로 400',
         proposals: [],
       },
       [userB.id]: {
         revision: 1,
         updatedAt: '2026-11-21T03:00:00Z',
-        conditions: { region_codes: ['11680'], budget_max_won: '1200000000' },
+        conditions: { region_codes: ['11680'], sale_price_budget_max_won: '1200000000' },
         destination: null,
         proposals: [],
       },
@@ -527,7 +545,7 @@ for (const width of [1440, 390]) {
           updatedAt: '2026-11-21T02:00:00Z',
           conditions: {
             region_codes: ['11215'],
-            budget_max_won: '700000000',
+            sale_price_budget_max_won: '700000000',
             exclusive_area_class_min: 59,
             exclusive_area_class_max: 84,
             move_in_start_month: '2027-01',
@@ -573,7 +591,7 @@ for (const width of [1440, 390]) {
     // '모든 채팅' 과장 문구 없음 & 채워진 항목 옆 중복 '설정됨' 배지 없음
     const fullText = await page.locator('#profile-page-slot').innerText();
     assert.ok(!fullText.includes('모든 채팅'));
-    assert.ok(fullText.includes('다음 맞춤 검색'));
+    assert.ok(fullText.includes('청약 공고 추천'));
     assert.equal(await page.locator('.profile-saved-card .badge.verified').count(), 0);
 
     // 가로 스크롤 없음 확인
@@ -583,12 +601,11 @@ for (const width of [1440, 390]) {
     }));
     assert.ok(overflow.scrollWidth <= overflow.innerWidth, `horizontal overflow at ${width}px: ${JSON.stringify(overflow)}`);
 
-    // 출퇴근 목적지는 읽기 전용 카드에 별도 표시되고 수정 입력이 없음
+    // 선택 출퇴근 목적지는 직접 입력하며 분석의 경로 조회에 제공하는 주소 형식을 안내한다.
     const destCard = page.locator('.profile-destination-card');
-    assert.ok((await destCard.innerText()).includes('서울특별시 중구 세종대로 110'));
-    assert.ok((await destCard.innerText()).includes('읽기 전용'));
-    assert.equal(await destCard.locator('input, textarea').count(), 0);
-    assert.equal(await destCard.locator('a[href="#analyses"]').count(), 1);
+    assert.equal(await destCard.locator('input').inputValue(), '서울특별시 중구 세종대로 110');
+    assert.match(await destCard.innerText(), /출퇴근 목적지 \(선택\)/);
+    assert.match(await destCard.innerText(), /도로명과 건물번호 또는 지번/);
 
     // 직접 수정 열기 -> 값 입력 후 닫았다가 다시 열어도 작성 중인 초안 보존
     await page.locator('[data-profile="toggle-edit"]').click();
@@ -610,22 +627,21 @@ for (const width of [1440, 390]) {
     await page.locator('[data-profile="submit-form"]').click();
     assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('1~999 사이의 정수 ㎡형'));
 
-    // 반쪽 입주월 검증 차단
     await page.locator('#profile-area-max').fill('84');
-    await page.locator('#profile-move-in-end').fill('');
-    await page.locator('[data-profile="submit-form"]').click();
-    assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('함께 입력'));
+    assert.equal(await page.locator('input[type="month"]').count(), 0);
 
     // 801 코드포인트 사유 차단, 800 코드포인트(이모지 포함, UTF-16 > 800) 허용 검증
-    await page.locator('#profile-move-in-end').fill('2027-09');
-    await page.locator('#profile-move-in-start').fill('2027-03');
     await page.locator('#profile-reason').fill('🏠'.repeat(401) + '가'.repeat(400));
     await page.locator('[data-profile="submit-form"]').click();
     assert.ok((await page.locator('#profile-edit-form [role="alert"]').innerText()).includes('800자'));
 
     const reason800 = '🏠'.repeat(400) + '가'.repeat(400);
-    await page.locator('#profile-region-input').fill('서울특별시 성동구');
-    await page.locator('[data-profile="add-region"]').click();
+    await page.locator('[data-profile="toggle-region"][data-code="41"]').click();
+    await page.locator('[data-profile="browse-region"][data-code="11"]').click();
+    await page.locator('[data-profile="toggle-region"][data-code="11200"]').click();
+    await page.locator('[data-profile="browse-region"][data-code="11200"]').click();
+    await page.locator('[data-profile="toggle-region"][data-code="1120010100"]').click();
+    assert.equal(await page.locator('[data-profile="toggle-region"][data-code="1120010100"]').getAttribute('aria-pressed'), 'true');
     await page.locator('#profile-area-min').fill('74');
     await page.locator('#profile-area-max').fill('102');
     await page.locator('#profile-reason').fill(reason800);
@@ -641,10 +657,12 @@ for (const width of [1440, 390]) {
     const diffText = await pendingCard.innerText();
     assert.ok(diffText.includes('다음 맞춤 검색에 적용'));
     assert.ok(!diffText.includes('모든 채팅'));
-    assert.ok(diffText.includes('서울특별시 광진구 · 서울특별시 성동구'));
+    for (const region of ['경기도', '서울특별시 성동구', '서울특별시 성동구 상왕십리동', '서울특별시 광진구']) {
+      assert.ok(diffText.includes(region));
+    }
     assert.ok(diffText.includes('8억 5,000만 원'));
     assert.ok(diffText.includes('74㎡형 – 102㎡형'));
-    assert.ok(diffText.includes('2027.03 – 2027.09'));
+    assert.ok(!diffText.includes('입주'));
 
     // 명시적 승인 -> v4 반영
     await pendingCard.locator('[data-decision="approve"]').click();
@@ -663,19 +681,17 @@ for (const width of [1440, 390]) {
     await page.locator('#profile-banner').getByText('변경안을 거절했습니다.').waitFor();
     assert.ok((await page.locator('.profile-version-pill').innerText()).includes('v4'));
 
-    // 공급면적·입주월 쌍 동시 해제 제안 후 취소 -> v4 유지
+    // 희망 평형 해제 제안 후 취소 -> v4 유지
     await page.locator('[data-profile="toggle-edit"]').click();
     await page.locator('[data-profile="clear-area"]').click();
-    await page.locator('[data-profile="clear-move-in"]').click();
     await page.locator('[data-profile="submit-form"]').click();
     await page.locator('.profile-change-card.is-pending [data-decision="cancel"]').click();
     await page.locator('#profile-banner').getByText('변경안을 취소했습니다.').waitFor();
     assert.ok((await page.locator('.profile-version-pill').innerText()).includes('v4'));
 
-    // 공급면적 쌍 + 입주월 쌍 + 지역 해제 제안 후 승인 -> 미설정 배지 표시
+    // 평형과 지역 해제 제안 후 승인 -> 미설정 배지 표시
     await page.locator('[data-profile="toggle-edit"]').click();
     await page.locator('[data-profile="clear-area"]').click();
-    await page.locator('[data-profile="clear-move-in"]').click();
     await page.locator('[data-profile="clear-regions"]').click();
     await page.locator('[data-profile="submit-form"]').click();
     await page.locator('.profile-change-card.is-pending [data-decision="approve"]').click();
@@ -686,9 +702,9 @@ for (const width of [1440, 390]) {
     assert.equal(finalProfile.conditions.region_codes, undefined);
     assert.equal(finalProfile.conditions.exclusive_area_class_min, undefined);
     assert.equal(finalProfile.conditions.exclusive_area_class_max, undefined);
-    assert.equal(finalProfile.conditions.move_in_start_month, undefined);
-    assert.equal(finalProfile.conditions.move_in_end_month, undefined);
-    assert.equal(finalProfile.conditions.budget_max_won, '850000000');
+    assert.equal(finalProfile.conditions.move_in_start_month, '2027-01');
+    assert.equal(finalProfile.conditions.move_in_end_month, '2027-06');
+    assert.equal(finalProfile.conditions.sale_price_budget_max_won, '850000000');
 
     // 모든 RPC 호출 검증
     const rpcCalls = await page.evaluate(() => window.__mockControl.getCalls());
@@ -713,7 +729,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('legacy supply-area value, one-sided month bound and long valid budget are preserved visibly and untouched by unrelated edits', async () => {
+test('legacy supply area, move-in and long purchase budget are preserved while new setup uses only active fields', async () => {
   const owner = { id: 'a1000000-0000-4000-8000-000000000018', email: 'legacy@example.invalid' };
   const longBudget = '1234567890123456789012'; // 22-digit valid legacy won string
 
@@ -740,24 +756,20 @@ test('legacy supply-area value, one-sided month bound and long valid budget are 
   await page.goto(`${origin}/#profile`);
   await page.locator('.profile-version-pill').getByText('v1').waitFor();
 
-  // 이전 기준(공급면적) 값·한쪽만 저장된 값·22자리 예산을 미설정으로 떨어뜨리지 않고 명확히 표시
+  // 공급면적과 이전 구매 예산은 안내하고 입주월은 새 설정에 표시하지 않는다.
   const savedText = await page.locator('.profile-saved-card').innerText();
   assert.match(savedText, /이전 기준\(공급면적\)으로 저장된 희망 면적 84\.5㎡ 이상 — 다시 입력해 주세요\. 이 값은 맞춤 검색에 적용하지 않습니다/);
   assert.ok(savedText.includes('이전 기준 · 다시 입력'));
-  assert.ok(savedText.includes('2027.06 이전'));
-  assert.ok(savedText.includes('한쪽만 저장됨 · 범위 확인'));
-  assert.ok(savedText.includes('7,890만 1,234') || savedText.includes('원'));
-  assert.ok(!savedText.includes('최대 구매 예산\n—'));
+  assert.ok(!savedText.includes('입주'));
+  assert.ok(savedText.includes('이전 구매 예산'));
+  assert.equal(await page.locator('#profile-budget').inputValue(), '');
+  assert.equal(await page.locator('[data-profile="use-previous-budget"]').count(), 0);
 
-  // 무관한 희망 지역만 추가 제안 -> 이전 면적·한쪽 입주월·긴 예산을 지우거나 막지 않고 region_codes만 patch
-  await page.locator('[data-profile="toggle-edit"]').click();
-  // 평형 입력란은 이전 공급면적 값을 옮겨 채우지 않는다(자동 환산 없음).
+  // 프로필 설정이 아직 없어 편집 폼이 열리고, 이전 공급면적을 평형 입력으로 옮기지 않는다.
   assert.equal(await page.locator('#profile-area-min').inputValue(), '');
   assert.match(await page.locator('#profile-edit-form').innerText(), /새 평형을 저장하면 함께 지워집니다/);
-  await page.locator('.profile-saved-card [data-profile="toggle-edit"]').click();
-  await page.locator('[data-profile="toggle-edit"]').click();
-  await page.locator('#profile-region-input').fill('서울특별시 광진구');
-  await page.locator('[data-profile="add-region"]').click();
+  await page.locator('[data-profile="browse-region"][data-code="11"]').click();
+  await page.locator('[data-profile="toggle-region"][data-code="11215"]').click();
   await page.locator('[data-profile="submit-form"]').click();
   await page.locator('.profile-change-card.is-pending [data-decision="approve"]').click();
   await page.locator('.profile-version-pill').getByText('v2').waitFor();
@@ -768,20 +780,19 @@ test('legacy supply-area value, one-sided month bound and long valid budget are 
   assert.equal(afterRegion.conditions.supply_area_min_m2, '84.5');
   assert.equal(afterRegion.conditions.move_in_end_month, '2027-06');
 
-  // 사용자가 희망 평형을 새로 입력하면 이전 공급면적 값은 함께 비워지고, 한쪽 입주월은 모두 비우기 가능
+  // 새 전용 평형을 저장하면 이전 공급면적은 해제한다.
   await page.locator('[data-profile="toggle-edit"]').click();
   await page.locator('#profile-area-min').fill('59');
   await page.locator('#profile-area-max').fill('84');
-  await page.locator('[data-profile="clear-move-in"]').click();
   await page.locator('[data-profile="submit-form"]').click();
   const pending = page.locator('.profile-change-card.is-pending').first();
   await pending.waitFor();
-  // 새 평형(미설정→59㎡형–84㎡형), 이전 기준 공급면적 해제, 입주 종료월(2027.06→설정 해제) 표시
+  // 새 평형과 이전 공급면적 해제만 표시
   const pendingText = await pending.innerText();
   assert.ok(pendingText.includes('희망 평형(전용면적)'));
   assert.ok(pendingText.includes('59㎡형 – 84㎡형'));
   assert.ok(pendingText.includes('이전 기준 최소 공급면적'));
-  assert.ok(pendingText.includes('입주 종료월'));
+  assert.ok(!pendingText.includes('입주'));
   assert.ok(pendingText.includes('설정 해제'));
 
   await pending.locator('[data-decision="approve"]').click();
@@ -792,9 +803,65 @@ test('legacy supply-area value, one-sided month bound and long valid budget are 
   assert.equal(afterComplete.conditions.exclusive_area_class_min, 59);
   assert.equal(afterComplete.conditions.exclusive_area_class_max, 84);
   assert.equal(afterComplete.conditions.move_in_start_month, undefined);
-  assert.equal(afterComplete.conditions.move_in_end_month, undefined);
+  assert.equal(afterComplete.conditions.move_in_end_month, '2027-06');
+  assert.equal(afterComplete.conditions.sale_price_budget_max_won, undefined);
   assert.equal(afterComplete.conditions.budget_max_won, longBudget);
 
+  await ctx.close();
+});
+
+test('optional destination confirms, persists and clears independently of explicit sale-budget setup', async () => {
+  const owner = { id: 'a1000000-0000-4000-8000-000000000019', email: 'destination@example.invalid' };
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await installMockBackend(ctx, {
+    user: owner,
+    profiles: {
+      [owner.id]: {
+        revision: 1,
+        updatedAt: '2026-11-18T02:00:00Z',
+        conditions: { region_codes: ['11215'], budget_max_won: '700000000' },
+        destination: null,
+        proposals: [],
+      },
+    },
+  });
+  await routeApi(ctx);
+  const page = await ctx.newPage();
+  await page.goto(`${origin}/#profile`);
+  await page.locator('.profile-version-pill').getByText('v1').waitFor();
+
+  const destination = page.locator('#profile-commute-destination');
+  const confirm = page.locator('[data-profile="confirm-destination"]');
+  const address = '서울특별시 종로구 세종대로 175';
+  await destination.fill(address);
+  await page.getByRole('button', { name: '목적지 변경 확인' }).click();
+  await page.getByText('변경 후', { exact: true }).waitFor();
+  assert.equal((await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id)).destination, null);
+  await page.locator('[data-profile="cancel-destination"]').click();
+  assert.equal(await destination.inputValue(), address);
+  await page.getByRole('button', { name: '목적지 변경 확인' }).click();
+  await confirm.click();
+  await page.locator('.profile-version-pill').getByText('v2').waitFor();
+  assert.equal((await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id)).destination, address);
+
+  assert.equal(await page.locator('#profile-budget').inputValue(), '');
+  await page.locator('[data-profile="use-previous-budget"]').click();
+  assert.equal(await page.locator('#profile-budget').inputValue(), '700000000');
+  await page.locator('[data-profile="submit-form"]').click();
+  const pending = page.locator('.profile-change-card.is-pending');
+  await pending.getByText('분양가 예산 (옵션 제외)', { exact: true }).waitFor();
+  assert.equal((await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id)).conditions.sale_price_budget_max_won, undefined);
+  await pending.locator('[data-decision="approve"]').click();
+  await page.locator('.profile-version-pill').getByText('v3').waitFor();
+
+  await page.locator('[data-profile="clear-destination"]').click();
+  await confirm.click();
+  await page.locator('.profile-version-pill').getByText('v4').waitFor();
+  const saved = await page.evaluate((uid) => window.__mockControl.getProfile(uid), owner.id);
+  assert.equal(saved.destination, null);
+  assert.equal(saved.conditions.budget_max_won, '700000000');
+  assert.equal(saved.conditions.sale_price_budget_max_won, '700000000');
+  assert.equal(await destination.inputValue(), '');
   await ctx.close();
 });
 
@@ -831,11 +898,12 @@ test('same-requestId retry, stale revision handling, unavailable regions toleran
   await installMockBackend(ctx, {
     user: owner,
     pageSize: 1,
+    regionsMode: 'fail',
     profiles: {
       [owner.id]: {
         revision: 2,
         updatedAt: '2026-11-20T01:05:00Z',
-        conditions: { region_codes: ['11215'], budget_max_won: '600000000' },
+        conditions: { region_codes: ['11215'], sale_price_budget_max_won: '600000000' },
         destination: null,
         proposals: olderProposals,
       },
@@ -855,14 +923,12 @@ test('same-requestId retry, stale revision handling, unavailable regions toleran
   await page.getByText('2페이지 이전 이력').waitFor();
   assert.equal(await page.locator('[data-profile="load-more"]').count(), 0);
 
-  // 지역 목록 실패 환경에서도 예산·입주월 변경안 제안 가능 + 일시 실패 후 동일 requestId 재시도
+  // 지역 목록 실패 환경에서도 분양가 예산 변경안 제안 가능 + 일시 실패 후 동일 requestId 재시도
   await page.locator('[data-profile="toggle-edit"]').click();
   await page.locator('.profile-region-warn').waitFor();
-  assert.equal(await page.locator('#profile-region-input').isDisabled(), true);
+  assert.equal(await page.locator('[data-profile="toggle-region"]').count(), 0);
 
   await page.locator('#profile-budget').fill('750000000');
-  await page.locator('#profile-move-in-start').fill('2027-01');
-  await page.locator('#profile-move-in-end').fill('2027-06');
   await page.evaluate(() =>
     window.__mockControl.failNext('propose_search_profile_change', { code: '57014', message: 'timeout' }),
   );
@@ -879,7 +945,7 @@ test('same-requestId retry, stale revision handling, unavailable regions toleran
 
   // 다른 화면에서 프로필이 v3으로 먼저 변경됨 -> 대기 카드 승인 시 40001 충돌 + 구버전을 현재 버전으로 오표시하지 않음
   await page.evaluate(
-    (uid) => window.__mockControl.advanceRemoteRevision(uid, { budget_max_won: '720000000' }),
+    (uid) => window.__mockControl.advanceRemoteRevision(uid, { sale_price_budget_max_won: '720000000' }),
     owner.id,
   );
   await page.locator('.profile-change-card.is-pending [data-decision="approve"]').click();
@@ -912,7 +978,7 @@ test('direct O-3 modal on original comparison run and region-needed handoff to #
       [owner.id]: {
         revision: 1,
         updatedAt: '2026-11-20T01:00:00Z',
-        conditions: { region_codes: ['11215'], budget_max_won: '700000000' },
+        conditions: { region_codes: ['11215'], sale_price_budget_max_won: '700000000' },
         destination: '안전한 목적지 <img src=x onerror="window.__xss=1">',
         proposals: [],
       },
@@ -955,7 +1021,7 @@ test('direct O-3 modal on original comparison run and region-needed handoff to #
   await page.waitForFunction(() => location.hash === '#profile');
   await page.locator('[data-draft-preview]').waitFor();
   assert.equal(await page.locator(`a.profile-return-link[href="#run/${aid}/${rid}"]`).count(), 1);
-  assert.equal(await page.locator(`.profile-destination-card a[href="#run/${aid}/${rid}/commute"]`).count(), 1);
+  assert.equal(await page.locator('#profile-commute-destination').count(), 1);
 
   const previewText = await page.locator('[data-draft-preview]').innerText();
   assert.ok(previewText.includes('서울특별시 성동구'));

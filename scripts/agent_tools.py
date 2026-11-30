@@ -648,7 +648,7 @@ MONTH_RE = re.compile(r'^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$')
 # Q-53: 희망 면적은 주거전용면적 평형(전용면적 정수부, 정수 ㎡형)이다. 이전 기준(공급면적) 키는 해제에만 쓴다.
 CHAT_PROFILE_KEYS = (
     'region_codes',
-    'budget_max_won',
+    'sale_price_budget_max_won',
     'exclusive_area_class_min',
     'exclusive_area_class_max',
     'move_in_start_month',
@@ -885,7 +885,7 @@ def normalize_chat_search_proposal(raw, regions_catalog):
 
     budget = normalize_won_text(raw.get('budgetMaxWon'))
     if budget is None:
-        return None, ['invalid_budget_max_won']
+        return None, ['invalid_sale_price_budget_max_won']
 
     include_closed = raw.get('includeClosed', False)
     if type(include_closed) is not bool:
@@ -920,7 +920,7 @@ def normalize_chat_search_proposal(raw, regions_catalog):
 
 
 def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=None):
-    """공유 프로필 변경안을 DB 패치 형식으로 정규화하고 6개 키·쌍 정합성·공식 지역 코드를 검증한다."""
+    """공유 프로필 변경안을 DB 패치 형식으로 정규화하고 지원 항목·평형 쌍·공식 지역 코드를 검증한다."""
     if not isinstance(raw, dict):
         return None, ['invalid_profile_proposal']
 
@@ -983,15 +983,15 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
                 seen.add(code)
             normalized_patch['region_codes'] = sorted(seen)
 
-    if 'budget_max_won' in patch:
-        val = patch['budget_max_won']
+    if 'sale_price_budget_max_won' in patch:
+        val = patch['sale_price_budget_max_won']
         if val is None:
-            normalized_patch['budget_max_won'] = None
+            normalized_patch['sale_price_budget_max_won'] = None
         else:
             won = normalize_won_text(val)
             if won is None:
                 return None, ['invalid_profile_budget']
-            normalized_patch['budget_max_won'] = won
+            normalized_patch['sale_price_budget_max_won'] = won
 
     # Q-53: 희망 평형은 두 키를 함께 정하거나 함께 비운다(DB 패치 쌍 규칙과 같다).
     if any(key in patch for key in AREA_CLASS_KEYS):
@@ -1015,17 +1015,7 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
         for key in CHAT_PROFILE_LEGACY_CLEAR_KEYS:
             normalized_patch[key] = None
 
-    for key in ('move_in_start_month', 'move_in_end_month'):
-        if key in patch:
-            val = patch[key]
-            if val is None:
-                normalized_patch[key] = None
-            else:
-                if not isinstance(val, str) or not MONTH_RE.fullmatch(val.strip()):
-                    return None, ['invalid_profile_move_in']
-                normalized_patch[key] = val.strip()
-
-    # 현재 공유 프로필과 합쳐 쌍(min/max, start/end)과 실질 변경 여부를 확인한다.
+    # 저장된 프로필을 기준으로 희망 평형의 양 끝과 실제 변경 여부를 확인한다.
     base = dict(current_conditions) if isinstance(current_conditions, dict) else {}
     merged = dict(base)
     changed = False
@@ -1059,13 +1049,6 @@ def normalize_chat_profile_proposal(raw, regions_catalog, current_conditions=Non
                     or normalize_area_class(merged['exclusive_area_class_max']) is None
                     or merged['exclusive_area_class_min'] > merged['exclusive_area_class_max']):
         return None, ['invalid_profile_area_pair']
-
-    has_start = merged.get('move_in_start_month') is not None
-    has_end = merged.get('move_in_end_month') is not None
-    if has_start != has_end:
-        return None, ['invalid_profile_move_in_pair']
-    if has_start and str(merged['move_in_start_month']) > str(merged['move_in_end_month']):
-        return None, ['invalid_profile_move_in_pair']
 
     return {'patch': normalized_patch, 'reason': clean_reason}, []
 
@@ -1160,7 +1143,7 @@ CHAT_TOOL_SCHEMAS = [
             'additionalProperties': False,
             'required': [
                 'regionQueries', 'budgetMaxWon', 'areaClassMin', 'areaClassMax',
-                'moveInStartMonth', 'moveInEndMonth', 'clearKeys', 'reason',
+                'clearKeys', 'reason',
             ],
             'properties': {
                 'regionQueries': {
@@ -1169,8 +1152,6 @@ CHAT_TOOL_SCHEMAS = [
                 'budgetMaxWon': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                 'areaClassMin': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
                 'areaClassMax': {'anyOf': [{'type': 'null'}, {'type': 'integer'}]},
-                'moveInStartMonth': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
-                'moveInEndMonth': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                 'clearKeys': {
                     'type': 'array',
                     'items': {'type': 'string', 'enum': list(CHAT_PROFILE_CLEAR_KEYS)},
@@ -1424,11 +1405,9 @@ def _tool_propose_shared_profile_change(arguments, context):
     schema_draft = {
         'set': {
             'region_codes': region_codes,
-            'budget_max_won': budget_won,
+            'sale_price_budget_max_won': budget_won,
             'exclusive_area_class_min': arguments.get('areaClassMin'),
             'exclusive_area_class_max': arguments.get('areaClassMax'),
-            'move_in_start_month': arguments.get('moveInStartMonth'),
-            'move_in_end_month': arguments.get('moveInEndMonth'),
         },
         'clear': list(arguments.get('clearKeys') or []),
         'reason': arguments.get('reason') or '채팅에서 요청한 공유 프로필 탐색 조건 변경안',

@@ -592,7 +592,7 @@ test('validates public keys, exact paired exclusive area class ranges (Q-53), re
   assert.ok(Number.isFinite(Date.parse(cleared.updatedAt)));
 });
 
-test('official region directory gates new region selections at propose and approval while budget and clear edits stay available', async () => {
+test('legacy uncatalogued 5-digit directory gates selections at propose and approval while budget and clear edits stay available', async () => {
   const ownerId = await createUser();
   await as('authenticated', ownerId);
 
@@ -609,11 +609,11 @@ test('official region directory gates new region selections at propose and appro
   assert.equal(afterBudget.conditions.budget_max_won, '700000000');
 
   // 디렉터리 미게시 상태에서 새 지역 선택은 PT403 profile_regions_unavailable, 중복 코드는 22023이다.
-  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['11215'] } }), regionsUnavailable);
-  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['11215', '11215'] } }), invalidPatch);
+  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['99002'] } }), regionsUnavailable);
+  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['99002', '99002'] } }), invalidPatch);
 
   // notice_search_index 폴백 게시 시 공식 코드만 허용하고 미등록 5자리 코드는 22023이다.
-  await publishSearchIndex(['11200', '11215']);
+  await publishSearchIndex(['99001', '99002']);
   await as('authenticated', ownerId);
   await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['99999'] } }), invalidRegion);
 
@@ -621,10 +621,10 @@ test('official region directory gates new region selections at propose and appro
   const regionProposed = await proposeChange({
     requestId: regionReq,
     baseRevision: 1,
-    patch: { region_codes: ['11215', '11200'] },
+    patch: { region_codes: ['99002', '99001'] },
     reason: '공식 지역 2곳 선택',
   });
-  assert.deepEqual(regionProposed.proposals[0].patch, { region_codes: ['11200', '11215'] });
+  assert.deepEqual(regionProposed.proposals[0].patch, { region_codes: ['99001', '99002'] });
 
   // 승인 직전에 출처 권한이 철회되면 승인 재검사가 PT403으로 차단한다.
   for (const sourceId of directorySources) {
@@ -642,10 +642,10 @@ test('official region directory gates new region selections at propose and appro
     set index_value = jsonb_set(index_value, '{observedAt}', to_jsonb($1::text))`, [staleIso]);
   await as('authenticated', ownerId);
   await assert.rejects(decideChange(regionReq, 'approve'), regionsUnavailable);
-  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['11215'] } }), regionsUnavailable);
+  await assert.rejects(proposeChange({ baseRevision: 1, patch: { region_codes: ['99002'] } }), regionsUnavailable);
 
-  // 디렉터리 전용 게시가 11215를 제외한 새 목록으로 바뀌면 기존 대기안 승인은 22023으로 거부된다.
-  await publishDirectory(['11200', '11230']);
+  // 디렉터리 전용 게시가 99002를 제외한 새 목록으로 바뀌면 기존 대기안 승인은 22023으로 거부된다.
+  await publishDirectory(['99001', '99003']);
   await as('authenticated', ownerId);
   await assert.rejects(decideChange(regionReq, 'approve'), invalidRegion);
 
@@ -657,13 +657,13 @@ test('official region directory gates new region selections at propose and appro
   assert.equal(cancelledRegion.proposals[0].status, 'cancelled');
 
   // 정상 디렉터리에서 지역을 승인한 뒤, 디렉터리가 사라져도 동일 지역 포함 예산 변경과 지역 제거(null)는 가능하다.
-  await publishDirectory(['11200', '11215', '11230'], new Date(Date.now() + 1000).toISOString());
+  await publishDirectory(['99001', '99002', '99003'], new Date(Date.now() + 1000).toISOString());
   await as('authenticated', ownerId);
   const regionReq2 = randomUUID();
-  await proposeChange({ requestId: regionReq2, baseRevision: 1, patch: { region_codes: ['11215', '11200'] }, reason: '지역 반영' });
+  await proposeChange({ requestId: regionReq2, baseRevision: 1, patch: { region_codes: ['99002', '99001'] }, reason: '지역 반영' });
   const approvedRegion = await decideChange(regionReq2, 'approve');
   assert.equal(approvedRegion.revision, 2);
-  assert.deepEqual(approvedRegion.conditions.region_codes, ['11200', '11215']);
+  assert.deepEqual(approvedRegion.conditions.region_codes, ['99001', '99002']);
 
   await db.exec('reset role');
   await db.exec('truncate private.notice_directory_publication, private.notice_search_index');
@@ -673,7 +673,7 @@ test('official region directory gates new region selections at propose and appro
   const idempotentPropose = await proposeChange({
     requestId: regionReq2,
     baseRevision: 1,
-    patch: { region_codes: ['11200', '11215'] },
+    patch: { region_codes: ['99001', '99002'] },
     reason: '지역 반영',
   });
   assert.equal(idempotentPropose.revision, 2);
@@ -684,7 +684,7 @@ test('official region directory gates new region selections at propose and appro
   const sameRegionRes = await proposeChange({
     requestId: budgetWithSameRegions,
     baseRevision: 2,
-    patch: { region_codes: ['11215', '11200'], budget_max_won: '800000000' },
+    patch: { region_codes: ['99002', '99001'], budget_max_won: '800000000' },
     reason: '지역 유지·예산 변경',
   });
   assert.deepEqual(sameRegionRes.proposals[0].patch, { budget_max_won: '800000000' });
@@ -695,6 +695,72 @@ test('official region directory gates new region selections at propose and appro
   const cleared = await decideChange(clearRegions, 'approve');
   assert.equal(cleared.revision, 4);
   assert.equal(Object.hasOwn(cleared.conditions, 'region_codes'), false);
+});
+
+test('national region catalogue and new sale-price budget preserve prior purchase budget, move-in and destination', async () => {
+  const ownerId = await createUser();
+  const otherId = await createUser();
+  await as('anon');
+  await assert.rejects(rpc('list_profile_regions'), forbidden);
+  await as('authenticated', ownerId);
+  await assert.rejects(rpc('list_profile_regions'), regionsUnavailable);
+  await allowSources(['mois_legal_region_codes']);
+  await as('authenticated', ownerId);
+  const catalog = await rpc('list_profile_regions');
+  assert.equal(catalog.contractVersion, 'profile-regions/v1');
+  const regions = new Map(catalog.regions.map(({code, name}) => [code, name]));
+  assert.equal(regions.size, catalog.regions.length);
+  assert.ok(regions.size > 5000);
+  assert.equal(regions.get('12'), '전남광주통합특별시');
+  assert.equal(regions.has('29'), false);
+  assert.equal(regions.get('36'), '세종특별자치시');
+  assert.equal(regions.get('4113510300'), '경기도 성남시 분당구 정자동');
+  assert.ok(catalog.regions.every(({code}) => code.length !== 10 || regions.has(code.slice(0, 5))));
+
+  // 합성 이전 프로필: 이전 기준 구매 예산과 입주월은 그대로 보존한다.
+  await db.exec('reset role');
+  await db.query(`insert into public.user_profiles(user_id, search_conditions)
+    values($1, '{"budget_max_won":"900000000","move_in_end_month":"2027-06","region_codes":["46110"]}'::jsonb)`, [ownerId]);
+  await as('authenticated', ownerId);
+  assert.equal((await readProfile()).conditions.sale_price_budget_max_won, undefined);
+  for (const invalid of [850000000, '-1', '100000000000000000000', '850,000,000']) {
+    await assert.rejects(proposeChange({ patch: { sale_price_budget_max_won: invalid } }), invalidPatch);
+  }
+  await assert.rejects(proposeChange({ patch: { region_codes: ['99', '9999910100'] } }), invalidRegion);
+  const id = randomUUID();
+  const patch = {
+    region_codes: ['46110', '4113510300', '41135', '41'],
+    sale_price_budget_max_won: '850000000',
+    exclusive_area_class_min: 59,
+    exclusive_area_class_max: 84,
+  };
+  const proposed = await proposeChange({ requestId: id, patch });
+  assert.equal(proposed.conditions.sale_price_budget_max_won, undefined);
+  assert.deepEqual(proposed.proposals[0].previous.region_codes, ['46110']);
+  await as('authenticated', otherId);
+  await assert.rejects(decideChange(id, 'approve'), changeNotFound);
+  await assert.rejects(rpc('confirm_commute_destination', ownerId, 0, '합성 목적지'), authRequired);
+
+  await db.exec('reset role');
+  await db.exec("update public.source_registry set reuse_permission = 'denied' where id = 'mois_legal_region_codes'");
+  await as('authenticated', ownerId);
+  await assert.rejects(rpc('list_profile_regions'), regionsUnavailable);
+  await assert.rejects(decideChange(id, 'approve'), regionsUnavailable);
+  await allowSources(['mois_legal_region_codes']);
+  await as('authenticated', ownerId);
+  const confirmed = await decideChange(id, 'approve');
+  assert.deepEqual(confirmed.conditions, {
+    ...patch, region_codes: ['41', '41135', '4113510300', '46110'],
+    budget_max_won: '900000000', move_in_end_month: '2027-06',
+  });
+  await rpc('confirm_commute_destination', ownerId, confirmed.revision, '합성 출퇴근 주소');
+  const withDestination = await readProfile();
+  assert.equal(withDestination.revision, 2);
+  assert.equal(withDestination.destination, '합성 출퇴근 주소');
+  assert.deepEqual(withDestination.conditions, confirmed.conditions);
+  await assert.rejects(rpc('confirm_commute_destination', ownerId, 1, null), { code: '40001' });
+  await rpc('confirm_commute_destination', ownerId, 2, null);
+  assert.equal((await readProfile()).destination, null);
 });
 
 test('idempotency, conflicting reuse, simultaneous approvals, stale revisions, and cross-user request ids are strictly handled', async () => {

@@ -51,7 +51,8 @@ const profileProposalStatusStyles = {
 
 const profileFieldLabels = {
   region_codes: '희망 시·군·구',
-  budget_max_won: '최대 예산',
+  sale_price_budget_max_won: '분양가 예산 (옵션 제외)',
+  budget_max_won: '이전 구매 예산 (필수 옵션 포함)',
   exclusive_area_class_min: '희망 평형 최소(전용)',
   exclusive_area_class_max: '희망 평형 최대(전용)',
   supply_area_min_m2: '이전 기준 공급면적 최소',
@@ -387,7 +388,7 @@ function analysisAreaLine(a) {
 function formatProfilePatchValue(key, value) {
   if (value === null || value === undefined) return '해제';
   if (key === 'region_codes' && Array.isArray(value)) return value.join(', ');
-  if (key === 'budget_max_won') return formatBudgetWon(String(value));
+  if (key === 'budget_max_won' || key === 'sale_price_budget_max_won') return formatBudgetWon(String(value));
   if (key === 'exclusive_area_class_min' || key === 'exclusive_area_class_max') return `${value}㎡형`;
   if (key === 'supply_area_min_m2' || key === 'supply_area_max_m2') return `공급 ${value}㎡(이전 기준)`;
   return String(value);

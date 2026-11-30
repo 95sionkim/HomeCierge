@@ -406,7 +406,7 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
     json([{ kind: 'region', reference: '11200,11215', label: '공식 지역 코드' }]),
     json(searchConditions),
     json({
-      patch: { region_codes: ['11200', '11215'], budget_max_won: '700000000', exclusive_area_class_min: 84, exclusive_area_class_max: 84 },
+      patch: { region_codes: ['11200', '11215'], sale_price_budget_max_won: '700000000', exclusive_area_class_min: 84, exclusive_area_class_max: 84 },
       reason: '채팅 탐색 조건 재사용',
     }),
     null,
@@ -479,7 +479,8 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
   // O-3에서 사용자가 직접 승인 -> user_profiles 갱신 + read_chat_detail에 approved 반영
   const profAfter = await rpc('decide_search_profile_change', comp1.profileChangeRequestId, 'approve');
   assert.equal(profAfter.revision, 2);
-  assert.equal(profAfter.conditions.budget_max_won, '700000000');
+  assert.equal(profAfter.conditions.sale_price_budget_max_won, '700000000');
+  assert.equal(profAfter.conditions.budget_max_won, '900000000');
   assert.equal(profAfter.conditions.exclusive_area_class_min, 84);
   assert.equal(profAfter.conditions.exclusive_area_class_max, 84);
   const detailAfterO3 = await rpc('read_chat_detail', chat.chatId);
@@ -515,7 +516,7 @@ test('confirm executes and records summary idempotently, reject/cancel execute n
     job3.replyId, job3.generation, job3.leaseToken,
     'answered', 'search_confirm', '확인 카드입니다.',
     '[]', json({ regionCodes: ['99999'], budgetMaxWon: '500000000', includeClosed: false }),
-    json({ patch: { budget_max_won: '500000000' }, reason: '고아 방지 확인' }),
+    json({ patch: { sale_price_budget_max_won: '500000000' }, reason: '고아 방지 확인' }),
     null, '{}', json({ status: 'passed', reasons: [] }), 'chat-agent-v1',
   );
   assert.equal(badComp.status, 'rejected');

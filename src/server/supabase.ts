@@ -251,6 +251,11 @@ export function createBackend(config: BackendConfig): Backend {
       if (error) throw new Error('database_unavailable');
       return data;
     },
+    async readSearchProfile(signal) {
+      const { data, error } = await client.rpc('read_search_profile', {}).abortSignal(signal);
+      if (error) throw new Error('database_unavailable');
+      return data;
+    },
     async getFundingInputs({ analysisId, snapshotId, modelNo, room }, signal) {
       const { data, error } = await client.rpc('read_analysis_funding_inputs', {
         p_analysis_id: analysisId, p_snapshot_id: snapshotId, p_model_no: modelNo, p_room: room,

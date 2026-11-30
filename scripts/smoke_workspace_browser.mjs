@@ -98,14 +98,10 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.getByText('합성 모집공고 확인',{exact:true}).waitFor();
     check((await page.getByRole('link',{name:'당시 시행본 원문'}).getAttribute('href'))
       === 'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=99900002&efYd=20250201','workspace_historical_law_link');
-    step = 'on_demand_news';
+    step = 'automatic_first_news_page';
     let newsRequests = 0;
     page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/regional-news')) newsRequests++; });
     await page.getByRole('link',{name:'지역 뉴스',exact:true}).click();
-    const fetchNews = page.getByRole('button',{name:'지역 뉴스 보기'});
-    await fetchNews.waitFor();
-    check(newsRequests === 0,'workspace_news_no_background_request');
-    await fetchNews.click();
     const original = page.getByRole('link',{name:'합성 뉴스 제목'});
     await original.waitFor();
     check(newsRequests === 1 && await original.getAttribute('href') === 'https://example.org/article/1','workspace_news_original');

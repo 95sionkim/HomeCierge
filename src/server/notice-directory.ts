@@ -119,11 +119,15 @@ function readRegionNames(value: unknown, regionCodes: ReadonlySet<string>): Read
 
 // 공고가 없는 지역도 선택할 수 있게 공식 지역 사전 전체를 읽는다.
 export function noticeRegionOptions(value: unknown) {
-  const split = splitRegionNames(value);
-  const { dataOrigin, observedAt, regionCodes } = readIndex(split.index);
-  const names = readRegionNames(split.names, regionCodes);
+  const { dataOrigin, observedAt, regionCodes, names } = readDirectoryIndex(value);
   return { contractVersion: 'notice-regions/v1', dataOrigin, observedAt,
     regions: [...regionCodes].sort().map(code => ({ code, name: names.get(code) ?? null })) };
+}
+
+export function readDirectoryIndex(value: unknown) {
+  const split = splitRegionNames(value);
+  const index = readIndex(split.index);
+  return { ...index, names: readRegionNames(split.names, index.regionCodes) };
 }
 
 function noticeKey({ houseManageNo, noticeNo }: { houseManageNo: string; noticeNo: string }) {
@@ -162,7 +166,8 @@ function compareText(left: string, right: string) {
 const statusRank: Record<ApplicationStatus, number> = { open: 0, upcoming: 1, closed: 2, unknown: 3 };
 
 // 맞춤 검색과 같은 순서다. 종료·미확인 배치와 동률은 전송 순서를 고정하는 기술 순서다(D-04).
-function compareNotices(left: DirectoryNotice, right: DirectoryNotice): number {
+export function compareNotices(left: Pick<DirectoryNotice, 'applicationStatus' | 'application' | 'houseManageNo' | 'noticeNo'>,
+  right: Pick<DirectoryNotice, 'applicationStatus' | 'application' | 'houseManageNo' | 'noticeNo'>): number {
   const status = statusRank[left.applicationStatus] - statusRank[right.applicationStatus];
   if (status) return status;
   if (left.application && right.application) {
@@ -184,7 +189,7 @@ function isKindVerified({ kind, reasonCodes }: Notice) {
   return kind !== 'unknown' && !kindUnverifiedReasons.some(code => reasonCodes.includes(code));
 }
 
-function project(notice: Notice, kind: DirectoryNotice['kind'], status: ApplicationStatus, regions: RegionCatalog,
+export function projectDirectoryNotice(notice: Notice, kind: DirectoryNotice['kind'], status: ApplicationStatus, regions: RegionCatalog,
   publicationWindow: DateRange): DirectoryNotice {
   const { houseManageNo, noticeNo, edition, title, regionCode, application, applicationSegments, models } = notice;
   const kindVerified = isKindVerified(notice);
@@ -241,9 +246,8 @@ export function evaluateNoticeDirectory(index: unknown, options: NoticeDirectory
   const cursor = query.cursor === null ? null : decodeCursor(query.cursor);
   if (query.cursor !== null && (!cursor || cursor.c !== query.includeClosed)) throw new ApiError('invalid_directory_input');
 
-  const split = splitRegionNames(index);
-  const { dataOrigin, observedAt, publicationWindow, regionCodes, coverage, notices } = readIndex(split.index);
-  const regions = { codes: regionCodes, names: readRegionNames(split.names, regionCodes) };
+  const { dataOrigin, observedAt, publicationWindow, regionCodes, names, coverage, notices } = readDirectoryIndex(index);
+  const regions = { codes: regionCodes, names };
   const counts = { listed: 0, open: 0, upcoming: 0, closed: 0, unknown: 0, kindUnverified: 0,
     excludedClosed: 0, excludedUnsupported: 0 };
   const listed: DirectoryNotice[] = [];
@@ -258,7 +262,7 @@ export function evaluateNoticeDirectory(index: unknown, options: NoticeDirectory
       counts.excludedClosed += 1;
       continue;
     }
-    listed.push(project(notice, kind, status, regions, publicationWindow));
+    listed.push(projectDirectoryNotice(notice, kind, status, regions, publicationWindow));
     counts[status] += 1;
     if (!isKindVerified(notice)) counts.kindUnverified += 1;
   }

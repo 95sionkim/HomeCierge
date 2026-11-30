@@ -1,3 +1,5 @@
+import { profileRegionCode, salePriceBudget } from './profile-settings.js';
+
 // 사용자 세션으로 공고 목록과 본인 실행을 읽는다. 공급자 응답의 원문은 화면에 노출하지 않는다.
 let clientPromise;
 let sdkPromise;
@@ -247,6 +249,10 @@ export function lookupNotices({ q, mode = 'auto' } = {}, signal) {
   if (typeof q === 'string') query.set('q', q);
   if (mode) query.set('mode', mode);
   return request('/api/v1/notices/lookup?' + query, 'GET', undefined, signal);
+}
+
+export function listHomeRecommendations(signal) {
+  return request('/api/v1/notices/recommendations', 'GET', undefined, signal);
 }
 
 export async function listChats({ before = null, limit = 20 } = {}, signal) {
@@ -518,16 +524,20 @@ export async function commuteProfile(ownerId, signal) {
 }
 
 export async function confirmDestination(ownerId, revision, destination) {
+  const session = await currentSession();
+  if (identity(session)?.id !== ownerId) throw apiError('authentication_required');
   const { error } = await (await client()).rpc('confirm_commute_destination', {
     p_user_id: ownerId, p_base_revision: revision, p_destination: destination,
-  });
+  }).setHeader('Authorization', 'Bearer ' + session.access_token);
   if (error?.code === '40001') throw apiError('profile_changed');
+  if (error?.code === '22023') throw apiError('invalid_commute_input');
   if (error) throw databaseError(error);
 }
 
 const profileMonth = /^[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const profilePatterns = {
   budget_max_won: /^(?:0|[1-9][0-9]*)$/,
+  sale_price_budget_max_won: salePriceBudget,
   // 이전 기준(공급면적) 저장값은 읽기 전용으로 표시한다(Q-53).
   supply_area_min_m2: /^[0-9]+(?:\.[0-9]+)?$/,
   supply_area_max_m2: /^[0-9]+(?:\.[0-9]+)?$/,
@@ -541,7 +551,7 @@ function profileValues(fields, allowRemoval = false) {
   return Object.entries(fields).every(([key, value]) => {
     if (!Object.hasOwn(profilePatterns, key) && key !== 'region_codes' && !profileAreaClassKeys.has(key)) return false;
     if (value === null) return allowRemoval;
-    if (key === 'region_codes') return Array.isArray(value) && value.every(code => typeof code === 'string' && /^[0-9]{5}$/.test(code));
+    if (key === 'region_codes') return Array.isArray(value) && value.every(code => typeof code === 'string' && profileRegionCode.test(code));
     if (profileAreaClassKeys.has(key)) return Number.isSafeInteger(value) && value >= 1 && value <= 999;
     return typeof value === 'string' && profilePatterns[key].test(value);
   });
@@ -587,6 +597,20 @@ async function profileRpc(name, params, signal) {
 }
 export function readSharedProfile(signal, before = null) {
   return profileRpc('read_search_profile', { p_before: before }, signal);
+}
+export async function listProfileRegions(signal) {
+  const session = await currentSession();
+  if (!identity(session)) throw apiError('authentication_required');
+  let query = (await client()).rpc('list_profile_regions').setHeader('Authorization', 'Bearer ' + session.access_token);
+  if (signal) query = query.abortSignal(signal);
+  const { data, error } = await query;
+  signal?.throwIfAborted();
+  if (error?.code === 'PT403') throw apiError('profile_regions_unavailable');
+  if (error) throw databaseError(error);
+  if (data?.contractVersion !== 'profile-regions/v1' || !Array.isArray(data.regions) || !data.regions.length
+      || data.regions.some(region => typeof region?.code !== 'string' || !profileRegionCode.test(region.code)
+        || typeof region.name !== 'string' || !region.name.trim())) throw apiError('profile_regions_unavailable');
+  return data.regions;
 }
 export function proposeSearchProfile({ requestId, baseRevision, patch, reason, analysisId, runId }, signal) {
   return profileRpc('propose_search_profile_change', {
@@ -707,23 +731,26 @@ function forgetRequest(name) {
   }
 }
 
-export async function startAnalysis(notice, model, { chatId = null } = {}) {
+export async function startAnalysis(notice, model, options = {}) {
   const proposed = model?.analysisInput;
-  if (
-    !proposed ||
-    proposed.kind !== 'notice' ||
-    proposed.houseManageNo !== notice?.houseManageNo ||
-    proposed.noticeNo !== notice?.noticeNo ||
-    proposed.edition !== notice?.edition ||
-    proposed.modelNo !== model.modelNo ||
-    !['applyhome_apt', 'applyhome_remainder'].includes(proposed.noticeSource) ||
-    (chatId !== null && !uuid.test(chatId))
-  )
+  if (!proposed || proposed.houseManageNo !== notice?.houseManageNo ||
+      proposed.noticeNo !== notice?.noticeNo || proposed.edition !== notice?.edition ||
+      proposed.modelNo !== model.modelNo)
     throw apiError('invalid_run_input');
+  return startNoticeAnalysis(proposed, options);
+}
+
+export async function startNoticeAnalysis(proposed, { chatId = null, ownerId = null } = {}) {
+  const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+  if (proposed?.kind !== 'notice' || !['applyhome_apt', 'applyhome_remainder'].includes(proposed.noticeSource) ||
+      !matches(proposed.houseManageNo, /^\d{10}$/) || !matches(proposed.noticeNo, /^\d{10}$/) ||
+      !matches(proposed.edition, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/) || !matches(proposed.modelNo, /^\d{1,20}$/) ||
+      (chatId !== null && !uuid.test(chatId))) throw apiError('invalid_run_input');
   const { kind, noticeSource, houseManageNo, noticeNo, edition, modelNo } = proposed;
   const input = { kind, noticeSource, houseManageNo, noticeNo, edition, modelNo };
-  const owner = await getSession();
-  if (!owner) throw apiError('authentication_required');
+  const session = await currentSession();
+  const owner = identity(session);
+  if (!owner || (ownerId !== null && owner.id !== ownerId)) throw apiError('authentication_required');
   const scopeParts = chatId
     ? [owner.id, 'chat', chatId, noticeSource, houseManageNo, noticeNo, edition, modelNo]
     : [owner.id, noticeSource, houseManageNo, noticeNo, edition, modelNo];
@@ -741,7 +768,8 @@ export async function startAnalysis(notice, model, { chatId = null } = {}) {
       }
       if (data?.chatId !== chatId) throw apiError('backend_unavailable');
     } else {
-      const response = await (await client()).rpc('start_notice_workspace', { p_request_key: key, p_input: input });
+      const response = await (await client()).rpc('start_notice_workspace', { p_request_key: key, p_input: input })
+        .setHeader('Authorization', 'Bearer ' + session.access_token);
       if (response.error) {
         const mapped = databaseError(response.error);
         if (mapped.code !== 'backend_unavailable' && mapped.code !== 'run_rate_limited') forgetRequest(name);

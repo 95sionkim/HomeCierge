@@ -14,6 +14,7 @@ import { createReferencePage } from './reference-page.js';
 import { createConversationPanel } from './conversation-panel.js';
 import { createConditionEditor } from './condition-editor.js';
 import { createProfilePage } from './profile-page.js';
+import { isSharedProfileConfigured } from './profile-settings.js';
 import { createProfileReview } from './profile-review.js';
 import { createReportPage } from './report-page.js';
 import { createPrivacyPage } from './privacy-page.js';
@@ -22,7 +23,7 @@ import { createChatHome } from './chat-home.js';
 import { createChatView } from './chat-view.js';
 import { reportExample } from '/vendor/planning-example.js';
 import { mascot } from './mascot.js';
-import { analysisJourney, nextStep, reviewSections, selectionSummary, tabGuide } from './analysis-guide.js';
+import { analysisJourney, reviewSections, selectionSummary, tabGuide } from './analysis-guide.js';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#workspace-dialog');
@@ -120,6 +121,7 @@ let reviewFromProfile = null;
 let signedOutReceipt = null;
 // 사이드바 '새 대화': 채팅 홈으로 이동한 뒤 입력창에 초점을 둔다(빈 채팅을 미리 만들지 않는다).
 let pendingComposerFocus = false;
+let profileCheck = null, profileConfigured = null, profilePromptShownFor = null;
 const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice });
 const chatHome = createChatHome({
   root,
@@ -127,6 +129,18 @@ const chatHome = createChatHome({
   announce,
   user: () => state.session,
   navigate,
+  readProfile: readWorkspaceProfile,
+  async onStartRecommendation(input) {
+    const account = epoch, version = routeVersion;
+    if (!state.session || state.suspended || readRoute().key !== 'home') return;
+    const result = await api.startNoticeAnalysis(input, { ownerId: state.session.id });
+    if (account !== epoch) return;
+    void loadHistory();
+    if (version === routeVersion) {
+      navigate('#run/' + result.analysisId + '/' + result.runId);
+      announce('분석을 접수했습니다.');
+    }
+  },
   openAuth() {
     openDialog(authDialog(), '#auth-email');
   },
@@ -163,7 +177,7 @@ const chatView = createChatView({
   },
   onChatsChanged() {},
 });
-const profilePage = createProfilePage({ root, render, announce, user: () => state.session });
+const profilePage = createProfilePage({ root, render, announce, user: () => state.session, onProfileChanged: recordProfile });
 const reportPage = createReportPage({ root, render, announce, user: () => state.session, navigate });
 const privacyPage = createPrivacyPage({
   root, render, announce, user: () => state.session,
@@ -192,7 +206,8 @@ const profileReview = createProfileReview({
     closeDialog();
     navigate('#profile');
   },
-  onDecided() {
+  onDecided(proposal, profile) {
+    recordProfile(profile);
     if (readRoute().key === 'chat') chatView.refresh();
   },
 });
@@ -201,12 +216,12 @@ const referencePage = createReferencePage({ root, render });
 const commutePage = createCommutePage({ root, render });
 const conversationPanel = createConversationPanel({
   root,
-  render,
   announce,
   onOpenReport() {
     const route = readRoute();
-    if (!['run', 'sample'].includes(route.key) || route.section !== 'comparison') return;
-    navigate(location.hash + '/report');
+    if (!['run', 'sample'].includes(route.key)) return;
+    if (route.section === 'report') announce('보고서 탭을 보고 있습니다.');
+    else navigate(analysisBase(route) + '/report');
   },
   onSharedProfile({ message, analysisId, runId }) {
     const route = readRoute();
@@ -290,6 +305,7 @@ const conditionEditor = createConditionEditor({
   onSubmit({ conditions, message }) {
     return conversationPanel.submitConditionEdit({ conditions, message });
   },
+  onSubmitted: conversationPanel.focusConditionResult,
 });
 // 검토 탭 이름·순서는 analysis-guide.js가 정한다. 문서 제목은 각 화면의 제목을 그대로 쓴다.
 const resultSections = reviewSections;
@@ -297,7 +313,6 @@ const referenceTitles = { law: '법령 근거', news: '지역 뉴스', commute: 
 const navs = [
   ['home', 'house', '채팅 홈'],
   ['notices', 'calendar-days', '오늘의 청약'],
-  ['search', 'sliders-horizontal', '맞춤 검색'],
   ['analyses', 'folder-open', '내 분석'],
   ['reports', 'file-text', '저장 보고서'],
   ['profile', 'user-round', '공유 프로필'],
@@ -306,6 +321,8 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const samplePresets = new Set(['saved', 'expanded', 'held']);
 function readRoute() {
   const bits = location.hash.replace(/^#\/?/, '').split('/');
+  // 저장된 채팅의 호실별 검색 결과 링크는 예전 주소에서 계속 열 수 있다.
+  if (bits.length === 1 && bits[0] === 'search') return { key: 'search' };
   if (bits.length === 1 && bits[0] === 'privacy') return { key:'privacy' };
   if (bits[0] === 'chat' && bits.length === 2) {
     return uuid.test(bits[1])
@@ -331,7 +348,7 @@ function readRoute() {
       return { key: 'notices' };
     }
   }
-  return { key: navs.some((n) => n[0] === bits[0]) ? bits[0] : 'notices' };
+  return { key: navs.some((n) => n[0] === bits[0]) ? bits[0] : 'home' };
 }
 function announce(message) {
   announcement.textContent = message;
@@ -340,7 +357,44 @@ function navigate(to) {
   if (location.hash === to) routeChanged();
   else location.hash = to;
 }
+
+function showProfilePrompt() {
+  const owner = state.session?.id;
+  if (!owner || profileConfigured !== false || profilePromptShownFor === owner ||
+      state.authPending || state.suspended || state.sessionProblem || document.hidden ||
+      ['profile', 'privacy'].includes(readRoute().key) || document.querySelector('dialog[open]')) return;
+  profilePromptShownFor = owner;
+  openDialog(frame('프로필을 먼저 설정해 주세요',
+    '희망 지역과 분양가 예산을 저장하면 채팅 홈에서 조건에 맞는 청약을 볼 수 있습니다.',
+    '<div class="form-actions"><button type="button" class="action secondary" data-action="close">나중에</button><button type="button" class="action primary" data-action="open-profile">프로필 설정하기</button></div>'),
+    '[data-action="open-profile"]');
+}
+
+function recordProfile(profile) {
+  if (!state.session || state.suspended || profile?.contractVersion !== 'shared-profile/v1') return;
+  profileConfigured = isSharedProfileConfigured(profile);
+  if (profileConfigured) profilePromptShownFor = null;
+  showProfilePrompt();
+}
+
+async function readWorkspaceProfile() {
+  if (profileCheck) return profileCheck.promise;
+  const account = epoch;
+  const controller = new AbortController();
+  const promise = api.readSharedProfile(controller.signal).then(profile => {
+    if (account === epoch) recordProfile(profile);
+    return profile;
+  }).finally(() => {
+    if (profileCheck?.controller === controller) profileCheck = null;
+  });
+  profileCheck = { controller, promise };
+  return promise;
+}
+
 function resetPrivate(keepPrivacy = false) {
+  profileCheck?.controller.abort();
+  profileCheck = null;
+  profileConfigured = null;
   analysisKey = null;
   state.regionNames = null;
   regionNamesLoading = null;
@@ -403,6 +457,7 @@ function setUser(user, force = false) {
     return;
   ++restoreVersion;
   const leaving = Boolean(state.session && state.session.id !== user?.id);
+  if (!user || leaving) profilePromptShownFor = null;
   if (user) signedOutReceipt = null;
   resetPrivate();
   state.authPending = false;
@@ -413,7 +468,7 @@ function setUser(user, force = false) {
   if (leaving && route.key === 'chat')
     history.replaceState(null, '', '#home');
   else if ((leaving && (route.key === 'run' || (route.key === 'reports' && route.reportId))) || (user && route.key === 'sample'))
-    history.replaceState(null, '', '#notices');
+    history.replaceState(null, '', '#home');
   render();
   void loadDirectory();
   if (user) void loadHistory();
@@ -655,7 +710,7 @@ function historyRail() {
 function shell(body, route) {
   const analysis = ['run', 'sample'].includes(route.key);
   const active = analysis ? 'analyses' : ['chat', 'lookup'].includes(route.key) ? 'home' : route.key;
-  const label = route.key === 'chat' ? '채팅' : route.key === 'lookup' ? '공고 찾기' : active === 'privacy' ? '내 데이터 관리' : navs.find((n) => n[0] === active)?.[2] ?? '오늘의 청약';
+  const label = route.key === 'chat' ? '채팅' : route.key === 'lookup' ? '공고 찾기' : active === 'privacy' ? '내 데이터 관리' : active === 'search' ? '호실별 검색' : navs.find((n) => n[0] === active)?.[2] ?? '채팅 홈';
   const nav = (mobile = false) =>
     navs
       .filter(([key]) => !mobile || !['profile', 'reports'].includes(key))
@@ -725,6 +780,7 @@ function render() {
     return;
   }
   composingEntry = null;
+  conversationPanel.captureScroll();
   const route = readRoute();
   const focus = document.activeElement;
   const previousControl = focusedControl(focus);
@@ -758,7 +814,6 @@ function render() {
       ? emptyState('loader-circle', '세션을 확인하고 있습니다.')
       : runView(
           state,
-          route.section === 'comparison' ? conversationPanel.view() : '',
           originRun,
           route.section === 'comparison' ? uploadSupplementPanel.view() : '',
         );
@@ -782,7 +837,6 @@ function render() {
               state.sample,
               null,
               state.tradeKind,
-              route.section === 'comparison' ? conversationPanel.view() : '',
               route.preset ?? null,
               '',
               state.evidenceDetail,
@@ -792,19 +846,18 @@ function render() {
   const comparison = route.key === 'run' ? state.comparison : route.key === 'sample' ? state.sample : null;
   const finished = route.key === 'run' && state.run?.status === 'finished' && uuid.test(state.run.snapshotId);
   if ((comparison || finished) && !state.suspended && !state.sessionProblem) {
-    const base = route.section === 'comparison' ? location.hash : location.hash.slice(0, location.hash.lastIndexOf('/'));
+    const base = analysisBase(route);
     const tabs = Object.entries(resultSections).map(([key,label]) =>
       `<a href="${esc(base + (key === 'comparison' ? '' : '/' + key))}"${key === route.section ? ' aria-current="page"' : ''}>${label}</a>`).join('');
     if (route.section === 'report' && !state.runError) body = reportPage.view();
-    else if (route.section === 'commute') body = commutePage.view();
-    else if (isReference(route)) body = referencePage.view();
+    else if (route.section === 'commute' && !state.runError) body = commutePage.view() || body;
+    else if (isReference(route) && !state.runError) body = referencePage.view() || body;
     else if (route.section === 'funding' && comparison && !state.runError) body = fundingPage.view();
     const lookup = route.key === 'run' && isReference(route) ? state.conditionLookup : null;
     const canEditConditions = route.section === 'comparison' && Boolean(comparison) && !state.runError;
     const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, {
       canEdit: canEditConditions, regionChip: route.key === 'run' ? analysisRegionChip(comparison || lookup?.data) : '',
     });
-    // 시안 v1.1: 단계 표시와 선택 요약 → 고정되는 조건 바·검토 탭 → 탭 머리(캐릭터·질문) → 본문 → 다음 행동 → 비교 대화.
     const summaryData = state.runError ? null : comparison || lookup?.data || null;
     const input = state.run?.input ?? null;
     const noticeIndex = directoryIndexFor(input?.kind === 'notice' ? input : summaryData?.target);
@@ -814,13 +867,12 @@ function render() {
     });
     const head = `<div class="analysis-head">${analysisJourney(route.section)}${selection}</div>`;
     const guide = state.runError ? '' : tabGuide(route.section, comparison);
-    const next = state.runError ? '' : nextStep(route.section, base);
-    const slot = '<div id="conversation-panel-slot">';
-    if (next && body.includes(slot)) body = body.replace(slot, () => next + slot);
-    else body += next;
     body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>${guide}` + body;
+    const chat = state.runError ? '' : conversationPanel.view();
+    if (chat) body = `<div class="analysis-workspace">${chat}<div class="analysis-results">${body}</div></div>`;
   }
   root.innerHTML = shell(body, route);
+  conversationPanel.restoreScroll();
   document.title =
     (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
       route.key
@@ -846,6 +898,15 @@ async function readRun(route, version = routeVersion) {
     if (!valid()) return;
     if (r.analysisId !== route.analysisId || r.runId !== route.runId) throw new Error('unbound result');
     state.run = r;
+    if (r.status === 'finished') {
+      conversationPanel.enter({
+        guest: false,
+        ownerId: state.session.id,
+        analysisId: route.analysisId,
+        runId: route.runId,
+        originRun,
+      });
+    }
     if (r.status === 'finished' && route.section === 'report') {
       try {
         const data = await api.getResult(r.analysisId, r.runId);
@@ -875,14 +936,6 @@ async function readRun(route, version = routeVersion) {
       state.comparison = boundComparison(data, route, r.snapshotId);
       if (route.section === 'funding') void loadFunding(route, data.result, r.snapshotId);
       else if (route.section === 'comparison') {
-        conversationPanel.enter({
-          guest: false,
-          ownerId: state.session.id,
-          analysisId: route.analysisId,
-          runId: route.runId,
-          comparison: state.comparison,
-          originRun,
-        });
         uploadSupplementPanel.enter({
           ownerId: state.session.id,
           analysisId: route.analysisId,
@@ -970,12 +1023,7 @@ async function readSample(route, version) {
     if (version === routeVersion) state.sampleError = error;
   }
   if (version === routeVersion) {
-    if (route.section === 'report' && state.sample) {
-      void reportPage.enter({kind:'run',guest:true,sampleReport:reportExample(state.sample)});
-    }
-    if (state.sample && isReference(route)) loadReference(route, state.sample.target?.name);
-    if (route.section === 'funding' && state.sample) void loadFunding(route, state.sample);
-    if (route.section === 'comparison' && state.sample) {
+    if (state.sample) {
       conversationPanel.enter({
         guest: true,
         ownerId: null,
@@ -986,11 +1034,19 @@ async function readSample(route, version) {
         originRun: null,
       });
     }
+    if (route.section === 'report' && state.sample) {
+      void reportPage.enter({kind:'run',guest:true,sampleReport:reportExample(state.sample)});
+    }
+    if (state.sample && isReference(route)) loadReference(route, state.sample.target?.name);
+    if (route.section === 'funding' && state.sample) void loadFunding(route, state.sample);
     render();
   }
 }
 function isReference(route) {
   return ['law', 'news', 'commute'].includes(route.section);
+}
+function analysisBase(route) {
+  return route.section === 'comparison' ? location.hash : location.hash.slice(0, location.hash.lastIndexOf('/'));
 }
 function loadReference(route, name, snapshotId) {
   const page = route.section === 'commute' ? commutePage : referencePage;
@@ -1006,10 +1062,13 @@ function loadFunding(route, result, snapshotId) {
 }
 function routeChanged(focus = false) {
   const route = readRoute();
+  const focusResultTab = resultLinkFocus === location.hash;
   const version = ++routeVersion;
   const key = route.key === 'run' ? route.analysisId + '/' + route.runId :
     route.key === 'sample' ? 'sample/' + (route.preset ?? route.noticeNo + '/' + route.modelNo) : null;
-  if (key !== analysisKey) {
+  const sameAnalysis = key !== null && key === analysisKey;
+  if (!sameAnalysis) {
+    conversationPanel.reset();
     analysisKey = key;
     reportFundingChoice = null;
     state.conditionsOpen = false;
@@ -1031,17 +1090,15 @@ function routeChanged(focus = false) {
   fundingPage.reset();
   referencePage.reset();
   commutePage.reset();
-  conversationPanel.reset();
   uploadSupplementPanel.reset();
   conditionEditor.close();
   clearTimeout(pollTimer);
   clearEvidenceState();
   closeDialog();
-  state.run = null;
+  if (!sameAnalysis) state.run = state.sample = null;
   state.conditionLookup = null;
   state.comparison = null;
   state.runError = null;
-  state.sample = null;
   state.sampleError = null;
   if (route.key !== 'chat') pendingChatLookup = null;
   if (route.key === 'home' && !state.suspended && !state.authPending && !state.sessionProblem)
@@ -1070,6 +1127,11 @@ function routeChanged(focus = false) {
     void reportPage.enter({kind:route.reportId ? 'detail' : 'list',reportId:route.reportId,guest:!state.session});
   else if (route.key === 'run' && state.session && !state.suspended) void readRun(route, version);
   render();
+  if (state.session && !state.suspended && !state.sessionProblem && !['profile', 'privacy'].includes(route.key) &&
+      profilePromptShownFor !== state.session.id) {
+    if (profileConfigured === null) void readWorkspaceProfile().catch(() => {});
+    else showProfilePrompt();
+  }
   if (pendingComposerFocus) {
     pendingComposerFocus = false;
     const composer = route.key === 'home' ? document.querySelector('#chat-home-input') : null;
@@ -1079,7 +1141,7 @@ function routeChanged(focus = false) {
       return;
     }
   }
-  if (focus) {
+  if (focus && !(focusResultTab && document.activeElement?.matches('.analysis-tabs a[aria-current]'))) {
     const main = document.querySelector('#main-content');
     main?.classList.add('route-focus');
     main?.focus({ preventScroll: true });
@@ -1334,6 +1396,7 @@ dialog.addEventListener('cancel', () => {
   dialogChatId = null;
   sendingStart = false;
 });
+dialog.addEventListener('close', showProfilePrompt);
 dialog.addEventListener('click', async (event) => {
   if (event.target === dialog) {
     const bounds = dialog.getBoundingClientRect();

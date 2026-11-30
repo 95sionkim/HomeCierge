@@ -284,17 +284,16 @@ test('a completed run opens each source independently, binds its snapshot and re
       },
     );
   const ready = await buildNewsPage(1);
-  let newsOverride = null,
-    newsHttp = 200,
-    pending = false,
-    notifyPending,
-    resume;
-  const paused = new Promise((resolve) => {
-    notifyPending = resolve;
-  });
-  const gate = new Promise((resolve) => {
-    resume = resolve;
-  });
+  let newsOverride = null, newsHttp = 200, nextNewsPause = null;
+  const releaseNews = [];
+  function pauseNextNews() {
+    let notify, resume;
+    const started = new Promise(resolve => { notify = resolve; });
+    const gate = new Promise(resolve => { resume = resolve; });
+    releaseNews.push(resume);
+    nextNewsPause = { notify, gate };
+    return { started, resume };
+  }
   const requests = [];
   const runPath = '/api/v1/analyses/' + analysisId + '/runs/' + runId;
   const refPath = '/api/v1/analyses/' + analysisId + '/snapshots/' + snapshotId;
@@ -316,12 +315,15 @@ test('a completed run opens each source independently, binds its snapshot and re
       const bodyText = req.postData();
       const parsed = bodyText ? JSON.parse(bodyText) : {};
       requests.push({ method: req.method(), body: bodyText, auth: req.headers().authorization });
-      if (pending) {
-        notifyPending();
+      const payload = newsOverride ?? (await buildNewsPage(parsed.page ?? 1));
+      const status = newsHttp;
+      if (nextNewsPause) {
+        const { notify, gate } = nextNewsPause;
+        nextNewsPause = null;
+        notify();
         await gate;
       }
-      const payload = newsOverride ?? (await buildNewsPage(parsed.page ?? 1));
-      await route.fulfill({ status: newsHttp, json: payload }).catch(() => {});
+      await route.fulfill({ status, json: payload }).catch(() => {});
       return;
     }
     return route.continue();
@@ -353,9 +355,12 @@ test('a completed run opens each source independently, binds its snapshot and re
     law = { ...law, snapshotId: runId };
     await p.getByRole('button', { name: '다시 확인' }).click();
     await p.getByText('법령 조회 실패', { exact: true }).waitFor();
-    await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
-    await p.getByRole('button', { name: '지역 뉴스 보기' }).waitFor();
     assert.equal(requests.length, 0);
+    const firstNews = pauseNextNews();
+    await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
+    await firstNews.started;
+    await p.getByText('뉴스를 조회하고 있습니다.', { exact: true }).waitFor();
+    assert.equal(await p.locator('#ref-query-action').getAttribute('aria-disabled'), 'true');
     conditionStatus = 503;
     await p.locator('#analysis-conditions').click();
     await p.getByRole('button', { name: '조건 다시 조회' }).waitFor();
@@ -365,7 +370,8 @@ test('a completed run opens each source independently, binds its snapshot and re
     assert.equal(await p.locator('.condition-detail').getByText('±5%').count(), 0);
     await p.locator('#analysis-conditions').click();
     conditionStatus = 403;
-    await p.getByRole('button', { name: '지역 뉴스 보기' }).click();
+    assert.equal(requests.length, 1);
+    firstNews.resume();
     await p.getByRole('link', { name: '합성 기사 1', exact: true }).waitFor();
     assert.deepEqual(
       (await p.locator('.ref-news-list h3').allInnerTexts()).map((title) => title.trim()),
@@ -448,27 +454,28 @@ test('a completed run opens each source independently, binds its snapshot and re
     await p.getByText('최근 뉴스 요청이 많습니다. 1분 뒤 다시 조회하세요.').waitFor();
     newsHttp = 200;
     newsOverride = null;
-    pending = true;
+    const staleNews = pauseNextNews();
     await p.getByRole('button', { name: '다시 조회' }).click();
-    await paused;
+    await staleNews.started;
     await p.getByRole('link', { name: '법령 근거', exact: true }).click();
     await p.getByText('법령 조회 실패', { exact: true }).waitFor();
-    resume();
+    newsOverride = { ...ready, status: 'source_restricted', search: null };
     await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
-    await p.getByRole('button', { name: '지역 뉴스 보기' }).waitFor();
+    await p.getByText('출처 표시 보류', { exact: true }).waitFor();
+    staleNews.resume();
     assert.equal(await p.locator('.ref-news-list').count(), 0);
     const stores = await p.evaluate(() =>
       JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]),
     );
     assert.equal(stores.includes('합성 기사'), false);
   } finally {
-    resume();
+    releaseNews.forEach(resume => resume());
     await ctx.close();
   }
 });
 
 for (const width of [1440, 390]) {
-  test(`reference tabs at ${width}px label the guest example and discard news on navigation`, async () => {
+  test(`reference tabs at ${width}px load the guest example's first news page on entry`, async () => {
     const ctx = await browser.newContext({ viewport: { width, height: 844 } });
     const calls = [];
     await ctx.route(new RegExp('.+'), (route) => {
@@ -484,11 +491,8 @@ for (const width of [1440, 390]) {
       await page.getByText('합성 재공급 예시', { exact: true }).waitFor();
       assert.equal(await page.getByRole('link', { name: '당시 시행본 원문' }).count(), 0);
       await page.getByRole('link', { name: '지역 뉴스', exact: true }).click();
-      const query = page.getByRole('button', { name: '예시 기사 보기' });
-      await query.focus();
-      await query.press('Enter');
       await page.locator('.ref-news-list li').first().waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement?.id), 'ref-query-action');
+      assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'ref-query-action');
       assert.equal(await page.locator('.ref-news-list h3').count(), 10);
       assert.equal(await page.locator('.ref-news-list a').count(), 0);
       const guestNav = page.getByRole('navigation', { name: '뉴스 쪽 이동' });
@@ -506,8 +510,8 @@ for (const width of [1440, 390]) {
       await page.getByRole('link', { name: '법령 근거', exact: true }).click();
       await page.getByText('판본 표시 예시', { exact: true }).waitFor();
       await page.goBack();
-      await page.getByRole('button', { name: '예시 기사 보기' }).waitFor();
-      assert.equal(await page.locator('.ref-news-list').count(), 0);
+      await page.waitForFunction(() => document.querySelector('.ref-page-status')?.textContent?.trim() === '1 / 3');
+      assert.equal(await page.locator('.ref-news-list h3').count(), 10);
       const guestStores = await page.evaluate(() =>
         JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]),
       );
@@ -644,10 +648,20 @@ test('commute lookup shows auto notice origin instead of notice number, supports
       onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})};
     const query={select(){return this;},eq(){return this;},not(){return this;},order(){return this;},abortSignal(){return this;},
       limit:async()=>({data:[]}), maybeSingle:async()=>({data:window.testProfile})};
-    globalThis.supabase={createClient:()=>({auth,from:()=>query,rpc:async(name,args)=>{
-      if(name==='list_recent_analyses') return {data:[],error:null};
-      window.confirmations.push({name,args});window.testProfile={revision:1,commute_destination:args.p_destination};
-      return {error:null};}})};
+    globalThis.supabase={createClient:()=>({auth,from:()=>query,rpc(name,args){
+      if(name==='list_recent_analyses') return Promise.resolve({data:[],error:null});
+      if(name!=='confirm_commute_destination') return {
+        setHeader(){return this;},
+        abortSignal:async()=>({data:null,error:{code:'42883'}}),
+      };
+      return {
+        async setHeader(){
+          window.confirmations.push({name,args});
+          window.testProfile={revision:1,commute_destination:args.p_destination};
+          return {error:null};
+        },
+      };
+    }})};
   },owner);
   let previews=0, queries=0;
   const postedBodies=[];
@@ -720,8 +734,13 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     await p.getByRole('link',{name:'법령 근거',exact:true}).click();
     await p.getByRole('link',{name:'출퇴근',exact:true}).click();
     await p.waitForFunction(()=>document.querySelector('#commute-destination')?.value==='서울특별시 가람구 합성로 24');
+    await p.getByText('공유 프로필에 저장한 목적지를 불러왔습니다.', { exact: true }).waitFor();
     assert.equal(queries,2);
     assert.equal(previews,2);
+    await submit.click();
+    await p.getByText('제공자가 이 환경의 요청을 승인하지 않았습니다.').waitFor();
+    assert.deepEqual(postedBodies[2], {destination:'서울특별시 가람구 합성로 24'});
+    assert.equal(await p.evaluate(()=>window.confirmations.length),1);
   } finally {await ctx.close();}
 });
 
@@ -1134,7 +1153,7 @@ for (const width of [1440, 390]) {
     const olderRun = 'c2000000-0000-4000-8000-000000000042';
     const runPath = '/api/v1/analyses/' + saved.analysisId + '/runs/';
     const snapshotId = 'c2000000-0000-4000-8000-000000000099';
-    let comparisonReads = 0;
+    let comparisonReads = 0, newsReads = 0;
     await ctx.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
@@ -1148,6 +1167,14 @@ for (const width of [1440, 390]) {
         return route.fulfill({ json: { analysisId: saved.analysisId, runId, snapshotId, status: 'finished', input } });
       }
       if (url.pathname.startsWith(runPath) && url.pathname.endsWith('/result')) comparisonReads++;
+      if (url.pathname.endsWith('/' + snapshotId + '/regional-news')) {
+        newsReads++;
+        assert.equal(route.request().method(), 'POST');
+        assert.deepEqual(route.request().postDataJSON(), { page: 1 });
+        return route.fulfill({
+          json: { contractVersion: 'regional-news/v1', analysisId: saved.analysisId, snapshotId, status: 'region_unverified', search: null },
+        });
+      }
       return route.continue();
     });
     try {
@@ -1198,13 +1225,17 @@ for (const width of [1440, 390]) {
       await summary.getByText(saved.title, { exact: true }).waitFor();
       assert.match(await summary.innerText(), /59㎡형 · 전용 59\.9314㎡/);
       assert.equal(await summary.locator('.selection-price').count(), 0);
+      await page.getByText('공고 소재지 확인 필요', { exact: true }).waitFor();
+      assert.equal(newsReads, 1);
 
       // 같은 분석의 다른 실행이나 공고번호가 같은 다른 회차에서 주택형을 가져오지 않는다.
       await page.goto(origin + '/#run/' + saved.analysisId + '/' + olderRun + '/news');
       await summary.getByText('모델 02', { exact: true }).waitFor();
+      await page.getByText('공고 소재지 확인 필요', { exact: true }).waitFor();
       assert.equal(await summary.locator('.selection-area').count(), 0);
       assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
       assert.equal(comparisonReads, 0);
+      assert.equal(newsReads, 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally {

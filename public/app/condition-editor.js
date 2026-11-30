@@ -170,7 +170,7 @@ function appliedScopeName(comparison) {
   return '현재 적용 지역';
 }
 
-export function createConditionEditor({ dialog, announce, onSubmit }) {
+export function createConditionEditor({ dialog, announce, onSubmit, onSubmitted }) {
   let state = null;
   let triggerElement = null;
 
@@ -582,6 +582,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
 
   async function confirm() {
     if (!state || state.submitting) return;
+    const current = state;
     const { patch, diffRows, valid } = evaluateDraft();
     if (!valid) return;
     const summaryText = diffRows.map((row) => `${row.label} ${row.from} → ${row.to}`).join(', ');
@@ -591,15 +592,17 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
     syncLiveFeedback();
     try {
       const ok = await onSubmit({ conditions: patch, message });
+      if (state !== current) return;
       if (ok !== false) {
         close({ restoreFocus: false });
-      } else if (state) {
+        onSubmitted?.();
+      } else {
         state.submitting = false;
         state.submitError = '현재 대화 처리가 끝난 뒤 다시 시도하세요.';
         syncLiveFeedback();
       }
     } catch (error) {
-      if (state) {
+      if (state === current) {
         state.submitting = false;
         state.submitError = error?.message || '조건 변경 요청을 전송하지 못했습니다.';
         syncLiveFeedback();

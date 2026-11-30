@@ -779,7 +779,7 @@ test('other owner report returns hidden 404 and slow responses never leak privat
     window.__mockAuth.switchUser(nextUser);
   }, USER_B);
 
-  await page.waitForFunction(() => location.hash === '#notices');
+  await page.waitForFunction(() => location.hash === '#home');
   slowRead.release();
   await page.waitForTimeout(150);
   assert.doesNotMatch(await page.locator('body').textContent(), /계정A 비공개 보고서 비밀제목/);

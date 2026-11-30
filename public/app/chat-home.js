@@ -1,6 +1,7 @@
 import * as api from './client.js';
 import { esc, icon, badge, runLabels, errorText, won, houseTypeArea } from './display.js';
 import { mascot } from './mascot.js';
+import { recommendationId, recommendationsMarkup, selectedRecommendationModel } from './home-recommendations.js';
 
 const kstStamp = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -66,9 +67,10 @@ function summarizeProfile(profile) {
   const c = profile.conditions ?? {};
   const parts = [];
   if (Array.isArray(c.region_codes) && c.region_codes.length) parts.push(`희망 지역 ${c.region_codes.length}곳`);
-  if (typeof c.budget_max_won === 'string' && /^(?:0|[1-9]\d*)$/.test(c.budget_max_won)) {
-    const label = c.budget_max_won.length <= 20 ? won(c.budget_max_won) : `${c.budget_max_won}원`;
-    parts.push(`예산 상한 ${label}`);
+  const budget = c.sale_price_budget_max_won ?? c.budget_max_won;
+  if (typeof budget === 'string' && /^(?:0|[1-9]\d*)$/.test(budget)) {
+    const label = budget.length <= 20 ? won(budget) : `${budget}원`;
+    parts.push(`${c.sale_price_budget_max_won ? '분양가 예산' : '예산 상한'} ${label}`);
   }
   // Q-53: 희망 면적은 주거전용면적 평형(㎡형)이다. 이전 기준(공급면적) 저장값은 적용하지 않음을 함께 알린다.
   const areaClass = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 999;
@@ -224,7 +226,6 @@ function guestView(s) {
 
     <section class="home-links" aria-label="다른 탐색 진입점">
       <a class="panel home-link" href="#notices">${icon('calendar-days')}<strong>오늘의 청약</strong><span>오늘 접수 중·예정인 공고 일정을 카드와 달력으로 확인합니다.</span>${icon('arrow-right')}</a>
-      <a class="panel home-link" href="#search">${icon('sliders-horizontal')}<strong>맞춤 공고 찾기</strong><span>희망 지역과 예산 조건에 맞는 공고를 살펴봅니다.</span>${icon('arrow-right')}</a>
     </section>
   </div>`;
 }
@@ -294,6 +295,7 @@ function signedInView(s) {
   return `<div class="chat-home-wrap aurora-home">
     ${heroMarkup({ composer, after })}
 
+    ${recommendationsMarkup(s)}
     ${promptCardsMarkup(s.pdfNoticeOpen, true)}
     ${flowMarkup()}
 
@@ -310,7 +312,6 @@ function signedInView(s) {
 
     <section class="home-links" aria-label="다른 탐색 진입점">
       <a class="panel home-link" href="#notices">${icon('calendar-days')}<strong>오늘의 청약</strong><span>오늘 접수 중·예정인 공고 일정을 카드와 달력으로 확인합니다.</span>${icon('arrow-right')}</a>
-      <a class="panel home-link" href="#search">${icon('sliders-horizontal')}<strong>맞춤 공고 찾기</strong><span>희망 지역과 예산 조건에 맞는 호실을 찾습니다.</span>${icon('arrow-right')}</a>
     </section>
 
     <aside class="chat-profile-bar" aria-label="공유 프로필 요약">
@@ -332,6 +333,12 @@ function initialState() {
     loadingMore: false,
     error: null,
     profile: null,
+    recommendations: null,
+    recommendationsLoading: false,
+    recommendationsError: null,
+    recommendationModels: new Map(),
+    recommendationStarting: null,
+    recommendationStartError: '',
     composerText: '',
     busy: false,
     submitError: '',
@@ -343,17 +350,21 @@ function initialState() {
   };
 }
 
-export function createChatHome({ root, render, announce, user, navigate, openAuth, onOpenChat }) {
+export function createChatHome({ root, render, announce, user, navigate, openAuth, onOpenChat,
+  onStartRecommendation, readProfile = api.readSharedProfile }) {
   let s = initialState();
   let generation = 0;
   let listController = null;
   let profileController = null;
+  let recommendationController = null;
 
   function abortRequests() {
     listController?.abort();
     listController = null;
     profileController?.abort();
     profileController = null;
+    recommendationController?.abort();
+    recommendationController = null;
   }
 
   function reset() {
@@ -409,12 +420,78 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     profileController?.abort();
     profileController = new AbortController();
     try {
-      const data = await api.readSharedProfile(profileController.signal);
+      const data = await readProfile(profileController.signal);
       if (token !== generation || user()?.id !== ownerId) return;
       s.profile = data;
       render();
+      const conditions = data.conditions;
+      if (conditions.region_codes?.length && typeof conditions.sale_price_budget_max_won === 'string') {
+        void loadRecommendations();
+      }
     } catch {
       // 프로필 요약 조회 실패가 채팅 홈 사용을 막지 않는다.
+    }
+  }
+
+  async function loadRecommendations() {
+    const ownerId = user()?.id;
+    if (!ownerId) return;
+    const token = generation;
+    recommendationController?.abort();
+    const controller = new AbortController();
+    recommendationController = controller;
+    s.recommendationsLoading = true;
+    s.recommendationsError = null;
+    render();
+    const current = () => token === generation && user()?.id === ownerId && recommendationController === controller;
+    try {
+      const data = await api.listHomeRecommendations(controller.signal);
+      if (current()) {
+        if (data?.contractVersion !== 'home-recommendations/v1'
+            || !['ready', 'partial', 'profile_incomplete'].includes(data.status) || !Array.isArray(data.notices)) {
+          throw new Error('invalid_recommendations_response');
+        }
+        s.recommendations = data;
+      }
+    } catch (error) {
+      if (current() && error?.name !== 'AbortError') {
+        s.recommendations = null;
+        s.recommendationsError = error;
+      }
+    } finally {
+      if (current()) {
+        s.recommendationsLoading = false;
+        render();
+      }
+    }
+  }
+
+  function recommendationFor(id) {
+    return s.recommendations?.notices.find(item => recommendationId(item) === id);
+  }
+
+  async function startRecommendation(id) {
+    const ownerId = user()?.id;
+    if (!ownerId || s.busy) return;
+    const notice = recommendationFor(id);
+    if (!notice) return;
+    const { noticeSource, houseManageNo, noticeNo, edition } = notice;
+    const { modelNo } = selectedRecommendationModel(notice, s.recommendationModels);
+    const token = generation;
+    s.busy = true;
+    s.recommendationStarting = id;
+    s.recommendationStartError = '';
+    render();
+    try {
+      await onStartRecommendation({ kind: 'notice', noticeSource, houseManageNo, noticeNo, edition, modelNo });
+    } catch (error) {
+      if (token === generation && user()?.id === ownerId) s.recommendationStartError = errorText(error);
+    } finally {
+      if (token === generation && user()?.id === ownerId) {
+        s.busy = false;
+        s.recommendationStarting = null;
+        render();
+      }
     }
   }
 
@@ -518,6 +595,11 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
   }
 
   root.addEventListener('click', (event) => {
+    const start = event.target.closest('[data-recommendation-start]');
+    if (start) {
+      void startRecommendation(start.dataset.recommendationStart);
+      return;
+    }
     const prompt = event.target.closest('[data-home-prompt]');
     if (prompt && root.contains(prompt)) {
       if (s.busy) return;
@@ -544,6 +626,8 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
       void loadChats();
     } else if (action === 'load-more') {
       void loadChats({ append: true });
+    } else if (action === 'reload-recommendations') {
+      void loadRecommendations();
     } else if (action === 'start-pdf') {
       s.pdfNoticeOpen = !s.pdfNoticeOpen;
       render();
@@ -558,6 +642,17 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
         return;
       }
       navigate(action === 'start-number' ? '#lookup/number' : '#lookup/name');
+    }
+  });
+
+  root.addEventListener('change', (event) => {
+    const id = event.target.dataset.recommendationModel;
+    if (!id) return;
+    const modelNo = event.target.value;
+    if (recommendationFor(id)?.models.some(model => model.modelNo === modelNo)) {
+      s.recommendationModels.set(id, modelNo);
+      s.recommendationStartError = '';
+      render();
     }
   });
 

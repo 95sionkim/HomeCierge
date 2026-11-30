@@ -62,10 +62,11 @@ type EvidenceRef = { document: string; version: string; page: number };
 type Room = { room: string; subtotalWon: string | null; priceEvidence: EvidenceRef[] };
 type Model = {
   modelNo: string; houseType: string | null; supplyAreaM2: string | null; areaEvidence: EvidenceRef[]; rooms: Room[];
+  apiTopPriceWon?: string;
 };
 export type Notice = {
   houseManageNo: string; noticeNo: string; edition: string; title: string | null;
-  kind: typeof noticeKinds[number]; regionCode: string | null; parentRegionCode?: string;
+  kind: typeof noticeKinds[number]; regionCode: string | null; parentRegionCode?: string; localityCode?: string;
   // 지역 코드를 확인하지 못한 공고의 주소 시·도·시·군·구 표시값. 지역 판정·필터에는 쓰지 않는다.
   addressRegion?: string;
   application: DateRange | null; applicationSegments?: DateRange[]; moveIn: DateRange | null;
@@ -176,14 +177,16 @@ function readRoom(value: unknown, readRef: (value: unknown) => EvidenceRef): Roo
 }
 
 function readModel(value: unknown, readRef: (value: unknown) => EvidenceRef): Model {
-  indexAssert(hasShape(value, ['modelNo', 'houseType', 'supplyAreaM2', 'areaEvidence', 'rooms']));
-  const { modelNo, houseType, supplyAreaM2 } = value;
+  indexAssert(hasShape(value, ['modelNo', 'houseType', 'supplyAreaM2', 'areaEvidence', 'rooms'], ['apiTopPriceWon']));
+  const { modelNo, houseType, supplyAreaM2, apiTopPriceWon } = value;
   const areaEvidence = readList(value.areaEvidence, 16, readRef);
   indexAssert(matches(modelNo, modelNumberPattern) && (houseType === null || isPublicLabel(houseType, 64))
     && (supplyAreaM2 === null || (isArea(supplyAreaM2) && areaEvidence.length > 0)));
   const rooms = readList(value.rooms, 2000, room => readRoom(room, readRef));
   assertUnique(rooms.map(room => room.room));
-  return { modelNo, houseType, supplyAreaM2, areaEvidence, rooms };
+  indexAssert(apiTopPriceWon === undefined || matches(apiTopPriceWon, /^[1-9][0-9]{0,15}0000$/));
+  return { modelNo, houseType, supplyAreaM2, areaEvidence, rooms,
+    ...(apiTopPriceWon === undefined ? {} : { apiTopPriceWon }) };
 }
 
 function readApplicationSegments(value: unknown, application: DateRange | null): DateRange[] {
@@ -200,8 +203,8 @@ function readApplicationSegments(value: unknown, application: DateRange | null):
 function readNotice(value: unknown): Notice {
   indexAssert(hasShape(value, ['houseManageNo', 'noticeNo', 'edition', 'title', 'kind', 'regionCode', 'application',
     'moveIn', 'inventoryComplete', 'models', 'sourceIds', 'reasonCodes'],
-  ['parentRegionCode', 'addressRegion', 'applicationSegments']));
-  const { houseManageNo, noticeNo, edition, title, kind, regionCode, inventoryComplete } = value;
+  ['parentRegionCode', 'localityCode', 'addressRegion', 'applicationSegments']));
+  const { houseManageNo, noticeNo, edition, title, kind, regionCode, inventoryComplete, localityCode } = value;
   indexAssert(matches(houseManageNo, noticeNumberPattern) && matches(noticeNo, noticeNumberPattern)
     && matches(edition, editionPattern) && (title === null || isPublicLabel(title, 200))
     && isChoice(noticeKinds, kind) && (regionCode === null || matches(regionCode, regionCodePattern))
@@ -209,6 +212,8 @@ function readNotice(value: unknown): Notice {
   const parentRegionCode = Object.hasOwn(value, 'parentRegionCode') ? value.parentRegionCode : null;
   indexAssert(parentRegionCode === null || (regionCode !== null && matches(parentRegionCode, regionCodePattern)
     && parentRegionCode !== regionCode));
+  indexAssert(localityCode === undefined || (regionCode !== null && matches(localityCode, /^[0-9]{8}00$/)
+    && localityCode.startsWith(regionCode) && localityCode.slice(5, 8) !== '000'));
   const addressRegion = Object.hasOwn(value, 'addressRegion') ? value.addressRegion : null;
   indexAssert(addressRegion === null || (regionCode === null && isPublicLabel(addressRegion, 120)));
   const application = readRange(value.application, isDate);
@@ -240,6 +245,7 @@ function readNotice(value: unknown): Notice {
   return { houseManageNo, noticeNo, edition, title, kind, regionCode, application, moveIn,
     inventoryComplete, models, sourceIds: sources, reasonCodes: reasons,
     ...(parentRegionCode !== null ? { parentRegionCode } : {}),
+    ...(localityCode === undefined ? {} : { localityCode }),
     ...(addressRegion !== null ? { addressRegion } : {}),
     ...(applicationSegments ? { applicationSegments } : {}) };
 }
@@ -288,10 +294,10 @@ export function readIndex(value: unknown): Index {
 export type ApplicationStatus = 'open' | 'upcoming' | 'closed' | 'unknown';
 type ReviewRoom = Room & { reasonCodes: SearchReasonCode[] };
 // 주거전용면적(평형)이 주 표시다. 공급면적은 부가 정보이며 판정에 쓰지 않는다(Q-53).
-type ModelResult = Omit<Model, 'rooms'> & {
+type ModelResult = Omit<Model, 'rooms' | 'apiTopPriceWon'> & {
   areaClass: number | null; exclusiveAreaM2: string | null; matchedRooms: Room[]; needsReviewRooms: ReviewRoom[];
 };
-type NoticeResult = Omit<Notice, 'models' | 'reasonCodes'> & { reasonCodes: SearchReasonCode[];
+type NoticeResult = Omit<Notice, 'models' | 'reasonCodes' | 'localityCode'> & { reasonCodes: SearchReasonCode[];
   applicationStatus: ApplicationStatus; models: ModelResult[];
   counts: { matchedRooms: number; needsReviewRooms: number; modelsWithoutRooms: number };
   truncation: { matchedRoomsOmitted: number; needsReviewRoomsOmitted: number; modelsWithoutRoomsOmitted: number };
@@ -311,7 +317,7 @@ type Filters = {
 };
 
 function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeResult | null {
-  const { models, ...details } = notice;
+  const { models, localityCode: _localityCode, ...details } = notice;
   const { regionCode, parentRegionCode, kind, moveIn, inventoryComplete } = details;
   const status = applicationStatus(notice, asOf);
   const regionMismatch = regionCode !== null && !filters.regions.has(regionCode)
@@ -332,7 +338,7 @@ function assessNotice(notice: Notice, filters: Filters, asOf: string): NoticeRes
   const resultModels: ModelResult[] = [];
   const counts = { matchedRooms: 0, needsReviewRooms: 0, modelsWithoutRooms: 0 };
   const truncation = { matchedRoomsOmitted: 0, needsReviewRoomsOmitted: 0, modelsWithoutRoomsOmitted: 0 };
-  for (const { rooms, ...model } of models) {
+  for (const { rooms, apiTopPriceWon: _apiTopPriceWon, ...model } of models) {
     // 평형은 주택형 표기의 주거전용면적 정수부다. 공급면적으로 대신하지 않는다.
     const areaClass = exclusiveAreaClass(model.houseType);
     const range = filters.areaClass;

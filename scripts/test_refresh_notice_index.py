@@ -78,7 +78,8 @@ class NoticeRefreshTests(unittest.TestCase):
         self.assertEqual(arguments['p_regions'], {'11991': '서울특별시 합성구'})
         rows = {item['noticeNo']: item for item in arguments['p_index']['notices']}
         self.assertEqual(rows['9900000042']['models'], [{'modelNo': '01', 'houseType': '084.0000A',
-                                                        'supplyAreaM2': None, 'areaEvidence': [], 'rooms': []}])
+                                                        'supplyAreaM2': None, 'areaEvidence': [], 'rooms': [],
+                                                        'apiTopPriceWon': '750000000'}])
         self.assertEqual(rows['9900000043']['sourceIds'], [REMAINDER, REMAINDER + '_model'])
         self.assertEqual(rows['9900000042']['edition'], '2026-10-29')
         for notice in ('9900000040', '9900000041'):
@@ -86,6 +87,23 @@ class NoticeRefreshTests(unittest.TestCase):
             self.assertIn('detail_budget_exhausted', rows[notice]['reasonCodes'])
         self.assertEqual([json.loads(item)[0] for item in replay.requests],
                          [APT, REMAINDER, APT, APT + '_model', REMAINDER, REMAINDER + '_model'])
+
+    def test_all_current_synthetic_notices_receive_api_model_prices_beyond_the_old_cap(self):
+        notices = [
+            endpoint_row(PBLANC_NO=str(9900000100 + i), RCRIT_PBLANC_DE='2026-10-29',
+                         RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
+            for i in range(41)
+        ]
+        entries = [listing(APT, notices), listing(REMAINDER, [])]
+        for notice in notices:
+            entries += detail(notice, [model(PBLANC_NO=notice['PBLANC_NO'])], size=100)
+        status, report, rpc, *_ = self.execute(entries)
+        self.assertEqual(status, 0)
+        self.assertEqual(report['budget']['pdfGets'], 0)
+        _, arguments = rpc.call_args.args
+        verified = arguments['p_index']['notices']
+        self.assertEqual(len(verified), len(notices))
+        self.assertTrue(all(item['models'][0]['apiTopPriceWon'] == '750000000' for item in verified))
         public_log = json.dumps(report, ensure_ascii=False)
         for value in ('가람 아파트', '9900000042', '084.0000A', '750000000', 'synthetic'):
             self.assertNotIn(value, public_log)

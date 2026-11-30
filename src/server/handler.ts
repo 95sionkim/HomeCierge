@@ -6,6 +6,7 @@ import { readLegalEvidence } from './legal-evidence.js';
 import { readRegionalNews, readRegionalNewsPage } from './regional-news-request.js';
 import { parseNoticeSearchConditions, evaluateNoticeSearch } from './notice-search.js';
 import { evaluateNoticeDirectory, noticeRegionOptions, parseNoticeDirectoryQuery } from './notice-directory.js';
+import { emptyRecommendations, evaluateHomeRecommendations, readRecommendationConditions } from './home-recommendations.js';
 import { evaluateNoticeLookup, parseNoticeLookupQuery, serveChatHome } from './notice-lookup.js';
 import type { ChatHomeOperation } from './notice-lookup.js';
 import { readAnalysisRunOperation } from './analysis-runs.js';
@@ -37,6 +38,7 @@ export type Backend = {
     signal: AbortSignal,
   ) => Promise<UploadSupplementContext | UploadSupplementRun>;
   getNoticeSearchIndex: (signal: AbortSignal, purpose: 'directory' | 'search') => Promise<unknown>;
+  readSearchProfile?: (signal: AbortSignal) => Promise<unknown>;
   getFundingInputs: (selection: FundingSelection, signal: AbortSignal) => Promise<unknown>;
   getLegalEvidence: (analysisId: string, snapshotId: string, signal: AbortSignal) => Promise<unknown>;
   readCommuteOrigin?: (analysisId: string, snapshotId: string, signal: AbortSignal) => Promise<unknown>;
@@ -109,6 +111,7 @@ export function createHandler(deps: {
     const directory = path === '/api/v1/notices';
     const regions = path === '/api/v1/notices/regions';
     const lookup = path === '/api/v1/notices/lookup';
+    const recommendations = path === '/api/v1/notices/recommendations';
     const chatHome = path.match(chatHomePath);
     const enqueues = (run !== null && !run[2]) || (supplementBase !== null && request.method === 'POST');
     const createsChat = chatHome !== null && !chatHome[1];
@@ -126,7 +129,7 @@ export function createHandler(deps: {
       'X-Content-Type-Options': 'nosniff',
       'X-Request-Id': requestId,
     });
-    if (privacy || search || directory || regions || lookup || chatHome || funding || snapshotService || upload || supplementBase || supplementRun || run?.[3] === 'result' || run?.[3] === 'evidence' || conversation || saveReport || savedReport) {
+    if (privacy || search || directory || regions || lookup || recommendations || chatHome || funding || snapshotService || upload || supplementBase || supplementRun || run?.[3] === 'result' || run?.[3] === 'evidence' || conversation || saveReport || savedReport) {
       headers.set('Cache-Control', 'private, no-store');
       headers.set('Vary', 'Authorization, Origin');
       headers.set('Vercel-CDN-Cache-Control', 'no-store');
@@ -156,7 +159,7 @@ export function createHandler(deps: {
         return respond({ error: 'configuration_unavailable', requestId }, 503);
       }
     }
-    if (!privacy && !upload && !run && !supplementBase && !supplementRun && !conversation && !saveReport && !savedReport && !search && !directory && !regions && !lookup && !chatHome && !funding && !snapshotService && !['/api/v1/me','/api/ready'].includes(path)) return respond({ error: 'not_found', requestId }, 404);
+    if (!privacy && !upload && !run && !supplementBase && !supplementRun && !conversation && !saveReport && !savedReport && !search && !directory && !regions && !lookup && !recommendations && !chatHome && !funding && !snapshotService && !['/api/v1/me','/api/ready'].includes(path)) return respond({ error: 'not_found', requestId }, 404);
 
     const authorization = request.headers.get('authorization');
     const match = authorization?.match(/^Bearer ([^\s]+)$/i);
@@ -230,6 +233,15 @@ export function createHandler(deps: {
           },
           { chatHome: backend.chatHome, getNoticeSearchIndex: backend.getNoticeSearchIndex, asOf },
         );
+      }
+      if (recommendations) {
+        if (url.search) throw new ApiError('invalid_directory_input');
+        if (!backend.readSearchProfile) throw new Error('backend_unavailable');
+        const conditions = readRecommendationConditions(await backend.readSearchProfile(request.signal));
+        if (!conditions) return respond(emptyRecommendations(), 200);
+        const index = await backend.getNoticeSearchIndex(request.signal, 'directory');
+        if (index === null) throw new ApiError('search_index_not_ready');
+        return respond(evaluateHomeRecommendations(index, conditions, koreaDate.format(deps.now?.() ?? new Date())), 200);
       }
       if (directory || search || regions || lookup) {
         const readPublishedIndex = async () => {

@@ -185,6 +185,19 @@ class NoticeSearchIndexTests(unittest.TestCase):
         for address, expected in cases.items():
             with self.subTest(address=address):
                 self.assertEqual(regions.match(address_tokens(address)), expected)
+        for address, expected in {
+            '서울 합성구 가람동 1': '1199110100',
+            '경기도 분할시 유일동 12-3번지 일원': '4189110100',
+            '경기 분할시 실험읍 가리 100': '4189225000',
+            '경기도 분할시 첫째구 중복동 1': '4189110200',
+            '경기도 분할시 중복동 1': None,
+            '경기도 분할시 둘째구 폐지동 1': None,
+            '세종 예시동 1': '3611010100',
+        }.items():
+            with self.subTest(address=address):
+                tokens = address_tokens(address)
+                district, _ = regions.match(tokens)
+                self.assertEqual(regions.locality(tokens, district), expected)
 
     def test_address_region_is_display_only_for_unverified_notices(self):
         verified = endpoint_row()

@@ -2,9 +2,10 @@ import * as api from './client.js';
 import { badge, errorText, esc, icon, won } from './display.js';
 import { amountInput } from './planning-fields.js';
 import { parseSharedProfileMessage } from './profile-language.js';
+import { renderProfileRegionCards } from './profile-regions.js';
+import { isSharedProfileConfigured, profileRegionCode, salePriceBudget } from './profile-settings.js';
 
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const REGION_CODE_RE = /^\d{5}$/;
 const MONTH_RE = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/;
 const ANY_BUDGET_RE = /^(?:0|[1-9]\d*)$/;
 const NEW_BUDGET_MAX_DIGITS = 20;
@@ -12,13 +13,11 @@ const AREA_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
 // Q-53: 희망 면적은 주거전용면적 평형(정수 ㎡형)이다. 이전 공급면적 키는 읽기와 해제(null)에만 쓴다.
 const PUBLIC_KEYS = [
   'region_codes',
-  'budget_max_won',
+  'sale_price_budget_max_won',
   'exclusive_area_class_min',
   'exclusive_area_class_max',
   'supply_area_min_m2',
   'supply_area_max_m2',
-  'move_in_start_month',
-  'move_in_end_month',
 ];
 const AREA_CLASS_RE = /^[1-9]\d{0,2}$/;
 const PUBLIC_KEY_SET = new Set(PUBLIC_KEYS);
@@ -93,8 +92,8 @@ function readStoredConditions(raw) {
   const regions =
     Array.isArray(c.region_codes) &&
     c.region_codes.length > 0 &&
-    c.region_codes.every((code) => typeof code === 'string' && REGION_CODE_RE.test(code))
-      ? [...new Set(c.region_codes)]
+    c.region_codes.every((code) => typeof code === 'string' && profileRegionCode.test(code))
+      ? [...new Set(c.region_codes)].sort()
       : null;
   const budget =
     typeof c.budget_max_won === 'string' && ANY_BUDGET_RE.test(c.budget_max_won)
@@ -111,23 +110,15 @@ function readStoredConditions(raw) {
     c.supply_area_max_m2 != null && exactArea(String(c.supply_area_max_m2))
       ? String(c.supply_area_max_m2)
       : null;
-  const moveStart =
-    typeof c.move_in_start_month === 'string' && MONTH_RE.test(c.move_in_start_month)
-      ? c.move_in_start_month
-      : null;
-  const moveEnd =
-    typeof c.move_in_end_month === 'string' && MONTH_RE.test(c.move_in_end_month)
-      ? c.move_in_end_month
-      : null;
   return {
     region_codes: regions,
     budget_max_won: budget,
+    sale_price_budget_max_won: typeof c.sale_price_budget_max_won === 'string' && salePriceBudget.test(c.sale_price_budget_max_won)
+      ? c.sale_price_budget_max_won : null,
     exclusive_area_class_min: classMin,
     exclusive_area_class_max: classMax,
     supply_area_min_m2: areaMin,
     supply_area_max_m2: areaMax,
-    move_in_start_month: moveStart,
-    move_in_end_month: moveEnd,
   };
 }
 
@@ -146,15 +137,14 @@ function sanitizeDraftPatch(rawPatch) {
         !Array.isArray(value) ||
         value.length < 1 ||
         value.length > MAX_REGIONS ||
-        !value.every((code) => typeof code === 'string' && REGION_CODE_RE.test(code))
+        !value.every((code) => typeof code === 'string' && profileRegionCode.test(code))
       )
         return null;
       const distinct = [...new Set(value)];
       if (distinct.length !== value.length) return null;
       clean[key] = distinct;
-    } else if (key === 'budget_max_won') {
-      if (typeof value !== 'string' || !ANY_BUDGET_RE.test(value) || value.length > NEW_BUDGET_MAX_DIGITS)
-        return null;
+    } else if (key === 'sale_price_budget_max_won') {
+      if (typeof value !== 'string' || !salePriceBudget.test(value)) return null;
       clean[key] = value;
     } else if (key === 'exclusive_area_class_min' || key === 'exclusive_area_class_max') {
       if (!isAreaClass(value)) return null;
@@ -162,9 +152,6 @@ function sanitizeDraftPatch(rawPatch) {
     } else if (key === 'supply_area_min_m2' || key === 'supply_area_max_m2') {
       // 이전 기준 공급면적은 새 값으로 저장하지 않는다(해제만 허용).
       return null;
-    } else if (key === 'move_in_start_month' || key === 'move_in_end_month') {
-      if (typeof value !== 'string' || !MONTH_RE.test(value)) return null;
-      clean[key] = value;
     }
   }
   const hasClassMin = Object.hasOwn(clean, 'exclusive_area_class_min');
@@ -177,15 +164,6 @@ function sanitizeDraftPatch(rawPatch) {
     if (minVal !== null && minVal > maxVal) return null;
   }
   if (Object.hasOwn(clean, 'supply_area_min_m2') !== Object.hasOwn(clean, 'supply_area_max_m2')) return null;
-  const hasMoveStart = Object.hasOwn(clean, 'move_in_start_month');
-  const hasMoveEnd = Object.hasOwn(clean, 'move_in_end_month');
-  if (hasMoveStart !== hasMoveEnd) return null;
-  if (hasMoveStart) {
-    const startVal = clean.move_in_start_month;
-    const endVal = clean.move_in_end_month;
-    if ((startVal === null) !== (endVal === null)) return null;
-    if (startVal !== null && startVal > endVal) return null;
-  }
   return Object.keys(clean).length ? clean : null;
 }
 
@@ -256,18 +234,14 @@ function buildDiffRows(previous, patch, regionMap) {
     rows.push({ field: '희망 지역', from: fromVal, to: toVal, clearing: next.region_codes === null });
   }
 
-  if (Object.hasOwn(next, 'budget_max_won')) {
-    const fromVal =
-      typeof prev.budget_max_won === 'string' && ANY_BUDGET_RE.test(prev.budget_max_won)
-        ? formatWonExact(prev.budget_max_won)
-        : '미설정';
-    const toVal =
-      next.budget_max_won === null
-        ? '설정 해제'
-        : typeof next.budget_max_won === 'string' && ANY_BUDGET_RE.test(next.budget_max_won)
-          ? formatWonExact(next.budget_max_won)
-          : String(next.budget_max_won);
-    rows.push({ field: '최대 구매 예산', from: fromVal, to: toVal, clearing: next.budget_max_won === null });
+  for (const [key, label] of [
+    ['sale_price_budget_max_won', '분양가 예산 (옵션 제외)'],
+    ['budget_max_won', '이전 구매 예산 (필수 옵션 포함)'],
+  ]) {
+    if (!Object.hasOwn(next, key)) continue;
+    const fromVal = typeof prev[key] === 'string' ? formatWonExact(prev[key]) : '미설정';
+    const toVal = next[key] === null ? '설정 해제' : formatWonExact(next[key]);
+    rows.push({ field: label, from: fromVal, to: toVal, clearing: next[key] === null });
   }
 
   const hasClassMin = Object.hasOwn(next, 'exclusive_area_class_min');
@@ -510,13 +484,12 @@ function blank() {
     // 직접 수정 폼 펼침 상태와 작성 중 초안 상태 (리렌더에도 유지)
     editOpen: false,
     formCodes: [],
-    formRegionInput: '',
+    browsingProvince: null,
+    browsingMunicipality: null,
     formBudget: '',
     formAreaMin: '',
     formAreaMax: '',
     formClearLegacyArea: false,
-    formMoveInStart: '',
-    formMoveInEnd: '',
     formReason: '',
     formEdited: false,
     formError: '',
@@ -530,6 +503,10 @@ function blank() {
     draftParseState: null, // null | { kind: 'ordinary' } | { kind: 'error', message } | { kind: 'parsed', patch, reason }
     draftSubmitting: false,
     draftRetry: null,
+    destinationDraft: '',
+    destinationReview: null,
+    destinationBusy: false,
+    destinationError: '',
     // 결정 상태
     decidingId: null,
     decidingAction: null,
@@ -538,16 +515,23 @@ function blank() {
   };
 }
 
-export function createProfilePage({ root, render, announce = () => {}, user }) {
+export function createProfilePage({ root, render, announce = () => {}, user, onProfileChanged = () => {} }) {
   let s = blank();
   let generation = 0;
   let profileController = null;
+  let regionController = null;
   let moreController = null;
   let proposeController = null;
   let decideController = null;
 
+  function profileMutationInFlight() {
+    return s.formSubmitting || s.draftSubmitting || s.destinationBusy || Boolean(s.decidingId);
+  }
+
   function abortAll() {
     profileController?.abort();
+    regionController?.abort();
+    regionController = null;
     moreController?.abort();
     proposeController?.abort();
     decideController?.abort();
@@ -567,7 +551,12 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       if (focusSelector) root.querySelector(focusSelector)?.focus({ preventScroll: true });
       return;
     }
+    const regionScroll = new Map(Array.from(slot.querySelectorAll('[data-region-scroll-key]'),
+      node => [node.dataset.regionScrollKey, node.scrollTop]));
     slot.innerHTML = innerView();
+    for (const node of slot.querySelectorAll('[data-region-scroll-key]')) {
+      node.scrollTop = regionScroll.get(node.dataset.regionScrollKey) ?? 0;
+    }
     if (focusSelector) {
       slot.querySelector(focusSelector)?.focus({ preventScroll: true });
     }
@@ -580,14 +569,14 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
   function hydrateFormFromProfile(conditions) {
     const c = readStoredConditions(conditions);
     s.formCodes = c.region_codes ? c.region_codes.slice() : [];
-    s.formRegionInput = '';
-    s.formBudget = c.budget_max_won ?? '';
+    const firstRegion = s.formCodes[0] ?? '';
+    s.browsingProvince = firstRegion.slice(0, 2) || null;
+    s.browsingMunicipality = firstRegion.slice(0, 5).length === 5 ? firstRegion.slice(0, 5) : null;
+    s.formBudget = c.sale_price_budget_max_won ?? '';
     // 평형 입력란은 전용 평형 저장값만 채운다. 이전 공급면적 값은 옮기지 않는다.
     s.formAreaMin = c.exclusive_area_class_min !== null ? String(c.exclusive_area_class_min) : '';
     s.formAreaMax = c.exclusive_area_class_max !== null ? String(c.exclusive_area_class_max) : '';
     s.formClearLegacyArea = false;
-    s.formMoveInStart = c.move_in_start_month ?? '';
-    s.formMoveInEnd = c.move_in_end_month ?? '';
     s.formReason = '';
     s.formEdited = false;
     s.formError = '';
@@ -603,13 +592,13 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       s.formCodes.some((code, idx) => code !== savedCodes[idx]);
 
     const budgetRaw = s.formBudget.trim();
-    const budgetSameLegacy = budgetRaw === (saved.budget_max_won ?? '');
+    const budgetMatchesSaved = budgetRaw === (saved.sale_price_budget_max_won ?? '');
     const budgetNorm = budgetRaw ? amountInput(budgetRaw, NEW_BUDGET_MAX_DIGITS) : null;
-    const budgetChanged = budgetSameLegacy
+    const budgetChanged = budgetMatchesSaved
       ? false
       : budgetRaw
-        ? budgetNorm !== saved.budget_max_won
-        : saved.budget_max_won !== null;
+        ? budgetNorm !== saved.sale_price_budget_max_won
+        : saved.sale_price_budget_max_won !== null;
 
     const areaMin = s.formAreaMin.trim();
     const areaMax = s.formAreaMax.trim();
@@ -618,16 +607,10 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       areaMax !== (saved.exclusive_area_class_max !== null ? String(saved.exclusive_area_class_max) : '') ||
       Boolean(s.formClearLegacyArea);
 
-    const moveStart = s.formMoveInStart.trim();
-    const moveEnd = s.formMoveInEnd.trim();
-    const moveChanged =
-      moveStart !== (saved.move_in_start_month ?? '') || moveEnd !== (saved.move_in_end_month ?? '');
-
     const groups = {
       region: regionChanged ? (s.formCodes.length === 0 ? 'clear' : 'change') : null,
       budget: budgetChanged ? (!budgetRaw ? 'clear' : 'change') : null,
       area: areaChanged ? (!areaMin && !areaMax ? 'clear' : 'change') : null,
-      moveIn: moveChanged ? (!moveStart && !moveEnd ? 'clear' : 'change') : null,
     };
     const dirtyCount = Object.values(groups).filter(Boolean).length;
     return { dirtyCount, groups };
@@ -644,14 +627,14 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       badgeEl.className = 'badge ' + (dirtyCount > 0 ? 'upcoming' : 'closed');
     }
     const resetBtn = slot.querySelector('[data-profile="reset-form"]');
-    if (resetBtn) resetBtn.disabled = s.formSubmitting || dirtyCount === 0;
+    if (resetBtn) resetBtn.disabled = profileMutationInFlight() || dirtyCount === 0;
     const budgetPreview = slot.querySelector('#profile-budget-preview');
     if (budgetPreview) {
       const raw = s.formBudget.trim();
       const digits = raw ? amountInput(raw, NEW_BUDGET_MAX_DIGITS) : null;
       budgetPreview.textContent = !raw
         ? '비워 두면 기존 예산을 해제합니다.'
-        : raw === saved.budget_max_won && ANY_BUDGET_RE.test(raw)
+        : raw === saved.sale_price_budget_max_won && ANY_BUDGET_RE.test(raw)
           ? formatWonExact(raw)
           : digits !== null
             ? formatWonExact(digits)
@@ -712,7 +695,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (!silent) syncView();
   }
 
-  async function loadProfile({ preserveForm = false, silent = false } = {}) {
+  async function loadProfile({ preserveForm = false, preserveDestination = false, silent = false } = {}) {
     const owner = user()?.id;
     if (!owner || !s.active || owner !== s.ownerId) return;
     const token = generation;
@@ -725,20 +708,11 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     try {
       const data = await api.readSharedProfile(controller.signal, null);
       if (token !== generation || profileController !== controller || user()?.id !== owner) return;
-      s.profile = {
-        revision: data.revision,
-        updatedAt: data.updatedAt,
-        conditions: readStoredConditions(data.conditions),
-        destination: data.destination,
-      };
-      s.proposals = data.proposals.slice();
-      s.nextCursor = data.nextCursor;
-      s.seenCursors = new Set();
-      s.loadMoreError = null;
+      const firstLoad = !s.profile;
+      applyProfileSnapshot(data, { preserveForm: preserveForm && s.formEdited });
+      if (firstLoad && !isSharedProfileConfigured(data)) s.editOpen = true;
+      if (!preserveDestination && !s.destinationReview) s.destinationDraft = data.destination ?? '';
       s.loadError = null;
-      if (!preserveForm || !s.formEdited) {
-        hydrateFormFromProfile(s.profile.conditions);
-      }
     } catch (error) {
       if (token !== generation || profileController !== controller || user()?.id !== owner) return;
       if (controller.signal.aborted || error?.name === 'AbortError') return;
@@ -756,32 +730,24 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     const owner = user()?.id;
     if (!owner || !s.active || owner !== s.ownerId) return;
     const token = generation;
+    regionController?.abort();
+    const controller = new AbortController();
+    regionController = controller;
     s.regionsLoading = true;
     s.regionsError = null;
     if (!silent) syncView();
     try {
-      const data = await api.listSearchRegions();
-      if (token !== generation || user()?.id !== owner) return;
-      if (
-        !data ||
-        data.contractVersion !== 'notice-regions/v1' ||
-        data.dataOrigin !== 'collected' ||
-        !Array.isArray(data.regions)
-      ) {
-        throw Object.assign(new Error('profile_regions_unavailable'), {
-          code: 'profile_regions_unavailable',
-        });
-      }
-      s.regions = data.regions.filter(
-        (r) => r && typeof r.code === 'string' && REGION_CODE_RE.test(r.code) && typeof r.name === 'string',
-      );
+      const regions = await api.listProfileRegions(controller.signal);
+      if (token !== generation || regionController !== controller || user()?.id !== owner) return;
+      s.regions = regions;
       s.regionsError = null;
     } catch (error) {
-      if (token !== generation || user()?.id !== owner) return;
+      if (token !== generation || regionController !== controller || user()?.id !== owner) return;
       s.regions = [];
       s.regionsError = error;
     } finally {
-      if (token === generation) {
+      if (token === generation && regionController === controller) {
+        regionController = null;
         s.regionsLoading = false;
         if (s.draftAutoParse && s.draftMessage.trim()) {
           s.draftAutoParse = false;
@@ -821,36 +787,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     syncView();
   }
 
-  function addRegionFromInput() {
-    if (s.regionsError || s.regionsLoading) {
-      s.formError = '공식 지역 목록을 불러온 뒤 지역을 추가할 수 있습니다.';
-      return false;
-    }
-    const term = s.formRegionInput.trim();
-    if (!term) {
-      s.formError = '추가할 시·군·구 이름이나 5자리 공식 코드를 입력하세요.';
-      return false;
-    }
-    const found = s.regions.filter(
-      (r) => r.code === term || r.name === term || (term && r.name.split(' ').at(-1) === term),
-    );
-    if (found.length !== 1) {
-      s.formError = '목록에서 시·군·구 전체 이름이나 5자리 공식 코드 하나를 선택해 주세요.';
-      return false;
-    }
-    if (!s.formCodes.includes(found[0].code)) {
-      if (s.formCodes.length >= MAX_REGIONS) {
-        s.formError = `희망 지역은 최대 ${MAX_REGIONS}개까지 선택할 수 있습니다.`;
-        return false;
-      }
-      s.formCodes = [...s.formCodes, found[0].code];
-      s.formEdited = true;
-    }
-    s.formRegionInput = '';
-    s.formError = '';
-    return true;
-  }
-
   function buildFormPatch() {
     if (!s.profile) throw new Error('저장된 프로필을 먼저 불러와 주세요.');
     const saved = readStoredConditions(s.profile.conditions);
@@ -862,8 +798,8 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (distinctCodes.length > MAX_REGIONS) {
       throw new Error(`희망 지역은 최대 ${MAX_REGIONS}개까지 선택할 수 있습니다.`);
     }
-    if (!distinctCodes.every((code) => REGION_CODE_RE.test(code))) {
-      throw new Error('희망 지역 코드는 5자리 숫자여야 합니다.');
+    if (!distinctCodes.every((code) => profileRegionCode.test(code))) {
+      throw new Error('희망 지역의 법정동 코드를 확인해 주세요.');
     }
     const regionChanged =
       distinctCodes.length !== savedCodes.length ||
@@ -872,17 +808,17 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       patch.region_codes = distinctCodes.length ? distinctCodes : null;
     }
 
-    // 2. 최대 구매 예산 (기존 긴 유효 예산을 건드리지 않았으면 그대로 보존)
+    // 2. 옵션을 제외한 분양가 상한 (원)
     const budgetRaw = s.formBudget.trim();
-    if (budgetRaw !== (saved.budget_max_won ?? '')) {
+    if (budgetRaw !== (saved.sale_price_budget_max_won ?? '')) {
       if (!budgetRaw) {
-        if (saved.budget_max_won !== null) patch.budget_max_won = null;
+        if (saved.sale_price_budget_max_won !== null) patch.sale_price_budget_max_won = null;
       } else {
         const digits = amountInput(budgetRaw, NEW_BUDGET_MAX_DIGITS);
         if (digits === null) {
-          throw new Error('최대 구매 예산은 20자리 이하의 원 단위 정수로 입력해 주세요.');
+          throw new Error('분양가 예산은 20자리 이하의 원 단위 정수로 입력해 주세요.');
         }
-        if (digits !== saved.budget_max_won) patch.budget_max_won = digits;
+        if (digits !== saved.sale_price_budget_max_won) patch.sale_price_budget_max_won = digits;
       }
     }
 
@@ -916,29 +852,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       patch.supply_area_max_m2 = null;
     }
 
-    // 4. 희망 입주월 (한쪽만 저장된 기존 값을 건드리지 않았으면 그대로 보존, 수정 시 양쪽 함께 제출)
-    const startStr = s.formMoveInStart.trim();
-    const endStr = s.formMoveInEnd.trim();
-    const moveTouched =
-      startStr !== (saved.move_in_start_month ?? '') || endStr !== (saved.move_in_end_month ?? '');
-    if (moveTouched) {
-      if (!startStr && !endStr) {
-        if (saved.move_in_start_month !== null || saved.move_in_end_month !== null) {
-          patch.move_in_start_month = null;
-          patch.move_in_end_month = null;
-        }
-      } else {
-        if (!startStr || !endStr) {
-          throw new Error('입주 예정월은 시작월과 종료월을 함께 입력하거나 둘 다 비워 해제해 주세요.');
-        }
-        if (!MONTH_RE.test(startStr) || !MONTH_RE.test(endStr) || startStr > endStr) {
-          throw new Error('입주 시작월과 종료월을 YYYY-MM 형식으로 순서대로 입력해 주세요.');
-        }
-        patch.move_in_start_month = startStr;
-        patch.move_in_end_month = endStr;
-      }
-    }
-
     if (!Object.keys(patch).length) {
       throw new Error('저장된 공유 프로필과 바뀐 항목이 없습니다.');
     }
@@ -963,12 +876,13 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     s.seenCursors = new Set();
     s.loadMoreError = null;
     if (!preserveForm) hydrateFormFromProfile(s.profile.conditions);
+    onProfileChanged(data);
   }
 
   async function submitProposal({ source, patch, reason, scope = null }) {
     const owner = user()?.id;
     if (!owner || !s.active || owner !== s.ownerId || !s.profile) return;
-    if (s.formSubmitting || s.draftSubmitting || s.decidingId) return;
+    if (profileMutationInFlight()) return;
 
     const cleanPatch = sanitizeDraftPatch(patch);
     if (!cleanPatch) {
@@ -1066,7 +980,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
   async function decide(changeId, decision) {
     const owner = user()?.id;
     if (!owner || !s.active || owner !== s.ownerId || !s.profile) return;
-    if (s.decidingId || s.formSubmitting || s.draftSubmitting) return;
+    if (profileMutationInFlight()) return;
     if (!UUID_RE.test(changeId) || !['approve', 'reject', 'cancel'].includes(decision)) return;
     const target = s.proposals.find((p) => p.id === changeId && p.status === 'pending');
     if (!target) return;
@@ -1169,13 +1083,13 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     const parsed = s.draftParseState;
     const saved = s.profile ? readStoredConditions(s.profile.conditions) : null;
     const hasMessage = Boolean(s.draftMessage.trim());
-    const busy = s.draftSubmitting || s.formSubmitting || Boolean(s.decidingId);
+    const busy = profileMutationInFlight();
 
     let parseOutput = '';
     if (s.draftAutoParse && s.regionsLoading) {
       parseOutput = `<p class="profile-draft-status" role="status">${icon('loader-circle', 'spin')}공식 지역 목록을 불러와 초안을 해석하고 있습니다.</p>`;
     } else if (parsed?.kind === 'ordinary') {
-      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 공유 프로필 변경 요청을 찾지 못했습니다. 희망 지역·최대 예산·희망 평형(전용 ㎡형)·입주 예정월 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
+      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 공유 프로필 변경 요청을 찾지 못했습니다. 희망 지역·분양가 예산·희망 평형(전용 ㎡형) 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
     } else if (parsed?.kind === 'error') {
       parseOutput = `<div class="profile-inline-error" role="alert">${icon('triangle-alert')}<div><p>${esc(parsed.message)}</p></div></div>`;
     } else if (parsed?.kind === 'parsed' && saved) {
@@ -1223,7 +1137,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
         <label for="profile-draft-message">변경 요청 문장</label>
         <textarea id="profile-draft-message" name="draftMessage" rows="2" placeholder="예: 공유 프로필 희망 지역 서울특별시 성동구, 예산 8억으로 바꿔줘"${busy ? ' readonly' : ''}>${esc(s.draftMessage)}</textarea>
         <div class="profile-draft-bar">
-          <span class="field-help">보유 자금·전용면적·출퇴근 목적지 변경은 지원하지 않습니다.</span>
+          <span class="field-help">출퇴근 목적지는 프로필의 주소 입력란에서 수정할 수 있습니다.</span>
           <div class="profile-draft-bar-actions">
             ${hasMessage ? `<button type="button" class="text-button" data-profile="clear-draft"${busy ? ' disabled' : ''}>비우기</button>` : ''}
             <button type="submit" class="action secondary compact" data-profile="parse-draft"${busy || s.regionsLoading ? ' disabled' : ''}>${icon('sliders-horizontal')}초안 해석</button>
@@ -1237,7 +1151,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
   function renderPendingSection(pendingList, regionMap) {
     if (!pendingList.length) return '';
     const rev = s.profile.revision;
-    const locked = Boolean(s.decidingId) || s.formSubmitting || s.draftSubmitting;
+    const locked = profileMutationInFlight();
     const cards = pendingList
       .map((p) =>
         renderProfileChangeCard(p, {
@@ -1265,16 +1179,13 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     const c = readStoredConditions(s.profile.conditions);
     const { dirtyCount } = computeFormDiffMeta();
     const hasRegions = Boolean(c.region_codes?.length);
-    const hasBudget = c.budget_max_won !== null;
+    const checkSavedRegion = !s.regionsLoading && !s.regionsError && c.region_codes?.some(code => !regionMap.has(code));
+    const hasBudget = c.sale_price_budget_max_won !== null;
     const hasAreaMin = c.exclusive_area_class_min !== null;
     const hasAreaMax = c.exclusive_area_class_max !== null;
     const hasAnyArea = hasAreaMin || hasAreaMax;
     const areaPartial = hasAreaMin !== hasAreaMax;
     const legacyArea = Boolean(c.supply_area_min_m2 || c.supply_area_max_m2);
-    const hasMoveStart = Boolean(c.move_in_start_month);
-    const hasMoveEnd = Boolean(c.move_in_end_month);
-    const hasAnyMove = hasMoveStart || hasMoveEnd;
-    const movePartial = hasMoveStart !== hasMoveEnd;
 
     const editLabel = s.editOpen
       ? '수정 닫기'
@@ -1286,7 +1197,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       <div class="profile-card-head">
         <div>
           <h2 id="profile-saved-heading">탐색 조건</h2>
-          <p class="profile-card-sub">다음 맞춤 검색에 쓰이는 확인된 조건입니다.</p>
+          <p class="profile-card-sub">맞춤 추천에 사용하는 탐색 조건입니다.</p>
         </div>
         <div class="profile-head-controls">
           <button type="button" class="action secondary compact" data-profile="toggle-edit" aria-expanded="${s.editOpen}" aria-controls="profile-edit-panel">${icon('sliders-horizontal')}${esc(editLabel)}</button>
@@ -1297,15 +1208,17 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           <dt>희망 지역</dt>
           <dd>
             <strong class="${hasRegions ? '' : 'is-empty'}">${hasRegions ? esc(formatRegionList(c.region_codes, regionMap)) : '—'}</strong>
-            ${hasRegions && s.regionsError ? '<small>공식 지역명을 불러오지 못해 5자리 코드로 표시합니다.</small>' : ''}
+            ${hasRegions && s.regionsError ? '<small>공식 지역명을 불러오지 못해 코드로 표시합니다.</small>' : ''}
+            ${checkSavedRegion ? '<small>현재 목록에서 확인되지 않는 지역 코드가 있습니다. 희망 지역을 확인해 주세요.</small>' : ''}
           </dd>
           <span class="profile-row-badge">${hasRegions ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
         <div class="profile-saved-row">
-          <dt>최대 구매 예산</dt>
+          <dt>분양가 예산 (옵션 제외)</dt>
           <dd>
-            <strong class="num${hasBudget ? '' : ' is-empty'}">${hasBudget ? esc(formatWonExact(c.budget_max_won)) : '—'}</strong>
-            <small>분양가 + 필수 옵션 호실 소계 상한</small>
+            <strong class="num${hasBudget ? '' : ' is-empty'}">${hasBudget ? esc(formatWonExact(c.sale_price_budget_max_won)) : '—'}</strong>
+            <small>옵션을 제외한 분양가의 상한</small>
+            ${!hasBudget && c.budget_max_won !== null ? `<small>이전 구매 예산 ${esc(formatWonExact(c.budget_max_won))}이 있습니다. 분양가 예산을 확인해 주세요.</small>` : ''}
           </dd>
           <span class="profile-row-badge">${hasBudget ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
@@ -1318,14 +1231,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           </dd>
           <span class="profile-row-badge">${areaPartial ? badge('partial', 'triangle-alert', '한쪽만 저장됨 · 범위 확인') : legacyArea && !hasAnyArea ? badge('partial', 'triangle-alert', '이전 기준 · 다시 입력') : hasAnyArea ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
-        <div class="profile-saved-row">
-          <dt>희망 입주월</dt>
-          <dd>
-            <strong class="num${hasAnyMove ? '' : ' is-empty'}">${hasAnyMove ? esc(formatMoveInDisplay(c.move_in_start_month, c.move_in_end_month)) : '—'}</strong>
-            <small>${movePartial ? '한쪽 값만 저장되어 있습니다. 직접 수정에서 양쪽을 채우거나 둘 다 비울 수 있습니다.' : '공식 입주 예정월 범위 기준'}</small>
-          </dd>
-          <span class="profile-row-badge">${movePartial ? badge('partial', 'triangle-alert', '한쪽만 저장됨 · 범위 확인') : hasAnyMove ? '' : badge('unknown', 'circle-help', '미설정')}</span>
-        </div>
       </dl>
       <p class="profile-scope-notice">${icon('info')}<span>보유 현금·추가 자금 등 상세 자금은 공유 프로필에 넣지 않고 각 분석의 호실 자금표에 따로 저장합니다.</span></p>
     </section>`;
@@ -1335,12 +1240,12 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (!s.editOpen) return '';
     const saved = readStoredConditions(s.profile.conditions);
     const { dirtyCount, groups } = computeFormDiffMeta();
-    const busy = s.formSubmitting || s.draftSubmitting || Boolean(s.decidingId);
+    const busy = profileMutationInFlight();
     const rawBudget = s.formBudget.trim();
     const budgetDigits = rawBudget ? amountInput(rawBudget, NEW_BUDGET_MAX_DIGITS) : null;
     const budgetHint = !rawBudget
       ? '비워 두면 기존 예산을 해제합니다.'
-      : rawBudget === saved.budget_max_won && ANY_BUDGET_RE.test(rawBudget)
+      : rawBudget === saved.sale_price_budget_max_won && ANY_BUDGET_RE.test(rawBudget)
         ? formatWonExact(rawBudget)
         : budgetDigits !== null
           ? formatWonExact(budgetDigits)
@@ -1348,7 +1253,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
 
     const areaPartial = (saved.exclusive_area_class_min !== null) !== (saved.exclusive_area_class_max !== null);
     const legacyArea = Boolean(saved.supply_area_min_m2 || saved.supply_area_max_m2);
-    const movePartial = Boolean(saved.move_in_start_month) !== Boolean(saved.move_in_end_month);
     const reasonLen = codePointLength(s.formReason.trim());
 
     const groupStatusTag = (kind) =>
@@ -1375,34 +1279,26 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       <form id="profile-edit-form" class="profile-edit-form" novalidate>
         <div class="profile-field-group">
           <div class="profile-field-head">
-            <label for="profile-region-input">희망 지역 (시·군·구, 최대 50곳) ${groupStatusTag(groups.region)}</label>
+            <strong>희망 지역 ${groupStatusTag(groups.region)}</strong>
             ${s.formCodes.length ? `<button type="button" class="text-action" data-profile="clear-regions"${busy ? ' disabled' : ''}>희망 지역 비우기</button>` : ''}
           </div>
-          ${
-            s.regionsError
-              ? `<div class="profile-region-warn" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(s.regionsError))} 예산·희망 평형·입주 예정월 변경안은 그대로 제안할 수 있습니다.</p><button type="button" class="text-action" data-profile="retry-regions"${s.regionsLoading ? ' disabled' : ''}>${icon('refresh-cw')}지역 목록 다시 불러오기</button></div></div>`
-              : ''
-          }
-          <div class="input-action">
-            <input id="profile-region-input" name="formRegionInput" list="profile-region-options" value="${esc(s.formRegionInput)}" placeholder="${s.regionsLoading ? '공식 지역 목록을 불러오는 중...' : s.regionsError ? '지역 목록 확인 후 추가 가능' : '시·군·구 이름 또는 5자리 코드'}" autocomplete="off"${busy || s.regionsLoading || Boolean(s.regionsError) ? ' disabled' : ''}>
-            <button type="button" class="action secondary compact" data-profile="add-region"${busy || s.regionsLoading || Boolean(s.regionsError) ? ' disabled' : ''}>추가</button>
-          </div>
-          <datalist id="profile-region-options">${s.regions
-            .filter((r) => !s.formCodes.includes(r.code))
-            .map((r) => `<option value="${esc(r.name)}">${esc(r.code)}</option>`)
-            .join('')}</datalist>
+          ${s.regionsError
+            ? `<div class="profile-region-warn" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(s.regionsError))}</p><button type="button" class="text-action" data-profile="retry-regions">${icon('refresh-cw')}지역 목록 다시 불러오기</button></div></div>`
+            : s.regionsLoading
+              ? '<p class="field-help" role="status">공식 지역 목록을 불러오고 있습니다.</p>'
+              : renderProfileRegionCards(s.regions, s.browsingProvince, s.browsingMunicipality, s.formCodes, busy)}
           <div class="region-chips" aria-label="선택한 희망 지역">${s.formCodes
             .map(
               (code) =>
                 `<button type="button" data-profile="remove-region" data-code="${esc(code)}" aria-label="${esc(regionMap.get(code) || code)} 제외"${busy ? ' disabled' : ''}>${esc(regionMap.get(code) || `코드 ${code}`)} ${icon('x')}</button>`,
             )
             .join('')}</div>
-          <p class="field-help">선택됨 ${esc(s.formCodes.length)} / ${MAX_REGIONS}곳 · 모두 제외하면 희망 지역 설정을 해제합니다.</p>
+          <p class="field-help">선택됨 ${esc(s.formCodes.length)} / ${MAX_REGIONS}곳 · 이름을 눌러 하위 지역을 보고, +를 눌러 전체 범위를 선택합니다.</p>
         </div>
 
         <div class="profile-field-group">
           <div class="profile-field-head">
-            <label for="profile-budget">최대 구매 예산 (원) ${groupStatusTag(groups.budget)}</label>
+            <label for="profile-budget">분양가 예산 (옵션 제외) ${groupStatusTag(groups.budget)}</label>
             ${s.formBudget.trim() ? `<button type="button" class="text-action" data-profile="clear-budget"${busy ? ' disabled' : ''}>예산 비우기</button>` : ''}
           </div>
           <div class="unit-input">
@@ -1410,6 +1306,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
             <span>원</span>
           </div>
           <p id="profile-budget-preview" class="field-help num">${esc(budgetHint)}</p>
+          ${!saved.sale_price_budget_max_won && saved.budget_max_won && salePriceBudget.test(saved.budget_max_won) ? `<button type="button" class="text-action" data-profile="use-previous-budget"${busy ? ' disabled' : ''}>이전 구매 예산 ${esc(formatWonExact(saved.budget_max_won))}을 분양가 한도로 입력</button>` : ''}
         </div>
 
         <fieldset class="profile-field-group">
@@ -1428,23 +1325,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
             </label>
           </div>
           <p id="profile-area-help" class="field-help">주택형의 주거전용면적 정수부(평형)입니다. 예: 059.9314B는 59㎡형이며 양 끝 평형을 포함합니다. 공급면적은 결과에 부가 정보로 표시합니다.</p>
-        </fieldset>
-
-        <fieldset class="profile-field-group">
-          <div class="profile-field-head">
-            <legend>희망 입주월 (YYYY-MM) ${groupStatusTag(groups.moveIn)}</legend>
-            ${s.formMoveInStart.trim() || s.formMoveInEnd.trim() ? `<button type="button" class="text-action" data-profile="clear-move-in"${busy ? ' disabled' : ''}>입주월 모두 비우기</button>` : ''}
-          </div>
-          ${movePartial ? '<p class="profile-partial-hint">한쪽 값만 저장되어 있습니다. 다른 항목만 바꾸면 그대로 유지되며, 수정할 때는 양쪽을 채우거나 둘 다 비울 수 있습니다.</p>' : ''}
-          <div class="paired months">
-            <label for="profile-move-in-start">시작월
-              <input id="profile-move-in-start" name="formMoveInStart" type="month" placeholder="YYYY-MM" value="${esc(s.formMoveInStart)}" aria-describedby="profile-move-in-help"${busy ? ' readonly' : ''}>
-            </label>
-            <label for="profile-move-in-end">종료월
-              <input id="profile-move-in-end" name="formMoveInEnd" type="month" placeholder="YYYY-MM" value="${esc(s.formMoveInEnd)}" aria-describedby="profile-move-in-help"${busy ? ' readonly' : ''}>
-            </label>
-          </div>
-          <p id="profile-move-in-help" class="field-help">시작월과 종료월을 함께 입력하거나 둘 다 비워 해제합니다.</p>
         </fieldset>
 
         <div class="profile-field-group">
@@ -1479,19 +1359,18 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
 
   function renderDestinationCard() {
     const dest = s.profile?.destination ?? null;
-    const commuteHref = s.scope ? `#run/${s.scope.analysisId}/${s.scope.runId}/commute` : '#analyses';
-    const commuteLabel = s.scope ? '이 분석의 출퇴근 경로로 이동' : '내 분석에서 출퇴근 경로 열기';
+    const busy = profileMutationInFlight();
+    const review = s.destinationReview;
 
     return `<section class="panel profile-destination-card" aria-labelledby="profile-dest-heading">
       <div class="profile-card-head">
         <div class="profile-title-group">
           <span class="profile-avatar" aria-hidden="true">${icon('map-pin')}</span>
           <div>
-            <h2 id="profile-dest-heading">출퇴근 목적지</h2>
-            <p class="profile-card-sub">완료된 분석의 출퇴근 경로 탭에서 저장·해제합니다.</p>
+            <h2 id="profile-dest-heading">출퇴근 목적지 <small>(선택)</small></h2>
+            <p class="profile-card-sub">저장한 주소는 분석의 출퇴근 경로에서 불러옵니다.</p>
           </div>
         </div>
-        ${badge('closed', 'info', '읽기 전용')}
       </div>
       <div class="profile-dest-body">
         <div class="profile-dest-value">
@@ -1499,9 +1378,72 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           <strong class="${dest ? '' : 'is-empty'}">${dest ? esc(dest) : '—'}</strong>
           ${dest ? '' : badge('unknown', 'circle-help', '미설정')}
         </div>
-        <a class="action secondary compact" href="${esc(commuteHref)}">${esc(commuteLabel)} ${icon('arrow-right')}</a>
+        <form id="profile-destination-form" class="profile-destination-form">
+          <label for="profile-commute-destination">목적지 주소 또는 장소 이름</label>
+          <input id="profile-commute-destination" name="destination" value="${esc(s.destinationDraft)}"
+            placeholder="서울특별시 종로구 세종대로 175" maxlength="200" autocomplete="off"
+            aria-describedby="profile-destination-help"${busy || review ? ' readonly' : ''}>
+          <p id="profile-destination-help" class="field-help">경로 조회에는 도로명과 건물번호 또는 지번이 필요합니다.</p>
+          ${review ? `<div class="profile-destination-review" aria-label="출퇴근 목적지 변경 확인">
+            <dl><div><dt>현재</dt><dd>${esc(dest || '미설정')}</dd></div>
+            <div><dt>변경 후</dt><dd>${esc(review.value || '미설정')}</dd></div></dl>
+            <div class="profile-form-actions">
+              <button type="button" class="action secondary compact" data-profile="cancel-destination"${busy ? ' disabled' : ''}>취소</button>
+              <button type="button" class="action primary compact" data-profile="confirm-destination"${busy ? ' disabled' : ''}>${busy ? '저장 중' : '목적지 변경 저장'}</button>
+            </div>
+          </div>` : `<div class="profile-form-actions">
+            ${dest ? `<button type="button" class="text-action" data-profile="clear-destination"${busy ? ' disabled' : ''}>저장한 목적지 지우기</button>` : ''}
+            <button type="submit" class="action secondary compact"${busy ? ' disabled' : ''}>목적지 변경 확인</button>
+          </div>`}
+          ${s.destinationError ? `<p class="profile-inline-error" role="alert">${esc(s.destinationError)}</p>` : ''}
+        </form>
       </div>
     </section>`;
+  }
+
+  function reviewDestination(value) {
+    if (!s.profile || profileMutationInFlight() || s.destinationReview) return;
+    const candidate = value.trim();
+    if (codePointLength(candidate) > 200 || /[\u0000-\u001f\u007f]/u.test(candidate)) {
+      s.destinationError = '목적지 주소 또는 장소 이름을 200자 이하로 입력해 주세요.';
+    } else if ((candidate || null) === s.profile.destination) {
+      s.destinationError = '저장된 목적지와 같습니다.';
+    } else {
+      s.destinationReview = { value: candidate || null, revision: s.profile.revision };
+      s.destinationError = '';
+    }
+    syncView({ focusSelector: s.destinationReview ? '[data-profile="confirm-destination"]' : '#profile-commute-destination' });
+  }
+
+  async function saveDestination() {
+    const owner = user()?.id;
+    const review = s.destinationReview;
+    if (!owner || s.ownerId !== owner || !review || profileMutationInFlight()) return;
+    const token = generation;
+    s.destinationBusy = true;
+    s.destinationError = '';
+    syncView();
+    try {
+      await api.confirmDestination(owner, review.revision, review.value);
+      if (token !== generation || user()?.id !== owner) return;
+      s.destinationReview = null;
+      await loadProfile({ preserveForm: true, silent: true });
+      if (token !== generation || user()?.id !== owner) return;
+      s.banner = { tone: 'verified', text: review.value ? '출퇴근 목적지를 저장했습니다.' : '출퇴근 목적지를 지웠습니다.' };
+      announce(s.banner.text);
+    } catch (error) {
+      if (token !== generation || user()?.id !== owner) return;
+      s.destinationError = errorText(error);
+      if (error?.code === 'profile_changed') {
+        s.destinationReview = null;
+        await loadProfile({ preserveForm: true, preserveDestination: true, silent: true });
+      }
+    } finally {
+      if (token === generation && user()?.id === owner) {
+        s.destinationBusy = false;
+        syncView({ focusSelector: s.destinationReview ? '[data-profile="confirm-destination"]' : '#profile-commute-destination' });
+      }
+    }
   }
 
   function renderHistorySection(historyList, regionMap) {
@@ -1578,7 +1520,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
         <header class="section-header profile-header">
           <div class="profile-header-copy">
             <h1>공유 프로필</h1>
-            <p>희망 지역, 최대 구매 예산, 희망 평형(주거전용면적), 입주 예정월을 계정에 저장해 다음 맞춤 검색에 사용합니다.</p>
+            <p>희망 지역, 분양가 예산과 희망 평형을 저장하면 채팅 홈에서 맞춤 공고를 볼 수 있습니다.</p>
           </div>
         </header>
         <section class="empty-state profile-guest" aria-labelledby="profile-guest-heading">
@@ -1608,7 +1550,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
           <h1>공유 프로필</h1>
           ${versionPill}
         </div>
-        <p>다음 맞춤 검색에 쓰는 공유 탐색 조건입니다. 변경안은 승인할 때만 반영되며 기존 분석과 보고서는 바뀌지 않습니다.</p>
+        <p>청약 공고 추천과 출퇴근 경로에 쓰는 조건입니다. 탐색 조건은 변경안을 승인하면 반영됩니다.</p>
       </div>
       <div class="profile-header-actions">
         ${returnLink}
@@ -1680,19 +1622,27 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       s.draftRetry = null;
       return;
     }
+    if (field.id === 'profile-commute-destination') {
+      s.destinationDraft = field.value;
+      s.destinationError = '';
+      return;
+    }
     if (field.form?.id === 'profile-edit-form' && Object.hasOwn(s, field.name)) {
       s[field.name] = field.value;
-      if (field.name !== 'formRegionInput') {
-        s.formEdited = true;
-        s.formError = '';
-        s.formRetry = null;
-        updateLightweightFormIndicators();
-      }
+      s.formEdited = true;
+      s.formError = '';
+      s.formRetry = null;
+      updateLightweightFormIndicators();
     }
   });
 
   root.addEventListener('submit', (event) => {
     if (!s.active || !user()) return;
+    if (event.target.id === 'profile-destination-form') {
+      event.preventDefault();
+      reviewDestination(s.destinationDraft);
+      return;
+    }
     if (event.target.id === 'profile-draft-form') {
       event.preventDefault();
       if (s.draftSubmitting || s.regionsLoading) return;
@@ -1701,11 +1651,7 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     }
     if (event.target.id === 'profile-edit-form') {
       event.preventDefault();
-      if (s.formSubmitting || s.draftSubmitting || s.decidingId) return;
-      if (s.formRegionInput.trim() && !addRegionFromInput()) {
-        syncView({ focusSelector: '#profile-region-input' });
-        return;
-      }
+      if (profileMutationInFlight()) return;
       let built;
       try {
         built = buildFormPatch();
@@ -1725,9 +1671,24 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
     if (!btn) return;
     const action = btn.dataset.profile;
 
+    if (action === 'clear-destination') {
+      reviewDestination('');
+      return;
+    }
+    if (action === 'cancel-destination') {
+      s.destinationReview = null;
+      s.destinationError = '';
+      syncView({ focusSelector: '#profile-commute-destination' });
+      return;
+    }
+    if (action === 'confirm-destination') {
+      void saveDestination();
+      return;
+    }
+
     if (action === 'toggle-edit') {
       s.editOpen = !s.editOpen;
-      syncView({ focusSelector: s.editOpen ? '#profile-region-input, #profile-budget' : '[data-profile="toggle-edit"]' });
+      syncView({ focusSelector: s.editOpen ? '[data-profile="browse-region"], #profile-budget' : '[data-profile="toggle-edit"]' });
       return;
     }
     if (action === 'toggle-draft') {
@@ -1743,30 +1704,40 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       void loadRegions();
       return;
     }
-    if (action === 'add-region') {
-      if (addRegionFromInput()) {
-        s.formRetry = null;
-      }
-      syncView({ focusSelector: '#profile-region-input' });
-      return;
-    }
-    if (action === 'remove-region') {
+    if (action === 'browse-region') {
       const code = btn.dataset.code;
-      if (!code) return;
-      s.formCodes = s.formCodes.filter((c) => c !== code);
-      s.formEdited = true;
-      s.formError = '';
-      s.formRetry = null;
-      syncView();
+      s.browsingProvince = code.slice(0, 2);
+      s.browsingMunicipality = code.length === 5 ? code : null;
+      syncView({ focusSelector: `[data-profile="browse-region"][data-code="${code}"]` });
       return;
     }
-    if (action === 'clear-regions') {
-      s.formCodes = [];
-      s.formRegionInput = '';
+    if (['toggle-region', 'remove-region', 'clear-regions'].includes(action)) {
+      const code = btn.dataset.code;
+      if (action === 'clear-regions') s.formCodes = [];
+      else if (s.formCodes.includes(code)) s.formCodes = s.formCodes.filter(savedCode => savedCode !== code);
+      else if (action === 'toggle-region' && s.regions.some(region => region.code === code)) {
+        if (s.formCodes.length >= MAX_REGIONS) {
+          s.formError = `희망 지역은 최대 ${MAX_REGIONS}개까지 선택할 수 있습니다.`;
+          syncView({ focusSelector: `[data-profile="toggle-region"][data-code="${code}"]` });
+          return;
+        }
+        s.formCodes = [...s.formCodes, code].sort();
+      }
       s.formEdited = true;
       s.formError = '';
       s.formRetry = null;
-      syncView();
+      syncView({ focusSelector: action === 'toggle-region' ? `[data-profile="toggle-region"][data-code="${code}"]` : '[data-profile="browse-region"]' });
+      return;
+    }
+    if (action === 'use-previous-budget') {
+      const previousBudget = s.profile?.conditions.budget_max_won;
+      if (previousBudget && salePriceBudget.test(previousBudget)) {
+        s.formBudget = previousBudget;
+        s.formEdited = true;
+        s.formError = '';
+        s.formRetry = null;
+        syncView({ focusSelector: '#profile-budget' });
+      }
       return;
     }
     if (action === 'clear-budget') {
@@ -1788,15 +1759,6 @@ export function createProfilePage({ root, render, announce = () => {}, user }) {
       s.formError = '';
       s.formRetry = null;
       syncView({ focusSelector: '#profile-area-min' });
-      return;
-    }
-    if (action === 'clear-move-in') {
-      s.formMoveInStart = '';
-      s.formMoveInEnd = '';
-      s.formEdited = true;
-      s.formError = '';
-      s.formRetry = null;
-      syncView({ focusSelector: '#profile-move-in-start' });
       return;
     }
     if (action === 'reset-form') {

@@ -122,6 +122,15 @@ for (const width of [1440, 390]) {
           answer: '가람동에서 공급면적 ±5% 기준을 충족한 거래만 포함했습니다.',
           proposal: null,
         },
+        ...Array.from({ length: 8 }, (_, index) => ({
+          id: 'history-' + (index + 1),
+          runId: rid1,
+          message: '합성 문의 ' + (index + 1),
+          intent: 'price',
+          createdAt: '2026-11-10T01:02:00Z',
+          answer: '저장된 비교 결과에서 표시하는 합성 답변입니다.',
+          proposal: null,
+        })),
       ],
       [rid2]: [
         {
@@ -140,6 +149,7 @@ for (const width of [1440, 390]) {
     let run2Polls = 0;
     const postedMessages = [];
     const decisions = [];
+    let conversationReads = 0;
 
     const comparison2 = structuredClone(comparisonFixture);
     comparison2.conditions.period.start = '2026-10-12';
@@ -185,6 +195,7 @@ for (const width of [1440, 390]) {
       if (convMatch) {
         const rid = convMatch[2];
         if (req.method() === 'GET') {
+          conversationReads++;
           return route.fulfill({
             json: {
               contractVersion: 'analysis-conversation/v1',
@@ -298,45 +309,66 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (err) => errors.push(err.message));
 
       await page.goto(`${origin}/#run/${aid}/${rid1}`);
+      const toggle = page.getByRole('button', { name: '비교 대화', exact: true });
+      const input = page.locator('#conversation-input');
+      if (width === 390) {
+        await toggle.waitFor();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        assert.equal(await input.isVisible(), false);
+        await toggle.focus();
+        await toggle.press('Enter');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      }
       await page.getByRole('heading', { name: '비교 대화' }).waitFor();
       await page.getByText('이전 대화가 더 있습니다. 이 실행의 최근 대화를 표시합니다.').waitFor();
       await page.getByText('기존 질문입니다', { exact: true }).waitFor();
 
-      // 시안 v1.1(디자인 적용 2026-11-30): 모든 너비에서 결과 본문 → 다음 행동 → 하단 비교 대화 순서이며,
-      // 결과 머리의 '대화로 질문하기'로 하단 입력란에 바로 간다(주소는 바뀌지 않는다).
-      const stageBox = await page.locator('.comparison-stage').boundingBox();
-      const convBox = await page.locator('.conversation-panel').boundingBox();
-      const nextBox = await page.locator('.comparison-workspace > .next-step').boundingBox();
-      assert.ok(stageBox && convBox && nextBox);
-      assert.ok(nextBox.y >= stageBox.y + stageBox.height - 2, 'next action must follow the comparison result');
-      assert.ok(convBox.y >= nextBox.y + nextBox.height - 2, 'conversation panel must sit below the next action');
-      assert.ok(Math.abs(convBox.x - stageBox.x) <= 1 && Math.abs(convBox.width - stageBox.width) <= 1,
-        'bottom conversation panel spans the same column as the result');
+      await page.locator('.comparison-stage').waitFor();
+      assert.equal(await page.locator('.next-step, .comparison-stage .conversation-panel').count(), 0);
       if (width === 1440) {
-        // 펼친 레일과 1280px 최소 데스크톱 너비에서도 같은 순서와 가로 넘침 없음을 유지한다.
+        const results = page.locator('.analysis-results');
+        const chat = page.locator('.analysis-chat');
+        const resultBox = await results.boundingBox();
+        const chatBox = await chat.boundingBox();
+        assert.ok(chatBox.x + chatBox.width < resultBox.x && Math.abs(chatBox.y - resultBox.y) <= 1);
+        assert.equal(await chat.evaluate(el => getComputedStyle(el).position), 'sticky');
         await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
         assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'true');
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.setViewportSize({ width: 1280, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
-        const stage1280 = await page.locator('.comparison-stage').boundingBox();
-        const conv1280 = await page.locator('.conversation-panel').boundingBox();
-        assert.ok(conv1280.y >= stage1280.y + stage1280.height - 2);
+        const stage1280 = await results.boundingBox();
+        const conv1280 = await chat.boundingBox();
+        assert.ok(conv1280.x + conv1280.width < stage1280.x);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.setViewportSize({ width: 1440, height: 900 });
       }
-      const jump = page.getByRole('button', { name: '대화로 질문하기', exact: true });
-      await jump.waitFor();
-      const hashBefore = await page.evaluate(() => location.hash);
-      await jump.focus();
-      await jump.press('Enter');
-      assert.equal(await page.evaluate(() => location.hash), hashBefore);
-      assert.equal(await page.locator('#conversation-input').evaluate((el) => el === document.activeElement), true);
+      // 탭 전환은 같은 실행의 초안, 대화 스크롤, 내역을 보존한다.
+      const thread = page.locator('.conv-thread');
+      await input.fill('탭 전환 전 작성한 초안');
+      await thread.evaluate((el) => { el.scrollTop = 90; });
+      const scrollTop = await thread.evaluate((el) => el.scrollTop);
+      assert.ok(scrollTop > 0);
+      await page.getByRole('link', { name: '지역 뉴스', exact: true }).click();
+      await page.getByRole('heading', { name: '지역 뉴스', exact: true }).waitFor();
+      assert.equal(await input.inputValue(), '탭 전환 전 작성한 초안');
+      assert.equal(await thread.evaluate((el) => el.scrollTop), scrollTop);
+      assert.equal(await page.getByText('기존 질문입니다', { exact: true }).count(), 1);
+      await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+      await page.locator('.comparison-stage').waitFor();
+      assert.equal(await input.inputValue(), '탭 전환 전 작성한 초안');
+      assert.equal(await thread.evaluate((el) => el.scrollTop), scrollTop);
+      assert.equal(conversationReads, 1);
+      if (width === 390) {
+        await toggle.click();
+        assert.equal(await input.isVisible(), false);
+        await toggle.click();
+        assert.equal(await thread.evaluate((el) => el.scrollTop), scrollTop);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
       // 예시 버튼 클릭은 자동 전송하지 않고 입력란만 채우고 포커스를 둔다.
-      const input = page.locator('#conversation-input');
       await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
       assert.equal(await input.inputValue(), '왜 이 거래만 포함됐어?');
       assert.equal(await input.evaluate((el) => el === document.activeElement), true);
@@ -408,12 +440,14 @@ for (const width of [1440, 390]) {
       await page.locator('[data-run-status="finished"]').waitFor();
 
       // 새 실행은 자체 실행별 대화 기록을 표시한다.
+      if (width === 390) await toggle.click();
       await page.getByText('2026.10.12 – 2026.10.25 기간으로 재비교한 실행의 별도 대화입니다.').waitFor();
       assert.equal(await page.getByText('기존 질문입니다', { exact: true }).count(), 0);
 
       // 이전 결과와 대화 보기 링크로 원래 실행에 다시 접근 가능하며, 원래 실행에 승인 기록과 새 실행 링크가 남아 있다.
       await page.getByRole('link', { name: '이전 결과와 대화 보기' }).click();
       await page.waitForFunction((expected) => location.hash === expected, `#run/${aid}/${rid1}`);
+      if (width === 390) await toggle.click();
       await page.getByText('기존 질문입니다', { exact: true }).waitFor();
       assert.equal(
         await page.getByRole('link', { name: '새 실행 결과 보기' }).getAttribute('href'),
@@ -609,7 +643,7 @@ test('errors, 409 conflict, retry with same client UUID, restore on reload/relog
     // 4-b) 로그아웃 후 같은 계정으로 재로그인 -> 원래 실행을 다시 열면 서버 API 이력이 복원된다.
     await page.locator('.topbar [data-action="account"]').click();
     await page.locator('dialog[open] [data-action="logout"]').click();
-    await page.waitForFunction(() => location.hash === '#notices');
+    await page.waitForFunction(() => location.hash === '#home');
     assert.equal(await page.getByText('사용자 A의 재시도 성공 답변입니다.').count(), 0);
 
     await page.evaluate((sameUser) => window.__mockAuth.switchUser(sameUser), userA);
@@ -620,7 +654,7 @@ test('errors, 409 conflict, retry with same client UUID, restore on reload/relog
     // 5) 계정 전환 시 사용자 A의 대화·초안이 완전히 제거되고 사용자 B에게 노출되지 않는다.
     await page.locator('#conversation-input').fill('사용자 A의 미전송 비공개 초안');
     await page.evaluate((nextUser) => window.__mockAuth.switchUser(nextUser), userB);
-    await page.waitForFunction(() => location.hash === '#notices');
+    await page.waitForFunction(() => location.hash === '#home');
     assert.equal(await page.getByText('사용자 A의 재시도 성공 답변입니다.').count(), 0);
     assert.equal(await page.getByText('사용자 A의 미전송 비공개 초안').count(), 0);
 
@@ -655,6 +689,7 @@ for (const width of [1440, 390]) {
       const page = await ctx.newPage();
       page.setDefaultTimeout(6500);
       await page.goto(`${origin}/#sample/saved`);
+      if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
       await page.getByText('합성 예시 대화', { exact: true }).waitFor();
 
       // 1) 실경로와 동일한 conversationExample 기반 근거 설명 및 후속 질문 확인
@@ -682,11 +717,10 @@ for (const width of [1440, 390]) {
 
       // 로그인 버튼으로 바로 로그인 대화상자 열기
       if (width === 1440) {
-        // 하단 대화: 첫 화면의 '대화로 질문하기'에서 전송 버튼까지 한 화면에 들어온다.
+        // 결과가 길어도 왼쪽의 입력란과 전송 버튼을 한 화면에서 사용할 수 있다.
         await page.evaluate(() => window.scrollTo(0, 0));
-        await page.getByRole('button', { name: '대화로 질문하기', exact: true }).click();
         const sendBox = await page.locator('#conversation-send-btn').boundingBox();
-        assert.ok(sendBox && sendBox.y >= 0 && sendBox.y + sendBox.height <= 844, 'the full composer must be reachable from the jump button');
+        assert.ok(sendBox && sendBox.y >= 0 && sendBox.y + sendBox.height <= 844);
       }
       await preview.getByRole('button', { name: '로그인하고 내 분석 열기' }).click();
       await page.locator('dialog[open] #auth-email').waitFor();
@@ -698,6 +732,7 @@ for (const width of [1440, 390]) {
 
       // 4) 보류 예시 화면에서도 같은 conversationExample 규칙으로 응답한다.
       await page.goto(`${origin}/#sample/9900000101/01`);
+      if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
       await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
       await page.locator('#conversation-input').press('Enter');
       await page.locator('.conv-msg-agent').last().getByText(/0건이라고 확정할 수는 없습니다.*평형/).waitFor();
@@ -890,7 +925,7 @@ test('browser UI integrates end-to-end with real createHandler conversation rout
     // 로그아웃 후 재로그인해 로컬 캐시 없이 새 실행을 직접 열어도 previousRunId로 이전 결과·대화로 돌아갈 수 있다.
     await page.locator('.topbar [data-action="account"]').click();
     await page.locator('dialog[open] [data-action="logout"]').click();
-    await page.waitForFunction(() => location.hash === '#notices');
+    await page.waitForFunction(() => location.hash === '#home');
     await page.evaluate((sameUser) => window.__mockAuth.switchUser(sameUser), owner);
     await page.goto(`${realOrigin}/#run/${aid}/${rid2}`);
     await page.getByRole('link', { name: '이전 결과와 대화 보기' }).click();
@@ -1028,6 +1063,8 @@ test('comparison conversation renders AI explanation with model alongside rule-b
     }
 
     // 폴링 후 answered로 도착하면 'AI 설명'과 모델 이름이 표시되고 규칙 기반 답변도 계속 보인다.
+    await page.getByRole('link', { name: '지역 뉴스', exact: true }).click();
+    await page.getByRole('heading', { name: '지역 뉴스', exact: true }).waitFor();
     const aiBlock = turn1.locator('.conv-msg-ai');
     await aiBlock.waitFor();
     await aiBlock.getByText('AI 설명').waitFor();
@@ -1035,6 +1072,7 @@ test('comparison conversation renders AI explanation with model alongside rule-b
     await aiBlock.getByText('비교 결과 요약').waitFor();
     await turn1.locator('.conv-msg-agent').getByText('규칙 기반: 비교표에 포함된 주변 단지는 2곳입니다.').waitFor();
     assert.equal(await page.locator('.conv-ai-pending').count(), 0);
+    assert.equal(pollCount, 2);
     assert.equal(await page.evaluate(() => window.__aiXss ?? null), null);
   } finally {
     await ctx.close();

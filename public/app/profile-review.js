@@ -112,7 +112,7 @@ export function createProfileReview({ dialog, openDialog, announce, editProfile,
       job.proposal = row ?? { ...job.proposal, status };
       job.decision = null;
       announce(status === 'approved' ? '다음 검색에 쓸 공유 프로필을 변경했습니다.' : '변경안 결정을 저장했습니다.');
-      onDecided?.(job.proposal);
+      onDecided?.(job.proposal, data);
     } catch (error) {
       if (job === active) job.error = error;
     } finally {

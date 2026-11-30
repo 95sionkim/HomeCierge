@@ -263,6 +263,62 @@
   border-color: var(--input);
 }
 
+.home-recommendation h3,
+.home-recommendation p,
+.recommendation-source {
+  margin: 0;
+}
+
+.home-recommendation h3 {
+  font-size: 1.06rem;
+  overflow-wrap: anywhere;
+}
+
+.home-recommendation .chat-card-top {
+  gap: 10px;
+}
+
+.recommendation-model,
+.recommendation-price {
+  display: grid;
+  gap: 4px;
+}
+
+.recommendation-model {
+  font-size: 0.85rem;
+}
+
+.recommendation-model select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+
+.recommendation-price {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.recommendation-price span {
+  color: var(--muted);
+}
+
+.recommendation-price strong {
+  font-size: 1.13rem;
+}
+
+.recommendation-start {
+  justify-content: center;
+  width: 100%;
+}
+
 .chat-card-top {
   display: flex;
   align-items: flex-start;

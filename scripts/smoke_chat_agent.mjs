@@ -287,7 +287,7 @@ export async function checkChatAgent({ config, accounts, admin, requestApi, fres
           p_citations: [{ kind: 'region', reference: proposedConditions.regionCodes.join(','), label: '공식 지역 코드' }],
           p_search_proposal: proposedConditions,
           p_profile_proposal: {
-            patch: { budget_max_won: '700000000' },
+            patch: { sale_price_budget_max_won: '700000000' },
             reason: '합성 채팅 조건 재사용 제안',
           },
           p_lookup_query: null,
