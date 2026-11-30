@@ -43,6 +43,8 @@ UPLOAD_SUPPLEMENT_SELECTION_KEYS = frozenset((
 ))
 CAPTURE_KEYS = frozenset(('asOf', 'requestRegionCodes', 'allowOfficialPdf'))
 MAX_UPLOAD_SUPPLEMENT_WORK_BYTES = 32 * 1024 * 1024
+# 시·군·구의 전체 법정동과 최대 500개 단지의 캐시를 한 응답으로 읽는다.
+MAX_EVIDENCE_CACHE_BYTES = 4 * 1024 * 1024
 UPLOAD_BUCKET = 'analysis-uploads'
 UPLOAD_OBJECT_PATH = re.compile(
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/'
@@ -482,6 +484,9 @@ def build_capture_auto_evidence(
         guard.confirm_lease()
         try:
             cache_reply = read_cache(sgg_code, cache_keys)
+        except WorkerRpcResponseTooLarge:
+            # 캐시는 선택 항목이다. 응답 상한을 넘으면 기존 예산 안에서 공식 원출처를 다시 확인한다.
+            cache_reply = None
         except WorkerRpcError as exc:
             raise CaptureStopped(exc) from None
         if isinstance(cache_reply, dict):
@@ -689,7 +694,7 @@ def execute_upload_supplement_lease(
     def read_cache(region_code, complex_keys):
         return client.post('read_auto_evidence_cache', {
             **lease, 'p_region_code': region_code, 'p_complex_keys': complex_keys,
-        })
+        }, limit=MAX_EVIDENCE_CACHE_BYTES)
 
     def upsert_cache(region_record, entries):
         return client.post('upsert_auto_evidence_cache', {
