@@ -1379,7 +1379,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
           ${dest ? '' : badge('unknown', 'circle-help', '미설정')}
         </div>
         <form id="profile-destination-form" class="profile-destination-form">
-          <label for="profile-commute-destination">목적지 주소 또는 장소 이름</label>
+          <label for="profile-commute-destination">출퇴근 목적지 주소</label>
           <input id="profile-commute-destination" name="destination" value="${esc(s.destinationDraft)}"
             placeholder="서울특별시 종로구 세종대로 175" maxlength="200" autocomplete="off"
             aria-describedby="profile-destination-help"${busy || review ? ' readonly' : ''}>
