@@ -1,4 +1,4 @@
-import { badge, errorText, esc, icon, isoDate, won } from './display.js';
+import { badge, dateText, errorText, esc, icon, isoDate, publicationScopeLabel, rangeLabel, won } from './display.js';
 
 const kindLabels = {
   new_sale: '신규 분양',
@@ -67,6 +67,16 @@ export function isChatRecommendationResult(data) {
     new Set(data.notices.map(notice => recommendationId(notice))).size === data.notices.length;
 }
 
+export function recommendationPublicationLabel(data) {
+  const window = data.publicationWindow;
+  const windowLabel = isoDate(window?.start) && isoDate(window?.end) ? rangeLabel(window, false) : null;
+  return [
+    isoDate(data.asOf) ? `${dateText(data.asOf)} 기준` : null,
+    publicationScopeLabel(data.publicationScope),
+    windowLabel ? `모집공고일 ${windowLabel}` : null,
+  ].filter(Boolean).join(' · ');
+}
+
 export function recommendationsMarkup(s) {
   if (s.recommendations?.status === 'profile_incomplete' && s.profile?.conditions?.region_codes?.length
       && typeof s.profile.conditions.sale_price_budget_max_won === 'string') {
@@ -80,6 +90,7 @@ export function recommendationsMarkup(s) {
       && (!s.recommendations || s.recommendations.status === 'profile_incomplete')) return '';
   const items = s.recommendations?.notices ?? [];
   const partial = s.recommendations?.status === 'partial';
+  const scope = s.recommendations ? recommendationPublicationLabel(s.recommendations) : '';
   return `<section class="chat-home-section home-recommendations" aria-labelledby="home-recommendations-heading"
     aria-busy="${s.recommendationsLoading}">
     <div class="section-top"><h2 id="home-recommendations-heading">내 조건에 맞는 공고${items.length ? `<small>${items.length}건</small>` : ''}</h2></div>
@@ -87,8 +98,8 @@ export function recommendationsMarkup(s) {
     ${s.recommendationsError ? `<p class="small muted" role="status">공고를 불러오지 못했습니다. ${esc(errorText(s.recommendationsError))}
       <button class="text-button" type="button" data-chat-home="reload-recommendations">다시 조회</button></p>` : ''}
     ${s.recommendationStartError ? `<p class="plan-error" role="alert">${esc(s.recommendationStartError)}</p>` : ''}
-    ${items.length ? `<p class="small muted recommendation-source">청약홈 API · 저장한 프로필 조건을 적용했습니다.</p>
-      <div class="chat-list-grid">${items.map(item => recommendationCard(item, s.recommendationModels, s.busy, s.recommendationStarting)).join('')}</div>` : ''}
+    ${scope || items.length ? `<p class="small muted recommendation-source">청약홈 API${scope ? ' · ' + esc(scope) : ''}</p>` : ''}
+    ${items.length ? `<div class="chat-list-grid">${items.map(item => recommendationCard(item, s.recommendationModels, s.busy, s.recommendationStarting)).join('')}</div>` : ''}
     ${partial ? '<p class="small muted">확인된 공고만 보여 드립니다. 일정·지역·주택형·최고분양가가 미확인인 공고가 있거나 수집 자료가 최신이 아닐 수 있어요.</p>' : ''}
     ${s.recommendations?.status === 'ready' && !items.length ? '<p class="small muted">확인한 접수 중·예정 공고 중 프로필 조건에 맞는 주택형이 없습니다.</p>' : ''}
   </section>`;

@@ -1,6 +1,6 @@
 import * as api from './client.js';
 import { esc, icon, dateText, todayKst, errorText, isoDate, houseTypeArea, regionChip } from './display.js';
-import { directoryPanels, directoryView, homeView, emptyState } from './directory-view.js';
+import { directoryMatchCount, directoryPanels, directoryView, homeView, emptyState } from './directory-view.js';
 import { analysisConditionBar, comparisonEvidenceItems, comparisonView, runView, sampleHeld } from './result-view.js';
 import { complexInfoEvidenceItems } from './complex-info.js';
 import { marketView, tradeNames } from './trade-comparison.js';
@@ -70,9 +70,11 @@ let epoch = 0,
 let dialogNotice = null,
   dialogChatId = null,
   pendingChatLookup = null,
+  pendingStandaloneLookup = null,
   sendingStart = false,
   sessionSubscription;
 let demoDirectory, demoComparison, demoEvidenceBundle;
+let directoryController = null;
 let regionNamesLoading = null;
 
 async function loadRegionNames() {
@@ -138,7 +140,8 @@ async function startRecommendedAnalysis(input, chatId = null) {
   }
 }
 
-const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice });
+const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice,
+  onProfileRead: recordProfile });
 const chatHome = createChatHome({
   root,
   render,
@@ -177,6 +180,17 @@ const chatView = createChatView({
   },
   onOpenChat(chatId, initialLookup) {
     pendingChatLookup = initialLookup ? { owner: state.session?.id ?? null, chatId, ...initialLookup } : null;
+  },
+  onOpenLookup({ chatId, mode, query, lookup = null, lookupReceivedAt = null }) {
+    const route = readRoute();
+    if (!state.session || state.suspended || state.sessionProblem || route.key !== 'chat' || route.chatId !== chatId) return;
+    const lookupMode = mode === 'name' || mode === 'number' ? mode : 'auto';
+    const age = Number.isFinite(lookupReceivedAt) ? Date.now() - lookupReceivedAt : Infinity;
+    const observedLookup = age >= 0 && age < 60_000 && lookup?.asOf === todayKst() &&
+      lookup.contractVersion === 'notice-lookup/v1' && lookup.query?.raw === query &&
+      lookup.query.mode === lookupMode ? lookup : null;
+    pendingStandaloneLookup = { owner: state.session.id, chatId, query, lookup: observedLookup };
+    navigate(lookupMode === 'auto' ? '#lookup' : '#lookup/' + lookupMode);
   },
   onReviewProfileChange(proposal) {
     if (!state.session || state.suspended || state.sessionProblem || !proposal?.changeId) return;
@@ -316,7 +330,7 @@ const conditionEditor = createConditionEditor({
 });
 // 검토 탭 이름·순서는 analysis-guide.js가 정한다. 문서 제목은 각 화면의 제목을 그대로 쓴다.
 const resultSections = reviewSections;
-const referenceTitles = { law: '법령 근거', news: '지역 뉴스', commute: '출퇴근 경로' };
+const referenceTitles = { news: '지역 뉴스', commute: '출퇴근 경로' };
 const navs = [
   ['home', 'house', '채팅 홈'],
   ['notices', 'calendar-days', '오늘의 청약'],
@@ -339,18 +353,22 @@ function readRoute() {
   if (bits[0] === 'lookup' && (bits.length === 1 || (bits.length === 2 && ['name', 'number'].includes(bits[1])))) {
     return { key: 'lookup', mode: bits[1] ?? 'auto' };
   }
-  let section = 'comparison';
+  let section = 'comparison', legacyLaw = false;
   const isPreset = bits[0] === 'sample' && samplePresets.has(bits[1]);
   const sectionAt = isPreset ? 2 : 3;
   if (['run', 'sample'].includes(bits[0]) && bits.length === sectionAt + 1 &&
-      ['funding', 'law', 'news', 'commute', 'report'].includes(bits.at(-1))) section = bits.pop();
+      ['funding', 'law', 'news', 'commute', 'report'].includes(bits.at(-1))) {
+    const requested = bits.pop();
+    legacyLaw = requested === 'law';
+    if (!legacyLaw) section = requested;
+  }
   if (bits[0] === 'reports' && bits.length === 2 && uuid.test(bits[1])) return { key: 'reports', reportId: bits[1].toLowerCase() };
   if (bits[0] === 'run' && bits.length === 3 && uuid.test(bits[1]) && uuid.test(bits[2]))
-    return { key: 'run', analysisId: bits[1].toLowerCase(), runId: bits[2].toLowerCase(), section };
-  if (isPreset && bits.length === 2) return { key: 'sample', saved: bits[1] === 'saved', preset: bits[1], section };
+    return { key: 'run', analysisId: bits[1].toLowerCase(), runId: bits[2].toLowerCase(), section, legacyLaw };
+  if (isPreset && bits.length === 2) return { key: 'sample', saved: bits[1] === 'saved', preset: bits[1], section, legacyLaw };
   if (bits[0] === 'sample' && bits.length === 3) {
     try {
-      return { key: 'sample', noticeNo: decodeURIComponent(bits[1]), modelNo: decodeURIComponent(bits[2]), section };
+      return { key: 'sample', noticeNo: decodeURIComponent(bits[1]), modelNo: decodeURIComponent(bits[2]), section, legacyLaw };
     } catch {
       return { key: 'notices' };
     }
@@ -365,11 +383,13 @@ function navigate(to) {
   else location.hash = to;
 }
 
-function showProfilePrompt() {
+function showProfilePrompt({ roomSearchNeedsSetup = false } = {}) {
   const owner = state.session?.id;
+  const route = readRoute().key;
   if (!owner || profileConfigured !== false || profilePromptShownFor === owner ||
       state.authPending || state.suspended || state.sessionProblem || document.hidden ||
-      ['profile', 'privacy'].includes(readRoute().key) || document.querySelector('dialog[open]')) return;
+      ['profile', 'privacy'].includes(route) || (route === 'search' && !roomSearchNeedsSetup) ||
+      document.querySelector('dialog[open]')) return;
   profilePromptShownFor = owner;
   openDialog(frame('프로필을 먼저 설정해 주세요',
     '희망 지역과 분양가 예산을 저장하면 채팅 홈에서 조건에 맞는 청약을 볼 수 있습니다.',
@@ -381,7 +401,9 @@ function recordProfile(profile) {
   if (!state.session || state.suspended || profile?.contractVersion !== 'shared-profile/v1') return;
   profileConfigured = isSharedProfileConfigured(profile);
   if (profileConfigured) profilePromptShownFor = null;
-  showProfilePrompt();
+  // 저장된 호실별 검색을 다시 열면 그 화면의 기존 예산을 사용할 수 있다.
+  const c = profile.conditions;
+  showProfilePrompt({ roomSearchNeedsSetup: !c?.region_codes?.length || typeof c.budget_max_won !== 'string' });
 }
 
 async function readWorkspaceProfile() {
@@ -412,6 +434,7 @@ function resetPrivate(keepPrivacy = false) {
   profileDraft = null;
   reviewFromProfile = null;
   pendingChatLookup = null;
+  pendingStandaloneLookup = null;
   state.conditionsOpen = false;
   state.tradeKind = 'sale';
   chatHome.reset();
@@ -428,6 +451,8 @@ function resetPrivate(keepPrivacy = false) {
   conditionEditor.close();
   ++epoch;
   ++dirVersion;
+  directoryController?.abort();
+  directoryController = null;
   ++historyVersion;
   ++routeVersion;
   clearTimeout(pollTimer);
@@ -477,7 +502,8 @@ function setUser(user, force = false) {
   else if ((leaving && (route.key === 'run' || (route.key === 'reports' && route.reportId))) || (user && route.key === 'sample'))
     history.replaceState(null, '', '#home');
   render();
-  void loadDirectory();
+  // 합성 검색에서 상세를 열 때 공고 예시를 재사용한다. 인증 공고 목록은 필요한 화면에서 읽는다.
+  if (!user) void loadDirectory();
   if (user) void loadHistory();
   routeChanged();
 }
@@ -572,7 +598,22 @@ async function selectSearchNotice(notice, model) {
   const radio = dialog.querySelector('input[name=model]:not(:disabled)');
   if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', {bubbles:true})); }
 }
-async function loadDirectory() {
+function directoryNeedsAllPages() {
+  const route = readRoute().key;
+  return route === 'run' || (route === 'notices' &&
+    (state.filter !== 'all' || state.query.trim() !== '' || state.day !== null || state.view === 'calendar'));
+}
+
+function loadDirectoryMatches() {
+  if (state.session && !state.directoryLoading && !state.dirError && state.directory?.page.nextCursor &&
+      directoryNeedsAllPages()) void loadDirectory({ append: true });
+}
+
+async function loadDirectory({ append = false } = {}) {
+  if (append && (state.directoryLoading || !state.directory?.page.nextCursor)) return;
+  directoryController?.abort();
+  const controller = new AbortController();
+  directoryController = controller;
   const version = ++dirVersion,
     account = epoch;
   const valid = () => version === dirVersion && account === epoch;
@@ -589,33 +630,43 @@ async function loadDirectory() {
       const query = { includeClosed: state.includeClosed, limit: 50 };
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          partial = null;
-          let cursor = null;
+          partial = attempt === 0 && append ? { ...state.directory, notices: [...state.directory.notices] } : null;
+          let cursor = partial?.page.nextCursor ?? null;
           const seen = new Set();
+          if (cursor) seen.add(cursor);
           do {
-            const d = await api.listNotices({ ...query, cursor });
+            const d = await api.listNotices({ ...query, cursor }, controller.signal);
             if (!valid()) return;
             validDirectory(d, 'collected');
-            if (!partial) partial = { ...d, notices: [...d.notices] };
-            else if (
+            if (!partial) {
+              partial = { ...d, notices: [...d.notices] };
+              if (d.page.nextCursor && directoryNeedsAllPages()) {
+                state.directory = d;
+                state.month ??= d.asOf.slice(0, 7);
+                render();
+              }
+            } else if (
               partial.observedAt === d.observedAt &&
               partial.asOf === d.asOf &&
+              partial.publicationScope === d.publicationScope &&
+              partial.publicationWindow?.start === d.publicationWindow?.start &&
+              partial.publicationWindow?.end === d.publicationWindow?.end &&
               d.page.offset === partial.notices.length
-            )
+            ) {
               partial.notices.push(...d.notices);
-            else throw Object.assign(new Error('changed'), { code: 'directory_page_changed' });
+              partial.page = d.page;
+            } else throw Object.assign(new Error('changed'), { code: 'directory_page_changed' });
             cursor = d.page.nextCursor;
             if (cursor && seen.has(cursor)) throw new Error('duplicate cursor');
-            if (cursor) {
-              seen.add(cursor);
-              state.directory = partial;
-              state.month ??= partial.asOf.slice(0, 7);
-              render();
-            }
-          } while (cursor);
+            if (cursor) seen.add(cursor);
+          } while (cursor && directoryNeedsAllPages());
           break;
         } catch (error) {
-          if (error.code === 'directory_page_changed' && attempt === 0) continue;
+          if (error.code === 'directory_page_changed' && attempt === 0) {
+            state.directory = null;
+            render();
+            continue;
+          }
           throw error;
         }
       }
@@ -637,6 +688,7 @@ async function loadDirectory() {
     state.dirError = error;
   } finally {
     if (valid()) {
+      directoryController = null;
       state.directoryLoading = false;
       render();
     }
@@ -1069,10 +1121,11 @@ async function readSample(route, version) {
   }
 }
 function isReference(route) {
-  return ['law', 'news', 'commute'].includes(route.section);
+  return ['news', 'commute'].includes(route.section);
 }
 function analysisBase(route) {
-  return route.section === 'comparison' ? location.hash : location.hash.slice(0, location.hash.lastIndexOf('/'));
+  return route.section === 'comparison' && !route.legacyLaw
+    ? location.hash : location.hash.slice(0, location.hash.lastIndexOf('/'));
 }
 function loadReference(route, name, snapshotId) {
   const page = route.section === 'commute' ? commutePage : referencePage;
@@ -1087,7 +1140,12 @@ function loadFunding(route, result, snapshotId) {
   });
 }
 function routeChanged(focus = false) {
-  const route = readRoute();
+  let route = readRoute();
+  if (route.legacyLaw) {
+    // 저장해 둔 법령 탭 주소로 접속하면 같은 분석의 비교와 대화를 연다.
+    history.replaceState(null, '', analysisBase(route));
+    route = readRoute();
+  }
   const focusResultTab = resultLinkFocus === location.hash;
   const version = ++routeVersion;
   const key = route.key === 'run' ? route.analysisId + '/' + route.runId :
@@ -1127,6 +1185,18 @@ function routeChanged(focus = false) {
   state.runError = null;
   state.sampleError = null;
   if (route.key !== 'chat') pendingChatLookup = null;
+  if (route.key !== 'lookup') pendingStandaloneLookup = null;
+  if (state.session && !state.suspended && !state.authPending && !state.sessionProblem) {
+    if (route.key === 'notices' || route.key === 'run') {
+      if (!state.directory && !state.directoryLoading && !state.dirError) void loadDirectory();
+      else if (route.key === 'notices') loadDirectoryMatches();
+    } else if (directoryController) {
+      directoryController.abort();
+      directoryController = null;
+      ++dirVersion;
+      state.directoryLoading = false;
+    }
+  }
   if (route.key === 'home' && !state.suspended && !state.authPending && !state.sessionProblem)
     void chatHome.enter();
   else if (route.key === 'chat' && !state.suspended && !state.authPending && !state.sessionProblem) {
@@ -1136,9 +1206,11 @@ function routeChanged(focus = false) {
         : null;
     pendingChatLookup = null;
     chatView.enter({ kind: 'chat', chatId: route.chatId, invalid: Boolean(route.invalid), initialLookup: handoff });
-  } else if (route.key === 'lookup' && !state.suspended && !state.authPending && !state.sessionProblem)
-    chatView.enter({ kind: 'lookup', mode: route.mode });
-  else if (route.key === 'sample' && !state.session && !state.suspended && !state.authPending)
+  } else if (route.key === 'lookup' && !state.suspended && !state.authPending && !state.sessionProblem) {
+    const linkedLookup = pendingStandaloneLookup?.owner === state.session?.id ? pendingStandaloneLookup : null;
+    pendingStandaloneLookup = null;
+    chatView.enter({ kind: 'lookup', mode: route.mode, linkedLookup });
+  } else if (route.key === 'sample' && !state.session && !state.suspended && !state.authPending)
     void readSample(route, version);
   else if (route.key === 'search' && !state.suspended && !state.authPending && !state.sessionProblem)
     void searchPage.enter();
@@ -1153,7 +1225,7 @@ function routeChanged(focus = false) {
     void reportPage.enter({kind:route.reportId ? 'detail' : 'list',reportId:route.reportId,guest:!state.session});
   else if (route.key === 'run' && state.session && !state.suspended) void readRun(route, version);
   render();
-  if (state.session && !state.suspended && !state.sessionProblem && !['profile', 'privacy'].includes(route.key) &&
+  if (state.session && !state.suspended && !state.sessionProblem && !['profile', 'privacy', 'search'].includes(route.key) &&
       profilePromptShownFor !== state.session.id) {
     if (profileConfigured === null) void readWorkspaceProfile().catch(() => {});
     else showProfilePrompt();
@@ -1299,6 +1371,7 @@ root.addEventListener('click', (event) => {
   if (view) {
     state.view = view;
     render();
+    loadDirectoryMatches();
     defaultFocus(`[data-view="${view}"]`);
     return;
   }
@@ -1306,6 +1379,7 @@ root.addEventListener('click', (event) => {
     state.visible = 12;
     state.filter = filter;
     render();
+    loadDirectoryMatches();
     defaultFocus(`[data-filter="${filter}"]`);
     return;
   }
@@ -1313,6 +1387,7 @@ root.addEventListener('click', (event) => {
     state.visible = 12;
     state.day = state.day === date ? null : date;
     render();
+    loadDirectoryMatches();
     defaultFocus(`[data-date="${date}"]`);
     announce(state.day ? date + ' 접수 공고를 표시합니다.' : '날짜 선택을 해제했습니다.');
     return;
@@ -1341,8 +1416,13 @@ root.addEventListener('click', (event) => {
   } else if (action === 'more-notices') {
     const shown = state.visible;
     state.visible += 12;
-    render();
-    document.querySelectorAll('.notice-card')[shown]?.focus();
+    const focusNext = () => document.querySelectorAll('.notice-card')[shown]?.focus();
+    if (state.directory?.page.nextCursor && state.visible > directoryMatchCount(state)) {
+      void loadDirectory({ append: true }).then(focusNext);
+    } else {
+      render();
+      focusNext();
+    }
   } else if (action === 'reload-conditions') void loadReferenceConditions();
   else if (action === 'edit-conditions') {
     const route = readRoute();
@@ -1400,12 +1480,14 @@ root.addEventListener('input', (event) => {
     const panels = directoryPanels(state);
     document.querySelector('#directory-results').innerHTML = panels.results;
     document.querySelector('#directory-summary').innerHTML = panels.summary;
+    loadDirectoryMatches();
   }
 });
 root.addEventListener('change', (event) => {
   if (event.target.id !== 'include-closed') return;
   state.includeClosed = event.target.checked;
   if (!state.includeClosed && state.filter === 'closed') state.filter = 'all';
+  state.visible = 12;
   state.directory = null;
   void loadDirectory();
   defaultFocus('#include-closed');

@@ -8,12 +8,14 @@ import { createDevServer } from '../../dev/server.ts';
 import { serveWorkspace } from '../../dev/static.ts';
 import { createHandler } from '../../src/server/handler.ts';
 import { ApiError } from '../../src/server/http-input.ts';
+import { evaluateNoticeDirectory, parseNoticeDirectoryQuery } from '../../src/server/notice-directory.ts';
+import { evaluateNoticeLookup, parseNoticeLookupQuery } from '../../src/server/notice-lookup.ts';
 
 const OWNER_A = { id: 'a1000000-0000-4000-8000-000000000001', email: 'alpha@example.invalid', token: 'SYNTHETIC_TOKEN_A' };
 const OWNER_B = { id: 'b2000000-0000-4000-8000-000000000002', email: 'beta@example.invalid', token: 'SYNTHETIC_TOKEN_B' };
 const AS_OF = '2026-11-22';
 const OBSERVED_AT = '2026-11-22T00:17:00+09:00';
-const PUB_WINDOW = { start: '2026-08-25', end: '2026-11-22' };
+const PUB_WINDOW = { start: '2026-09-24', end: '2026-11-22' };
 const RECOMMEND_QUERY = '성동구에서 분양가 7억 5천만 원 이하인 접수 중 청약 찾아줘';
 const CONFIGURED_PROFILE = {
   contractVersion: 'shared-profile/v1', revision: 2, updatedAt: '2026-11-21T09:00:00Z', destination: null,
@@ -28,6 +30,7 @@ function makeSyntheticIndex() {
     dataOrigin: 'collected',
     observedAt: OBSERVED_AT,
     publicationWindow: PUB_WINDOW,
+    publicationScope: 'recent_60_days',
     regionCodes: ['11200', '11215'],
     regionNames: { '11215': '서울특별시 광진구', '11200': '서울특별시 성동구' },
     coverage: {
@@ -55,11 +58,11 @@ function makeSyntheticIndex() {
       {
         houseManageNo: '9900000019',
         noticeNo: '9900000019',
-        edition: '2026-09-01',
+        edition: '2026-09-24',
         title: '합성 센트럴 아이파크',
         kind: 'resupply',
         regionCode: '11215',
-        application: { start: '2026-09-05', end: '2026-09-06' },
+        application: { start: '2026-09-25', end: '2026-09-26' },
         moveIn: null,
         inventoryComplete: false,
         models: [],
@@ -135,7 +138,7 @@ function createInMemoryStore() {
         : n.title.replace(/\s+/g, '').includes(q.replace(/\s+/g, '')),
     );
     if (!matched.length) {
-      return `조회 범위(모집공고일 2026.08.25–2026.11.22, 관측 시각 2026.11.22 00:17 KST) 안에서 '${q}'에 해당하는 공고를 찾지 못했습니다. 이 기간 밖의 회차는 현재 조회 범위 밖입니다.`;
+      return `조회 범위(모집공고일 2026.09.24–2026.11.22, 관측 시각 2026.11.22 00:17 KST) 안에서 '${q}'에 해당하는 공고를 찾지 못했습니다. 이 기간 밖의 회차는 현재 조회 범위 밖입니다.`;
     }
     return `'${q}' 검색 결과 총 ${matched.length}건을 찾았습니다. 같은 이름의 다른 회차는 합치지 않았습니다. 공고일·공고번호·주택관리번호를 확인해 회차를 고르세요.`;
   }
@@ -411,6 +414,7 @@ test('home recommends matching API models and starts the selected analysis only 
     await page.goto(origin + '/#home');
     const card = page.getByRole('article', { name: '합성 가람 아파트' });
     await card.waitFor();
+    await page.getByText('청약홈 API · 2026.11.22 기준 · 최근 60일 · 모집공고일 2026.09.24 – 2026.11.22', { exact: true }).waitFor();
     assert.equal(await card.getByText('7억 5,000만 원', { exact: true }).count(), 1);
     await card.getByRole('combobox', { name: '주택형' }).selectOption('02');
     assert.equal(await card.getByText('6억 5,000만 원', { exact: true }).count(), 1);
@@ -478,6 +482,7 @@ test('a first home message yields read-only recommendations in its saved chat an
     const cards = recommendations.getByRole('article', { name: '합성 가람 아파트' });
     const firstCard = cards.first();
     await firstCard.getByText('서울특별시 성동구 · 신규 분양').waitFor();
+    await recommendations.getByText(/최근 60일 · 모집공고일 2026\.09\.24 – 2026\.11\.22/).waitFor();
     await firstCard.getByText('접수 2026-11-20 ~ 2026-11-24').waitFor();
     const models = firstCard.getByRole('combobox', { name: '주택형' });
     await models.selectOption('02');
@@ -626,9 +631,12 @@ for (const width of [1440, 390]) {
     let createdChatId;
     try {
       const page = await context.newPage();
+      await page.clock.setFixedTime(new Date('2026-11-22T02:00:00Z'));
       page.setDefaultTimeout(7000);
       const errors = [];
+      const reads = [];
       page.on('pageerror', (e) => errors.push(e.message));
+      page.on('request', request => reads.push(new URL(request.url()).pathname));
 
       await page.goto(origin + '/#home');
       await page.getByRole('heading', { name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
@@ -638,6 +646,36 @@ for (const width of [1440, 390]) {
       await page.locator('[data-chat-home="new-chat"]').first().click();
       await page.waitForFunction(() => location.hash.startsWith('#chat/'));
       createdChatId = await page.evaluate(() => location.hash.slice('#chat/'.length));
+      await page.locator('#chat-message-input').waitFor();
+      assert.equal(await page.locator('.lookup-panel, #notice-lookup-form, .chat-lookup-column').count(), 0);
+      assert.equal(await page.locator('.chat-thread-panel').evaluate(panel => {
+        const main = panel.closest('main');
+        const style = getComputedStyle(main);
+        const usable = main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return Math.abs(usable - panel.getBoundingClientRect().width) <= 1;
+      }), true);
+      const bottomGap = await page.locator('#chat-message-form').evaluate(form => innerHeight - form.getBoundingClientRect().bottom);
+      assert.ok(bottomGap >= 0 && bottomGap <= (width === 390 ? 88 : 50), `composer bottom gap: ${bottomGap}px`);
+      if (width === 390) {
+        const input = page.getByRole('textbox', { name: '채팅 메시지 입력' });
+        const mobileNav = page.getByRole('navigation', { name: '모바일 주 메뉴' });
+        await input.focus();
+        // 모바일 키보드처럼 레이아웃 높이는 그대로 두고 보이는 높이만 줄인다.
+        await page.evaluate(() => {
+          Object.defineProperty(visualViewport, 'height', { configurable: true, value: 390 });
+          visualViewport.dispatchEvent(new Event('resize'));
+        });
+        await mobileNav.waitFor({ state: 'hidden' });
+        assert.ok((await input.boundingBox()).y < 390);
+        await page.keyboard.insertText('모바일 작성 초안');
+        assert.equal(await input.inputValue(), '모바일 작성 초안');
+        await page.evaluate(() => {
+          delete visualViewport.height;
+          visualViewport.dispatchEvent(new Event('resize'));
+        });
+        await mobileNav.waitFor();
+        await input.fill('');
+      }
 
       // 제목 변경: 취소 후 실제 저장
       await page.locator('[data-chat-view="start-rename"]').click();
@@ -655,16 +693,22 @@ for (const width of [1440, 390]) {
       await page.locator('#chat-message-input').fill('합성 센트럴 아이파크');
       await page.locator('#chat-message-form button[type="submit"]').click();
 
-      // 좌측 타임라인에 user + assistant 응답 기록
+      // 채팅 기록에 사용자와 도우미 응답이 함께 표시된다.
       await page.locator('.chat-bubble-user').getByText('합성 센트럴 아이파크').waitFor();
       await page.locator('.chat-bubble-assistant').getByText(/총 2건/).waitFor();
 
-      // 우측 S-02 패널: 같은 이름 2건 미병합 + 공고일·공고번호·주택관리번호·유형·접수 상태 + 조회 범위 안내
+      // 채팅에는 폼이 없고 회차 확인이 필요한 경우 별도 화면으로 이동한다.
+      assert.equal(await page.locator('.lookup-panel').count(), 0);
+      await page.getByRole('button', { name: '조회한 공고 회차 보기' }).click();
+      await page.waitForURL(url => url.hash === '#lookup/name');
+      assert.equal(await page.getByRole('link', { name: '채팅으로 돌아가기' }).getAttribute('href'), '#chat/' + createdChatId);
       await page.locator('.lookup-dup-banner').waitFor();
       assert.equal(await page.locator('.lookup-edition-card').count(), 2);
+      assert.equal(reads.filter(path => path === '/api/v1/notices/lookup').length, 0);
+      assert.equal(reads.filter(path => path === '/api/v1/notices').length, 0);
       const cardsText = await page.locator('.lookup-radio-list').innerText();
       assert.ok(cardsText.includes('2026.10.23'));
-      assert.ok(cardsText.includes('2026.09.01'));
+      assert.ok(cardsText.includes('2026.09.24'));
       assert.ok(cardsText.includes('9900000040'));
       assert.ok(cardsText.includes('9900000019'));
       assert.ok(cardsText.includes('재공급'));
@@ -673,7 +717,7 @@ for (const width of [1440, 390]) {
 
       // 두 번째 회차(주택형 미확인 보류 사례)로 라디오를 바꾸면 CTA 공고일이 바뀌고 S-03에서 시작이 막힌다.
       await page.locator('.lookup-edition-card input[value="9900000019:9900000019"]').check();
-      assert.ok((await page.locator('[data-chat-view="select-edition"]').innerText()).includes('2026.09.01'));
+      assert.ok((await page.locator('[data-chat-view="select-edition"]').innerText()).includes('2026.09.24'));
       await page.locator('[data-chat-view="select-edition"]').click();
       const heldDialog = page.getByRole('dialog');
       await heldDialog.getByText('주택형 확인 필요').waitFor();
@@ -706,8 +750,31 @@ for (const width of [1440, 390]) {
       await page.locator('#chat-message-form button[type="submit"]').click();
       await page.locator('.chat-bubble-assistant').getByText(/개인 청약 자격 판정이나 가격 전망은 제공하지 않습니다/).waitFor();
 
+      if (width === 390) {
+        await page.setViewportSize({ width, height: 400 });
+        const timeline = page.getByRole('region', { name: '채팅 기록' });
+        await timeline.focus();
+        await timeline.press('PageDown');
+        await page.waitForFunction(() => document.querySelector('#chat-timeline').scrollTop > 0);
+        const send = page.getByRole('button', { name: '전송', exact: true });
+        await send.click({ trial: true });
+        await page.setViewportSize({ width, height: 900 });
+      }
+
+      if (width === 1440) {
+        // 같은 계정·쿼리여도 최근 결과가 아니면 독립 조회가 서버 권한과 회차를 다시 확인한다.
+        await page.locator('#chat-message-input').fill('9900000040');
+        await page.locator('#chat-message-form button[type="submit"]').click();
+        const lookupLink = page.getByRole('button', { name: '조회한 공고 회차 보기' });
+        await lookupLink.waitFor();
+        await page.clock.setFixedTime(new Date('2026-11-22T02:01:01Z'));
+        await lookupLink.click();
+        await page.locator('.lookup-edition-card').getByText('합성 센트럴 아이파크', { exact: true }).waitFor();
+        assert.equal(reads.filter(path => path === '/api/v1/notices/lookup').length, 1);
+      }
+
       // 조회 범위 밖 번호 검색 시 범위 밖 안내 표시
-      await page.locator('[data-lookup-mode="number"]').click();
+      await page.goto(origin + '/#lookup/number');
       await page.locator('#lookup-query').fill('2020000001');
       await page.locator('#notice-lookup-form button[type="submit"]').click();
       await page.getByRole('heading', { name: '조회 범위 안에서 일치하는 공고를 찾지 못했습니다.' }).waitFor();
@@ -815,6 +882,110 @@ test('a zero-match lookup from a partially collected index is held instead of sh
     await page.getByRole('heading', { name: '수집이 완전하지 않아 0건으로 확정하지 않습니다.' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '조회 범위 안에서 일치하는 공고를 찾지 못했습니다.' }).count(), 0);
     assert.ok((await page.locator('.lookup-scope-box').innerText()).includes('부분 수집'));
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('today’s catalog reaches the last archive page and lookup discloses the 50-row cap and actual publication scope', async () => {
+  const index = makeSyntheticIndex();
+  index.publicationScope = 'all_available';
+  index.publicationWindow = { start: '2020-01-02', end: AS_OF };
+  const archive = Array.from({ length: 120 }, (_, i) => {
+    const number = String(9900000200 + i);
+    const oldest = i === 119;
+    return {
+      ...index.notices[0],
+      houseManageNo: number,
+      noticeNo: number,
+      title: oldest ? '합성 기록 제목 마지막 회차' : `합성 기록 제목 ${i + 1}`,
+      edition: oldest ? '2020-01-02' : '2026-10-26',
+      application: oldest ? { start: '2020-01-04', end: '2020-01-05' } : { start: '2026-10-28', end: '2026-10-29' },
+    };
+  });
+  index.notices.push(...archive);
+  const oldest = archive.at(-1);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const offsets = [], lookupQueries = [];
+  let showRecent = false;
+  try {
+    await attachAuthAdapter(context, OWNER_A);
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/api/v1/notices') {
+        const result = evaluateNoticeDirectory(index, parseNoticeDirectoryQuery(url.searchParams), AS_OF);
+        offsets.push([result.appliedQuery.includeClosed, result.page.offset]);
+        return route.fulfill({ json: result });
+      }
+      if (url.pathname === '/api/v1/notices/lookup') {
+        const query = parseNoticeLookupQuery(url.searchParams);
+        lookupQueries.push(query.raw);
+        const recent = { ...index, publicationScope: 'recent_30_days',
+          publicationWindow: { start: '2026-10-24', end: AS_OF },
+          notices: index.notices.filter(notice => notice.edition >= '2026-10-24') };
+        return route.fulfill({ json: evaluateNoticeLookup(showRecent ? recent : index, query, AS_OF) });
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin + '/#home');
+    await page.getByRole('article', { name: '합성 가람 아파트' }).waitFor();
+    assert.deepEqual(offsets, []);
+    await page.getByRole('navigation', { name: '모바일 주 메뉴' })
+      .getByRole('link', { name: '오늘의 청약', exact: true }).click();
+    const scope = page.locator('.directory-foot');
+    await scope.getByText('제공되는 전체 기간', { exact: true }).waitFor();
+    assert.match(await scope.innerText(), /2020\.01\.02 – 2026\.11\.22/);
+    assert.match(await scope.innerText(), /00:17 KST/);
+    assert.deepEqual(offsets, [[false, 0]]);
+
+    await page.getByLabel('종료 공고 포함').check();
+    const more = page.getByRole('button', { name: '공고 더 보기' });
+    const cards = page.locator('button.notice-card');
+    await more.waitFor();
+    assert.equal(await cards.count(), 12);
+    assert.deepEqual(offsets, [[false, 0], [true, 0]]);
+    for (let i = 0; i < 4; i++) await more.click();
+    await cards.nth(59).waitFor();
+    assert.equal(await cards.count(), 60);
+    assert.deepEqual(offsets, [[false, 0], [true, 0], [true, 50]]);
+
+    await page.locator('#notice-search').fill(oldest.title);
+    await cards.getByText(oldest.title, { exact: true }).waitFor();
+    assert.equal(await cards.count(), 1);
+    assert.deepEqual(offsets, [[false, 0], [true, 0], [true, 50], [true, 100]]);
+    await page.locator('[data-filter="open"]').click();
+    await page.getByRole('heading', { name: '표시할 공고가 없습니다.' }).waitFor();
+    await page.locator('[data-filter="closed"]').click();
+    await cards.getByText(oldest.title, { exact: true }).waitFor();
+
+    await page.goto(origin + '/#lookup/name');
+    const lookup = page.locator('#lookup-query');
+    const submit = page.locator('#notice-lookup-form button[type="submit"]');
+    await lookup.fill('합성 기록 제목');
+    await submit.click();
+    await page.getByRole('heading', { name: /120건.*상위 50건 표시/ }).waitFor();
+    await page.getByText(/10자리 공고번호로 범위를 좁혀/).waitFor();
+    const lookupScope = page.locator('.lookup-scope-box');
+    await lookupScope.getByText('제공되는 전체 기간', { exact: true }).waitFor();
+    assert.equal(await page.locator('.lookup-edition-card').count(), 50);
+
+    await page.locator('[data-lookup-mode="number"]').click();
+    await lookup.fill(oldest.noticeNo);
+    await submit.click();
+    await page.locator('.lookup-edition-card').getByText(oldest.title, { exact: true }).waitFor();
+    assert.equal(await page.locator('.lookup-edition-card').count(), 1);
+    showRecent = true;
+    await submit.click();
+    await lookupScope.getByText('최근 30일', { exact: true }).waitFor();
+    assert.match(await lookupScope.innerText(), /2026\.10\.24 – 2026\.11\.22/);
+    await page.getByRole('heading', { name: '조회 범위 안에서 일치하는 공고를 찾지 못했습니다.' }).waitFor();
+    assert.deepEqual(lookupQueries, ['합성 기록 제목', oldest.noticeNo, oldest.noticeNo]);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

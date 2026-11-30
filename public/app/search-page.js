@@ -181,7 +181,7 @@ function resultPanel(s) {
     ${r.truncation.truncated ? `<p class="field-help">표시 한도로 충족 ${r.truncation.matchedOmitted}건과 확인 필요 ${r.truncation.needsReviewOmitted}건이 생략됐습니다.</p>` : ''}</div>`;
 }
 
-export function createSearchPage({ root, render, user, selectNotice }) {
+export function createSearchPage({ root, render, user, selectNotice, onProfileRead }) {
   let s = blank(),
     generation = 0,
     pending = 0,
@@ -393,6 +393,7 @@ export function createSearchPage({ root, render, user, selectNotice }) {
         const data = await api.readSharedProfile(controller.signal);
         if (!isAlive() || profileController !== controller || controller.signal.aborted) return;
         profileData = data;
+        onProfileRead(data);
         s.profileLoading = false;
         if (s.userEdited) {
           const status = root.querySelector('#search-profile-status');

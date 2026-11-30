@@ -229,30 +229,8 @@ test('a completed run opens each source independently, binds its snapshot and re
     };
     globalThis.supabase = { createClient: () => ({ auth, from: () => history }) };
   }, owner);
-  const { readLegalEvidence } = await import('../../src/server/legal-evidence.ts');
   const { readRegionalNews } = await import('../../src/server/regional-news-request.ts');
-  const asOf = '2026-10-05';
-  const legalContext = {
-    analysisId,
-    snapshotId,
-    noticeSource: 'applyhome_remainder',
-    noticeDate: asOf,
-    dataOrigin: 'collected',
-    status: 'available',
-    reference: {
-      contractVersion: 'law-reference/v1',
-      dataOrigin: 'collected',
-      asOf,
-      mst: '99900001',
-      lawId: '008243',
-      title: '주택공급에 관한 규칙',
-      promulgatedOn: '2025-01-02',
-      effectiveOn: '2025-02-03',
-      observedAt: '2026-10-05T12:00:00Z',
-      articles: [{ number: '21', branch: '2', heading: '합성 재공급 안내' }],
-    },
-  };
-  let law = readLegalEvidence(legalContext, analysisId, snapshotId);
+  let lawRequests = 0;
   let conditionStatus = 403;
   const comparisonFixture = JSON.parse(await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url)));
   const buildNewsPage = (pageNumber = 1) =>
@@ -310,7 +288,10 @@ test('a completed run opens each source independently, binds its snapshot and re
       return route.fulfill(conditionStatus === 200
         ? { json: { analysisId, runId, snapshotId, result: comparisonFixture } }
         : { status: conditionStatus, json: { error: conditionStatus === 403 ? 'comparison_source_restricted' : 'backend_unavailable' } });
-    if (p === refPath + '/legal-evidence') return route.fulfill({ json: law });
+    if (p === refPath + '/legal-evidence') {
+      lawRequests++;
+      return route.abort();
+    }
     if (p === refPath + '/regional-news') {
       const bodyText = req.postData();
       const parsed = bodyText ? JSON.parse(bodyText) : {};
@@ -331,30 +312,12 @@ test('a completed run opens each source independently, binds its snapshot and re
   try {
     const p = await ctx.newPage();
     p.setDefaultTimeout(6000);
-    await p.goto(origin + '/#run/' + analysisId + '/' + runId);
+    const hash = '#run/' + analysisId + '/' + runId;
+    await p.goto(origin + '/' + hash + '/law');
+    await p.waitForURL(url => url.hash === hash);
     await p.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
-    await p.getByRole('link', { name: '법령 근거', exact: true }).click();
-    await p.getByText('합성 재공급 안내', { exact: true }).waitFor();
-    await p.locator('#analysis-conditions').click();
-    await p.locator('.condition-message').getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
-    assert.equal(await p.locator('.condition-detail').count(), 0);
-    await p.locator('#analysis-conditions').click();
-    assert.equal(
-      await p.getByRole('link', { name: '당시 시행본 원문' }).getAttribute('href'),
-      'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=99900001&efYd=20250203',
-    );
-    await p.getByText('최초·재공급 공고', { exact: true }).waitFor();
-    law = readLegalEvidence(
-      { ...legalContext, status: 'version_unverified', reference: null },
-      analysisId,
-      snapshotId,
-    );
-    await p.getByRole('button', { name: '다시 확인' }).click();
-    await p.getByRole('link', { name: '법령 개정 이력 열기' }).waitFor();
-    assert.equal(await p.getByText('합성 재공급 안내', { exact: true }).count(), 0);
-    law = { ...law, snapshotId: runId };
-    await p.getByRole('button', { name: '다시 확인' }).click();
-    await p.getByText('법령 조회 실패', { exact: true }).waitFor();
+    assert.equal(await p.getByRole('link', { name: '법령 근거', exact: true }).count(), 0);
+    assert.equal(await p.locator('.analysis-tabs a[aria-current]').innerText(), '가격 비교');
     assert.equal(requests.length, 0);
     const firstNews = pauseNextNews();
     await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
@@ -457,8 +420,8 @@ test('a completed run opens each source independently, binds its snapshot and re
     const staleNews = pauseNextNews();
     await p.getByRole('button', { name: '다시 조회' }).click();
     await staleNews.started;
-    await p.getByRole('link', { name: '법령 근거', exact: true }).click();
-    await p.getByText('법령 조회 실패', { exact: true }).waitFor();
+    await p.getByRole('link', { name: '가격 비교', exact: true }).click();
+    await p.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
     newsOverride = { ...ready, status: 'source_restricted', search: null };
     await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
     await p.getByText('출처 표시 보류', { exact: true }).waitFor();
@@ -468,6 +431,7 @@ test('a completed run opens each source independently, binds its snapshot and re
       JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]),
     );
     assert.equal(stores.includes('합성 기사'), false);
+    assert.equal(lawRequests, 0);
   } finally {
     releaseNews.forEach(resume => resume());
     await ctx.close();
@@ -487,9 +451,9 @@ for (const width of [1440, 390]) {
     try {
       const page = await ctx.newPage();
       await page.goto(origin + '/#sample/saved/law');
-      await page.getByText('판본 표시 예시', { exact: true }).waitFor();
-      await page.getByText('합성 재공급 예시', { exact: true }).waitFor();
-      assert.equal(await page.getByRole('link', { name: '당시 시행본 원문' }).count(), 0);
+      await page.waitForURL(url => url.hash === '#sample/saved');
+      await page.locator('.comparison-stage').waitFor();
+      assert.equal(await page.getByRole('link', { name: '법령 근거', exact: true }).count(), 0);
       await page.getByRole('link', { name: '지역 뉴스', exact: true }).click();
       await page.locator('.ref-news-list li').first().waitFor();
       assert.notEqual(await page.evaluate(() => document.activeElement?.id), 'ref-query-action');
@@ -507,8 +471,8 @@ for (const width of [1440, 390]) {
       assert.equal(await guestNav.getByRole('button', { name: '다음' }).isDisabled(), true);
       await guestNav.getByRole('button', { name: '이전' }).click();
       await page.waitForFunction(() => document.querySelector('.ref-page-status')?.textContent?.trim() === '2 / 3');
-      await page.getByRole('link', { name: '법령 근거', exact: true }).click();
-      await page.getByText('판본 표시 예시', { exact: true }).waitFor();
+      await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+      await page.locator('.comparison-stage').waitFor();
       await page.goBack();
       await page.waitForFunction(() => document.querySelector('.ref-page-status')?.textContent?.trim() === '1 / 3');
       assert.equal(await page.locator('.ref-news-list h3').count(), 10);
@@ -706,13 +670,28 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     assert.equal(await submit.isDisabled(), true);
 
     const input=p.getByLabel('목적지 주소');
-    await input.fill('서울특별시 가람구 합성로 24');
+    const destination='서울특별시 중구 세종대로 110';
+    const committed=await input.evaluate((field, value)=>{
+      field.focus();
+      const form=field.form;
+      const button=form.querySelector('button[type="submit"]');
+      field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+      field.value='서';
+      field.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,inputType:'insertCompositionText',data:'서'}));
+      const disabledDuring=button.disabled;
+      const sameInput=document.activeElement===field && field.isConnected;
+      // 마지막 input 이벤트를 보내지 않는 입력기에서도 조합 완료의 현재 값을 읽어야 한다.
+      field.value=value;
+      field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:value}));
+      return {disabledDuring,sameInput,enabledOnCommit:!button.disabled};
+    },destination);
+    assert.deepEqual(committed,{disabledDuring:true,sameInput:true,enabledOnCommit:true});
     assert.equal(await submit.isDisabled(), false);
     await submit.click();
     await p.getByText('제공자가 이 환경의 요청을 승인하지 않았습니다.').waitFor();
     assert.equal(await p.locator('.commute-time b').innerText(),'10');
     assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 광진구 가람로 999[\s\S]*청약홈 공고 공급위치 기준/);
-    assert.deepEqual(postedBodies[0], {destination:'서울특별시 가람구 합성로 24'});
+    assert.deepEqual(postedBodies[0], {destination});
     assert.equal(await p.evaluate(()=>window.confirmations.length),0);
 
     await p.getByRole('button',{name:'공유 목적지로 저장'}).click(); await p.getByRole('button',{name:'취소',exact:true}).click();
@@ -720,27 +699,53 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     await p.getByRole('button',{name:'공유 목적지로 저장'}).click(); await p.getByRole('button',{name:'확인하고 반영'}).click();
     await p.getByText('공유 목적지를 저장했습니다.').waitFor();
     assert.deepEqual(await p.evaluate(()=>window.confirmations),[{name:'confirm_commute_destination',
-      args:{p_user_id:owner,p_base_revision:0,p_destination:'서울특별시 가람구 합성로 24'}}]);
+      args:{p_user_id:owner,p_base_revision:0,p_destination:destination}}]);
 
     // 자동 출발지가 있어도 직접 입력으로 전환해 조회할 수 있다.
     await p.getByRole('button',{name:'출발지 직접 입력'}).click();
     const originInput=p.locator('#commute-origin');
-    await originInput.fill('서울특별시 광진구 예시로 15');
+    const manualOrigin='서울특별시 광진구 예시로 15';
+    const ime=await ctx.newCDPSession(p);
+    await originInput.selectText();
+    await ime.send('Input.imeSetComposition',{text:'서',selectionStart:1,selectionEnd:1});
+    assert.equal(await originInput.inputValue(),'서');
+    assert.equal(await submit.isDisabled(),true);
+    await ime.send('Input.insertText',{text:manualOrigin});
+    await ime.detach();
+    assert.equal(await originInput.inputValue(),manualOrigin);
+    assert.equal(await submit.isDisabled(),false);
     await submit.click();
     await p.locator('.commute-result-origin').getByText('입력한 단지 주소 기준').waitFor();
-    assert.deepEqual(postedBodies[1], {destination:'서울특별시 가람구 합성로 24',origin:'서울특별시 광진구 예시로 15'});
+    assert.deepEqual(postedBodies[1], {destination,origin:manualOrigin});
 
     await input.fill('변경로 10'); assert.equal(await p.locator('.commute-mode').count(),0);
-    await p.getByRole('link',{name:'법령 근거',exact:true}).click();
+    await p.getByRole('link',{name:'지역 뉴스',exact:true}).click();
     await p.getByRole('link',{name:'출퇴근',exact:true}).click();
-    await p.waitForFunction(()=>document.querySelector('#commute-destination')?.value==='서울특별시 가람구 합성로 24');
+    await p.waitForFunction(value=>document.querySelector('#commute-destination')?.value===value,destination);
     await p.getByText('공유 프로필에 저장한 목적지를 불러왔습니다.', { exact: true }).waitFor();
     assert.equal(queries,2);
     assert.equal(previews,2);
     await submit.click();
     await p.getByText('제공자가 이 환경의 요청을 승인하지 않았습니다.').waitFor();
-    assert.deepEqual(postedBodies[2], {destination:'서울특별시 가람구 합성로 24'});
+    assert.deepEqual(postedBodies[2], {destination});
     assert.equal(await p.evaluate(()=>window.confirmations.length),1);
+
+    // 저장한 값을 불러온 뒤 공백으로 지우거나 한글 주소를 붙여넣어 바로 조회한다.
+    await input.fill('　  ');
+    assert.equal(await submit.isDisabled(),true);
+    await input.press('Enter');
+    assert.equal(queries,3);
+    const pasted='  서울특별시 중구 을지로 30　';
+    await input.evaluate((field,value)=>{
+      // 붙여넣기로 값이 바뀐 뒤 브라우저가 내보내는 input 이벤트다.
+      field.setRangeText(value,0,field.value.length,'end');
+      field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:value}));
+    },pasted);
+    assert.equal(await submit.isDisabled(),false);
+    await input.press('Enter');
+    await p.getByRole('region',{name:'수단별 경로 결과'}).waitFor();
+    assert.deepEqual(postedBodies[3], {destination:pasted.trim()});
+    assert.equal(await p.getByText('공유 프로필에 저장한 목적지를 불러왔습니다.').count(),0);
   } finally {await ctx.close();}
 });
 

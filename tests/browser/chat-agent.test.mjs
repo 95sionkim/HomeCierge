@@ -526,10 +526,14 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
   assert.match(summaryText, /합성 가람 아파트/);
   assert.match(summaryText, /합성 센트럴 아이파크/);
 
-  // 공고 카드 '회차 확인·주택형 선택' 클릭 -> 오른쪽 S-02 공고 찾기 패널 조회 연동
+  // 과거 공고 카드에서도 별도 조회 화면으로 이동해 원래 채팅으로 돌아갈 수 있다.
+  assert.equal(await page.locator('.lookup-panel').count(), 0);
   await page.locator('[data-chat-agent="open-notice-lookup"][data-notice-no="9900000101"]').click();
   await page.waitForSelector('.lookup-edition-card');
   assert.match(await page.locator('.lookup-panel').innerText(), /합성 가람 아파트/);
+  await page.getByRole('link', { name: '채팅으로 돌아가기' }).click();
+  await page.locator('[data-chat-search-summary]').waitFor();
+  assert.equal(await page.locator('.lookup-panel').count(), 0);
 
   // 4) 공유 프로필 변경안 -> O-3 다이얼로그에서 직접 승인 -> 채팅 카드 상태 '승인 반영됨' 갱신
   await page.locator('[data-chat-agent="review-profile"]').click();

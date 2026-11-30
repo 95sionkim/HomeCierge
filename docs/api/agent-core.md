@@ -9,7 +9,7 @@
 | 모듈 | 역할 |
 | --- | --- |
 | [`scripts/agent_llm.py`](../../scripts/agent_llm.py) | 공급자 인터페이스(`LLMProvider`), OpenAI Responses API(`POST https://api.openai.com/v1/responses`) 어댑터(`OpenAIResponsesProvider`), PRD §7.6.1 단가표 기반 비용 추정, 테스트·오프라인 회귀용 합성 대역(`StubProvider`, 비교 대화·채팅 홈 겸용) |
-| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v2`, `AGENT_TURN_OUTPUT_SCHEMA`) 및 채팅 홈용(`chat-agent-v3`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
+| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v3`, `AGENT_TURN_OUTPUT_SCHEMA`) 및 채팅 홈용(`chat-agent-v4`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
 | [`scripts/agent_tools.py`](../../scripts/agent_tools.py) | 비교 대화 도구 4종(`read_comparison_summary`, `explain_holds`, `propose_period_change`, `propose_condition_change`)과 출처별 `llm_permission` 필터, 채팅 홈 도구 4종(`lookup_notices`, `extract_search_conditions`, `propose_shared_profile_change`, `describe_service_capabilities`). 제안 도구는 초안만 만들며 검증·실행·저장은 서버와 DB가 수행 |
 | [`scripts/agent_orchestrator.py`](../../scripts/agent_orchestrator.py) | 비교 대화 턴(`run_turn`, `validate_turn_output`) 및 채팅 홈 턴(`run_chat_turn`, `validate_chat_turn_output`). 도구 호출 루프, A-58 근거(숫자·금액·면적·날짜·건수·행정구역명) 일치·금지 표현·제안 형식 검증 |
 | [`scripts/agent_cli.py`](../../scripts/agent_cli.py) | 합성 또는 고정 `comparison/v1` 파일로 한 턴을 실행해 JSON을 출력하는 CLI(`--provider stub|openai`, `--model`). Colab과 평가셋 비교에서 직접 재사용 |
@@ -19,7 +19,9 @@
 
 ## 분석에 없는 공개 정보를 검색한다
 
-분석 대화 `agent-core-v2`는 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
+분석 대화에서 법령을 물으면 적용 시점에 맞는 공식 원문을 검색해 인용한다. `agent-core-v3`는 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
+
+같은 채팅에서 지역만 바꾸면 사용자가 해당 발화를 보낸 시점에 이미 받았던 추천 조건을 이어받는다. 워커는 서버가 저장한 조건과 새 발화를 결합한다. 모델에는 이전 추천 결과가 있었다는 표시만 전달한다.
 
 ## 2. 검증 규칙과 거절 처리 (A-58)
 

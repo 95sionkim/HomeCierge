@@ -154,7 +154,7 @@ for (const width of [1440, 390]) {
       assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
 
       const tabs = page.locator('.analysis-tabs a');
-      assert.deepEqual(await tabs.allInnerTexts(), ['가격 비교', '내 자금', '출퇴근', '법령 근거', '지역 뉴스', '보고서']);
+      assert.deepEqual(await tabs.allInnerTexts(), ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);
       assert.equal(await page.locator('.analysis-tabs a[aria-current="page"]').innerText(), '가격 비교');
 
       const guide = page.locator('.tab-guide[data-guide="comparison"]');

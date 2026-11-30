@@ -236,12 +236,12 @@ async function request(path, method = 'GET', body, signal, media = 'json', extra
   return data;
 }
 
-export function listNotices({ limit, cursor, includeClosed } = {}) {
+export function listNotices({ limit, cursor, includeClosed } = {}, signal) {
   const query = new URLSearchParams();
   if (limit != null) query.set('limit', String(limit));
   if (cursor != null) query.set('cursor', cursor);
   if (includeClosed != null) query.set('includeClosed', String(includeClosed));
-  return request('/api/v1/notices?' + query);
+  return request('/api/v1/notices?' + query, 'GET', undefined, signal);
 }
 
 export function lookupNotices({ q, mode = 'auto' } = {}, signal) {
