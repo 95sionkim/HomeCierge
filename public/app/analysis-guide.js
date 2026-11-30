@@ -1,7 +1,7 @@
 // 분석 화면의 안내 틀: 단계 표시 → 선택 요약 → 조건 바·검토 탭 → 탭 머리 → 본문.
 // 캐릭터의 질문·안내는 해요체, 데이터·상태 문구는 합니다체를 쓴다. 캐릭터는 판단을 표현하지 않는다.
 import { esc, icon, houseTypeArea, supplyLabel } from './display.js';
-import { noticeRange, priceLabel, priceUnitNoun } from './comparison-values.js';
+import { marketOnlyHolds, noticeRange, priceLabel, priceUnitNoun } from './comparison-values.js';
 import { mascot } from './mascot.js';
 
 // 검토 탭의 이름과 순서. 키는 주소의 구획 이름이다(#…/funding 등).
@@ -105,7 +105,9 @@ export function tabGuide(section, data) {
   if (!guide) return '';
   const held = section === 'comparison' && data && data.completeness !== 'complete';
   const detail = held
-    ? '확인하지 못한 근거가 있어 일부 비교를 보류했어요. 빠진 근거와 지금 볼 수 있는 값을 나눠 보여 드려요.'
+    ? marketOnlyHolds(data)
+      ? '공고 가격은 확인했어요. 주변 실거래에서 더 확인해야 할 근거를 아래에 보여 드려요.'
+      : '확인하지 못한 근거가 있어 일부 비교를 보류했어요. 빠진 근거와 지금 볼 수 있는 값을 나눠 보여 드려요.'
     : guide.detail;
   return `<div class="tab-guide" data-guide="${esc(section)}">
     ${mascot(guideMascot(section, data), { size: 60, className: 'tab-guide-mascot' })}

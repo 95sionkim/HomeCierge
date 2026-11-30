@@ -1060,6 +1060,7 @@ async function readRun(route, version = routeVersion) {
           ownerId: state.session.id,
           analysisId: route.analysisId,
           runId: route.runId,
+          comparison: state.comparison,
         });
         // 단지 주요정보 카드와 금액 구성은 근거 응답에서 읽는다. 실패하면 카드 없이 결과를 그대로 보여 준다.
         void loadEvidence({ analysisId: route.analysisId, runId: route.runId, account })

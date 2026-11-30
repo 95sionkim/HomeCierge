@@ -28,6 +28,24 @@ export function noticeRange(price) {
   return { min, max };
 }
 
+export function heldNoticeRooms(price) {
+  const rooms = price?.heldRooms ?? [];
+  return price?.scope === 'selected_room' ? rooms.filter(room => room.room === price.room) : rooms;
+}
+
+export function confirmedNoticePrice(price) {
+  return Boolean(noticeRange(price) && !heldNoticeRooms(price).length);
+}
+
+const marketSubjects = new Set(['collection', 'trade', 'trade_kind', 'trade_evidence', 'region', 'ranking', 'period']);
+
+export function marketOnlyHolds(data) {
+  return data?.completeness !== 'complete' && confirmedNoticePrice(data?.noticePrice) &&
+    Boolean(data.holds?.length) && data.holds.every(hold =>
+      marketSubjects.has(hold.subject) ||
+      ['trade_region_membership_unverified', 'straight_line_distance_unverified'].includes(hold.reasonCode));
+}
+
 export function priceLabel(range) {
   if (!range) return '—';
   return range.min === range.max ? won(range.min) : won(range.min) + ' – ' + won(range.max);

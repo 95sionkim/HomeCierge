@@ -99,6 +99,20 @@ function resupplyComparison() {
   return data;
 }
 
+function confirmedPricesAndHeldTrades() {
+  const data = resupplyComparison();
+  const firstRoom = data.noticePrice.confirmedRooms[0];
+  data.noticePrice.confirmedRooms.push({ ...firstRoom, room: '101동 102호' });
+  data.noticePrice.heldRooms = [];
+  data.target.supplyArea = { status: 'held', m2: null, evidence: [] };
+  data.conditions.area = { basis: 'exclusive_area_class', class: 84 };
+  data.holds = [
+    ...Array.from({ length: 208 }, () => ({ subject: 'trade', reasonCode: 'trade_region_membership_unverified' })),
+    { subject: 'ranking', reasonCode: 'straight_line_distance_unverified' },
+  ];
+  return data;
+}
+
 function evidenceDetail() {
   return {
     contractVersion: 'comparison-evidence-detail/v1', analysisId: aid, runId: rid, snapshotId: snap, dataOrigin: 'collected',
@@ -147,27 +161,35 @@ function evidenceDetail() {
 }
 
 function supplementContext(mode) {
-  const secured = mode === 'secured';
+  const secured = mode !== 'missing';
+  const reasons = {
+    secured: ['no_confirmed_room_subtotal', 'options_table_not_found', 'sale_price_component_mismatch'],
+    blank: [],
+    'optional-supply': ['target_supply_area_unverified'],
+    schedule: ['payment_schedule_missing', 'target_supply_area_unverified'],
+    revision: ['in_pdf_correction_unverified'],
+    missing: ['official_document_missing', 'payment_schedule_missing'],
+  };
   return {
     contractVersion: 'upload-supplement-context/v1', analysisId: aid, runId: rid, runStatus: 'finished', snapshotId: snap,
     eligible: true, needsSupplement: true, target,
-    reasonCodes: secured
-      ? ['no_confirmed_room_subtotal', 'options_table_not_found', 'sale_price_component_mismatch']
-      : ['official_document_missing', 'payment_schedule_missing'],
+    reasonCodes: reasons[mode],
     documents: secured ? [{
       id: doc, version, source: 'official', originCheck: 'confirmed', status: 'accepted', reasons: [],
       houseManageNo: '9900000001', noticeNo: '9900000042', edition: '2026-10-05',
     }] : [],
-    issues: secured ? [
+    issues: mode === 'secured' ? [
       { code: 'sale_price_component_mismatch', stage: null, modelNo: '01', houseType: '084.0000A', room: '101동 102호', item: 'sale_price' },
       { code: 'options_table_not_found', stage: null, modelNo: '01', houseType: '084.0000A', room: '101동 102호', item: 'required_options' },
+    ] : mode === 'blank' ? [
+      { code: 'options_table_not_found', stage: null, modelNo: '02', houseType: '099.0000A', room: null, item: 'required_options' },
     ] : [],
     currentSupplement: null, recentSupplements: [],
     uploadRules: { bucket: 'analysis-uploads', accept: 'application/pdf', maxBytes: 50 * 1024 * 1024, sameNoticeRequired: true },
   };
 }
 
-async function openRun(width, mode, evidence = evidenceDetail()) {
+async function openRun(width, mode, evidence = evidenceDetail(), comparison = resupplyComparison()) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 } });
   await installMockSupabase(ctx, owner);
   const calls = { evidence: 0 };
@@ -183,7 +205,7 @@ async function openRun(width, mode, evidence = evidenceDetail()) {
       } });
     }
     if (p.endsWith('/result')) {
-      return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, rulesVersion: 'v1', result: resupplyComparison() } });
+      return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, rulesVersion: 'v1', result: comparison } });
     }
     if (p.endsWith('/evidence')) {
       calls.evidence += 1;
@@ -259,7 +281,7 @@ for (const width of [1440, 390]) {
         await panel.locator('.upload-supp-lead').innerText(),
         '공고문은 확보했지만 다음 값을 읽지 못했습니다: 분양가, 필수 옵션, 호실 소계. 아래 사유는 공식 공고문을 자동 점검한 결과입니다.',
       );
-      assert.equal(await panel.getByText('공식 모집공고문을 자동으로 확보하지 못했거나', { exact: false }).count(), 0);
+      assert.equal(await panel.getByText('이 실행에서 공식 모집공고문의 확보를 확인하지 못했습니다.', { exact: false }).count(), 0);
       // 업로드는 접힌 보조 행동이며 주 버튼으로 내세우지 않는다.
       assert.equal(await panel.locator('details.upload-supp-alt').evaluate((e) => e.open), false);
       assert.equal(await panel.locator('#upload-supplement-form button[type="submit"].primary').count(), 0);
@@ -279,11 +301,105 @@ test('acquisition failure keeps the upload panel as the main action and a failed
     const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="supplement"]');
     await panel.getByRole('heading', { name: '공고 PDF로 보완' }).waitFor();
     await panel.getByText('공고 PDF 보완 필요', { exact: true }).waitFor();
+    await panel.getByText('이 실행에서 공식 모집공고문의 확보를 확인하지 못했습니다.', { exact: false }).waitFor();
     assert.equal(await panel.locator('details.upload-supp-alt').count(), 0);
     assert.equal(await panel.locator('#upload-supplement-form button[type="submit"].primary').count(), 1);
     await page.locator('.price-panel').waitFor();
     assert.equal(await page.locator('.complex-info-panel').count(), 0);
     assert.equal(await page.locator('.price-components').count(), 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+for (const width of [1440, 390]) {
+  for (const mode of ['blank', 'optional-supply']) {
+    test(`confirmed official prices and trade-only holds avoid PDF repair with ${mode} reasons at ${width}px`, async () => {
+      const { ctx, page } = await openRun(width, mode, evidenceDetail(), confirmedPricesAndHeldTrades());
+      try {
+        const results = page.locator('[data-result-status="partial"]');
+        await results.locator('.result-heading').getByText('공고 가격은 확인했습니다.', { exact: false }).waitFor();
+        await results.locator('.result-heading').getByText('거래의 법정동·읍·면 소속과 단지의 직선거리 확인이 필요합니다.', { exact: false }).waitFor();
+        await page.locator('.tab-guide').getByText('공고 가격은 확인했어요.', { exact: false }).waitFor();
+        const hold = results.locator('.hold-panel');
+        await hold.getByRole('heading', { name: '주변 실거래 비교를 일부 보류했습니다' }).waitFor();
+        await hold.getByText('거래가 어느 법정동·읍·면에 속하는지 확인해야 합니다.', { exact: true }).waitFor();
+        await hold.getByText('단지 좌표가 확인되지 않아 거리 순위를 정할 수 없습니다.', { exact: true }).waitFor();
+        await hold.getByText('직선거리 계산에 필요한 단지 좌표', { exact: true }).waitFor();
+        assert.equal(await hold.getByText(/수집 자료 또는 공고 근거/).count(), 0);
+        await page.locator('.selection-summary').getByText('84㎡형', { exact: false }).first().waitFor();
+        assert.equal(await results.locator('.price-panel .room-breakdown').count(), 2);
+        assert.equal(await results.locator('.price-panel .held-room').count(), 0);
+        await results.locator('.result-evidence').getByText('근거 미확인', { exact: true }).waitFor();
+        await page.locator('.upload-supp-panel.is-loading').waitFor({ state: 'detached' });
+        assert.equal(await page.locator('.upload-supp-panel, #upload-supplement-form').count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      } finally {
+        await ctx.close();
+      }
+    });
+  }
+}
+
+test('known official document with uncertain revision may use the existing upload path', async () => {
+  const { ctx, page } = await openRun(390, 'revision');
+  try {
+    const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="supplement"]');
+    await panel.getByText('출처를 확인한 문서가 있습니다. 공고에 적용할 판본이나 첨부를 추가로 확인해야 합니다.', { exact: false }).waitFor();
+    assert.equal(await panel.getByText(/확보를 확인하지 못했습니다/).count(), 0);
+    assert.equal(await panel.locator('#upload-supplement-form button[type="submit"].primary').count(), 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('an older supply-area comparison keeps the explicit outstanding area reason', async () => {
+  const data = confirmedPricesAndHeldTrades();
+  data.conditions.area = { basis: 'supply', tolerancePercent: 5 };
+  data.holds = [{ subject: 'area', reasonCode: 'target_supply_area_unverified' }];
+  const { ctx, page } = await openRun(1440, 'blank', evidenceDetail(), data);
+  try {
+    const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="values-unread"]');
+    await panel.getByText('공고문은 확보했지만 다음 값을 읽지 못했습니다: 공급면적.', { exact: false }).waitFor();
+    assert.equal(await panel.locator('details.upload-supp-alt').evaluate(element => element.open), false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('an older response with empty reasons keeps the price hold recorded for another available unit', async () => {
+  const { ctx, page } = await openRun(390, 'blank');
+  try {
+    const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="values-unread"]');
+    await panel.getByText('공고문은 확보했지만 다음 값을 읽지 못했습니다: 분양가, 필수 옵션.', { exact: false }).waitFor();
+    assert.equal(await panel.getByText(/가격·면적·납부 일정이 보류/).count(), 0);
+    await page.locator('.price-panel').getByText('101동 101호', { exact: false }).first().waitFor();
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('an older response with empty reasons shows a recorded unverified total without assuming missing payment dates', async () => {
+  const data = resupplyComparison();
+  Object.assign(data.noticePrice, { status: 'held', minWon: null, maxWon: null, confirmedRooms: [], heldRooms: [], reasons: [] });
+  const { ctx, page } = await openRun(1440, 'blank', evidenceDetail(), data);
+  try {
+    const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="values-unread"]');
+    await panel.getByText('공고문은 확보했지만 다음 값을 읽지 못했습니다: 호실 소계.', { exact: false }).waitFor();
+    assert.equal(await panel.getByText(/납부 일정/).count(), 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('a payment-specific reason survives filter of confirmed prices and optional supply', async () => {
+  const { ctx, page } = await openRun(390, 'schedule', evidenceDetail(), confirmedPricesAndHeldTrades());
+  try {
+    const panel = page.locator('.upload-supp-panel[data-upload-supp-mode="values-unread"]');
+    await panel.getByText('공고문은 확보했지만 다음 값을 읽지 못했습니다: 납부 일정.', { exact: false }).waitFor();
+    await panel.getByText('납부 일정을 확인할 수 있는 공고문 근거가 없습니다.', { exact: true }).waitFor();
+    assert.equal(await panel.getByText(/공급면적/).count(), 0);
+    assert.equal(await page.locator('.price-panel .room-breakdown').count(), 2);
   } finally {
     await ctx.close();
   }
