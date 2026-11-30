@@ -956,7 +956,10 @@ def _synthetic_default_chat_turn(input_items):
 
     return base_reply(
         'help',
-        '희망 시·군·구와 최대 예산을 말씀하시면 확인 카드를 통해 맞춤 검색을 실행할 수 있습니다. 특정 공고명이나 10자리 공고번호로 회차를 찾는 것도 가능합니다.',
+        ('채팅에서 희망 지역과 분양가 예산에 맞는 청약 공고를 카드로 볼 수 있습니다. '
+         '내 예산이라고 말씀하시면 저장한 분양가 예산을 사용합니다.'
+         if context.get('recommendationEnabled') else
+         '희망 시·군·구와 최대 예산을 말씀하시면 확인 카드를 통해 맞춤 검색을 실행할 수 있습니다. 특정 공고명이나 10자리 공고번호로 회차를 찾는 것도 가능합니다.'),
         citations=[{'kind': 'capability', 'reference': 'chat_home', 'label': '채팅 홈 기능 안내'}],
     )
 
