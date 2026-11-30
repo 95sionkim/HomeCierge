@@ -37,11 +37,13 @@ function priceSummary(price) {
 
 /**
  * 선택한 단지·평형·공급면적(부가 정보)·확인 호실 범위를 한 줄로 요약한다.
- * @param {{ data: any, input?: any, title?: string, noticeIndex?: number | null }} options
+ * @param {{ data: any, input?: any, recent?: any, notice?: any, noticeIndex: number }} options
  */
-export function selectionSummary({ data, input = null, title = '', noticeIndex = null }) {
-  const target = data?.target ?? null;
-  const name = target?.name || title || (input?.noticeNo ? `공고 ${input.noticeNo}` : '선택한 공고');
+export function selectionSummary({ data, input, recent, notice, noticeIndex }) {
+  // 근거 탭에 바로 들어오면 비교 결과를 읽지 않는다. 같은 회차·모델이나 같은 실행의 목록 정보로 표시한다.
+  const modelNo = input?.modelNo || recent?.modelNo;
+  const target = data?.target ?? notice?.models?.find(m => m.modelNo === modelNo) ?? recent;
+  const name = data?.target?.name || recent?.title || notice?.title || (input?.noticeNo ? `공고 ${input.noticeNo}` : '선택한 공고');
   const parts = [];
   if (target?.houseType || target?.areaClass) {
     const area = houseTypeArea(target.houseType, { exclusiveM2: target.exclusiveAreaM2, areaClass: target.areaClass });
@@ -50,14 +52,14 @@ export function selectionSummary({ data, input = null, title = '', noticeIndex =
     if (target.supplyArea?.status === 'confirmed') {
       parts.push(`<span class="selection-supply">공급 ${esc(supplyLabel(target.supplyArea.m2))} <small>(부가 정보)</small></span>`);
     }
-  } else if (input?.modelNo) {
-    parts.push(`<span>모델 <span class="code">${esc(input.modelNo)}</span></span>`);
+  } else if (modelNo) {
+    parts.push(`<span>모델 <span class="code">${esc(modelNo)}</span></span>`);
   }
   if (data?.noticePrice) {
     const price = priceSummary(data.noticePrice);
     parts.push(`<span class="selection-price${price.unverified ? ' is-unverified' : ''}">${esc(price.text)}${price.unverified ? '' : ' <small>분양가 + 필수 옵션</small>'}</span>`);
   }
-  const change = Number.isInteger(noticeIndex)
+  const change = noticeIndex >= 0
     ? `<button type="button" class="text-button selection-change" data-notice="${noticeIndex}" title="같은 공고에서 다른 주택형을 골라 새 분석을 시작합니다">선택 변경</button>`
     : `<a class="text-button selection-change" href="#notices" title="오늘의 청약에서 다른 공고를 고릅니다">선택 변경</a>`;
   return `<section class="selection-summary" aria-label="선택한 집">

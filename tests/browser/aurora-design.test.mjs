@@ -47,16 +47,19 @@ const noOverflow = (page) => page.evaluate(() => document.documentElement.scroll
 
 // 모든 캐릭터는 대체 텍스트 속성을 갖고, 장식이면 비워 화면 낭독기에서 숨긴다. 앱용 이미지는 256px로 줄인 파일을 읽는다.
 async function assertMascots(page) {
-  const mascots = await page.locator('img.mascot').evaluateAll((items) => items.map((img) => ({
-    alt: img.getAttribute('alt'), hidden: img.getAttribute('aria-hidden'), natural: img.naturalWidth,
-    state: img.dataset.mascot, src: new URL(img.src).pathname,
+  const mascots = await page.locator('img.mascot').evaluateAll((items) => Promise.all(items.map(async (img) => {
+    await img.decode();
+    return {
+      alt: img.getAttribute('alt'), hidden: img.getAttribute('aria-hidden'), natural: img.naturalWidth,
+      state: img.dataset.mascot, src: new URL(img.src).pathname,
+    };
   })));
   assert.ok(mascots.length > 0);
   for (const m of mascots) {
     assert.equal(typeof m.alt, 'string');
     if (m.alt === '') assert.equal(m.hidden, 'true');
     assert.match(m.src, /^\/app\/brand\/mascot\/0[1-7]-[a-z-]+\.png$/);
-    assert.ok(m.natural === 0 || m.natural <= 256, 'app mascot files are at most 256px');
+    assert.ok(m.natural > 0 && m.natural <= 256, 'app mascot files load at up to 256px');
   }
   return mascots;
 }
@@ -99,11 +102,13 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('the sidebar new conversation link opens chat home and focuses the composer', async () => {
+test('the root opens today’s notices and the sidebar new conversation link focuses the chat home composer', async () => {
   const { context, apiCalls } = await guestContext({ viewport: { width: 1440, height: 900 } });
   try {
     const page = await context.newPage();
-    await page.goto(origin + '/#notices');
+    await page.goto(origin + '/');
+    await page.locator('#notice-search').waitFor();
+    assert.equal(await page.title(), '오늘의 청약 | HomeCierge');
     const brand = page.locator('.rail .rail-brand');
     assert.equal(await brand.getAttribute('aria-label'), '홈시어지 HomeCierge 홈');
     assert.equal(await brand.locator('img.mascot').getAttribute('alt'), '');

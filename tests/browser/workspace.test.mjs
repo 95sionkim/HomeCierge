@@ -1130,10 +1130,24 @@ for (const width of [1440, 390]) {
         notice('9900000303', '합성 지역 미확인 공고', { regionCode: null, regionName: null, addressRegion: null }),
       ],
     };
+    const saved = analyses[0];
+    const olderRun = 'c2000000-0000-4000-8000-000000000042';
+    const runPath = '/api/v1/analyses/' + saved.analysisId + '/runs/';
+    const snapshotId = 'c2000000-0000-4000-8000-000000000099';
+    let comparisonReads = 0;
     await ctx.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       if (url.pathname === '/api/v1/notices') return route.fulfill({ json: directory });
+      if (url.pathname === runPath + saved.runId || url.pathname === runPath + olderRun) {
+        const runId = url.pathname.slice(runPath.length);
+        const input = runId === saved.runId ? { kind: 'snapshot', snapshotId } : {
+          kind: 'notice', noticeSource: 'applyhome_apt', houseManageNo: '9900000301',
+          noticeNo: '9900000301', edition: '2026-11-19', modelNo: '02',
+        };
+        return route.fulfill({ json: { analysisId: saved.analysisId, runId, snapshotId, status: 'finished', input } });
+      }
+      if (url.pathname.startsWith(runPath) && url.pathname.endsWith('/result')) comparisonReads++;
       return route.continue();
     });
     try {
@@ -1177,6 +1191,20 @@ for (const width of [1440, 390]) {
       assert.equal((await items.nth(0).locator('.history-area').innerText()).trim(), '59㎡형 · 059.9314B');
       assert.equal((await items.nth(1).locator('.history-area').innerText()).trim(), '84㎡형 · 084.9811C');
       assert.deepEqual(await page.evaluate(() => window.rpcCalls.filter((c) => c.name === 'list_recent_analyses').map((c) => c.args)).then((a) => a[0]), { p_limit: 30 });
+
+      // 뉴스 탭에 바로 들어가도 본인 실행의 저장된 평형을 표시한다. 비교·가격은 별도로 조회하지 않는다.
+      await page.goto(origin + '/#run/' + saved.analysisId + '/' + saved.runId + '/news');
+      const summary = page.getByRole('region', { name: '선택한 집' });
+      await summary.getByText(saved.title, { exact: true }).waitFor();
+      assert.match(await summary.innerText(), /59㎡형 · 전용 59\.9314㎡/);
+      assert.equal(await summary.locator('.selection-price').count(), 0);
+
+      // 같은 분석의 다른 실행이나 공고번호가 같은 다른 회차에서 주택형을 가져오지 않는다.
+      await page.goto(origin + '/#run/' + saved.analysisId + '/' + olderRun + '/news');
+      await summary.getByText('모델 02', { exact: true }).waitFor();
+      assert.equal(await summary.locator('.selection-area').count(), 0);
+      assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
+      assert.equal(comparisonReads, 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally {

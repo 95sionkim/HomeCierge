@@ -18,6 +18,7 @@ scripts/*
 !scripts/prepare_web.mjs
 supabase/
 docs/
+design/
 *.pdf
 *.hwp
 *.hwpx

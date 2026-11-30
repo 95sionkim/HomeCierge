@@ -91,11 +91,16 @@ async function loadRegionNames() {
   regionNamesLoading = task;
 }
 
-// Q-54: 분석 화면 머리의 지역 칩. 공고 목록의 같은 회차가 있으면 그 표시(확인 지역·주소 기준·미확인)를 그대로 쓴다.
+// 선택 변경과 지역 표시는 주택관리번호·공고번호·회차가 모두 일치하는 공고를 사용한다.
+function directoryIndexFor(ids) {
+  if (!ids?.houseManageNo || !ids.noticeNo || !ids.edition) return -1;
+  return state.directory?.notices?.findIndex(n => n.houseManageNo === ids.houseManageNo &&
+    n.noticeNo === ids.noticeNo && n.edition === ids.edition) ?? -1;
+}
+
+// Q-54: 같은 회차의 표시(확인 지역·주소 기준·미확인)를 그대로 쓴다.
 function analysisRegionChip(comparison) {
-  const input = state.run?.input;
-  const notice = input && state.directory?.notices?.find(
-    x => x.houseManageNo === input.houseManageNo && x.noticeNo === input.noticeNo && x.edition === input.edition);
+  const notice = state.directory?.notices?.[directoryIndexFor(state.run?.input)];
   if (notice) return regionChip(notice);
   const code = comparison?.regionDecision?.priority?.requestRegionCodes?.[0] ?? comparison?.collections?.[0]?.requestRegionCode;
   if (typeof code !== 'string' || !/^[0-9]{5}$/.test(code)) return '';
@@ -802,12 +807,12 @@ function render() {
     // 시안 v1.1: 단계 표시와 선택 요약 → 고정되는 조건 바·검토 탭 → 탭 머리(캐릭터·질문) → 본문 → 다음 행동 → 비교 대화.
     const summaryData = state.runError ? null : comparison || lookup?.data || null;
     const input = state.run?.input ?? null;
-    const target = summaryData?.target;
-    const ids = target?.noticeNo ? target : input;
-    const noticeIndex = ids?.noticeNo ? state.directory?.notices?.findIndex(n => n.noticeNo === ids.noticeNo &&
-      (!ids.houseManageNo || n.houseManageNo === ids.houseManageNo) && (!ids.edition || n.edition === ids.edition)) ?? -1 : -1;
-    const title = state.analyses?.find(a => a.analysisId === route.analysisId)?.title ?? '';
-    const head = `<div class="analysis-head">${analysisJourney(route.section)}${selectionSummary({ data: summaryData, input, title, noticeIndex: noticeIndex >= 0 ? noticeIndex : null })}</div>`;
+    const noticeIndex = directoryIndexFor(input?.kind === 'notice' ? input : summaryData?.target);
+    const recent = state.analyses.find(a => a.analysisId === route.analysisId && a.runId === route.runId);
+    const selection = selectionSummary({
+      data: summaryData, input, recent, notice: state.directory?.notices?.[noticeIndex], noticeIndex,
+    });
+    const head = `<div class="analysis-head">${analysisJourney(route.section)}${selection}</div>`;
     const guide = state.runError ? '' : tabGuide(route.section, comparison);
     const next = state.runError ? '' : nextStep(route.section, base);
     const slot = '<div id="conversation-panel-slot">';
