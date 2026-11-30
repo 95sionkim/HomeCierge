@@ -200,6 +200,208 @@ test('more cards remain searchable and provisional prices stay distinct from con
   }
 });
 
+const retryRun = {
+  analysisId: 'b3000000-0000-4000-8000-000000000001',
+  runId: 'b3000000-0000-4000-8000-000000000002',
+  snapshotId: 'b3000000-0000-4000-8000-000000000003',
+};
+const retryOwner = { id: 'b3000000-0000-4000-8000-000000000004', email: 'run-read@example.invalid' };
+const retryOtherOwner = { id: 'b3000000-0000-4000-8000-000000000005', email: 'other-read@example.invalid' };
+const retryRunHash = `#run/${retryRun.analysisId}/${retryRun.runId}`;
+const retryRunPath = `/api/v1/analyses/${retryRun.analysisId}/runs/${retryRun.runId}`;
+const temporaryReadError = { status: 503, json: { error: 'backend_unavailable' } };
+
+function retryRunState(status) {
+  return { json: { ...retryRun, status, snapshotId: status === 'finished' ? retryRun.snapshotId : null,
+    input: { kind: 'snapshot' }, submittedAt: '2026-11-30T02:11:00Z' } };
+}
+
+async function installRunReadFixture(context, onRead) {
+  await context.addInitScript(owner => {
+    let session = { user: owner, access_token: owner.id };
+    let listener;
+    window.__switchRunReader = user => {
+      session = { user, access_token: user.id };
+      listener('SIGNED_IN', session);
+    };
+    const auth = {
+      getSession: async () => ({ data: { session } }),
+      onAuthStateChange: cb => {
+        listener = cb;
+        return { data: { subscription: { unsubscribe() {} } } };
+      },
+    };
+    const history = {
+      select() { return this; }, eq() { return this; }, not() { return this; }, order() { return this; },
+      limit: async () => ({ data: [] }),
+    };
+    globalThis.supabase = { createClient: () => ({ auth, from: () => history }) };
+  }, retryOwner);
+  const requests = [], mutations = [];
+  await context.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname.startsWith('/api/v1/') && req.method() !== 'GET')
+      mutations.push([url.pathname, req.method()]);
+    const part = url.pathname === retryRunPath ? 'status' : url.pathname === retryRunPath + '/result' ? 'result' : null;
+    if (!part) return route.continue();
+    const owner = req.headers().authorization?.replace('Bearer ', '');
+    const entries = requests.filter(item => item.part === part && item.owner === owner);
+    const entry = { method: req.method(), part, owner, attempt: entries.length + 1 };
+    requests.push(entry);
+    const response = await onRead(entry);
+    await route.fulfill(response).catch(() => {});
+  });
+  return { requests, mutations };
+}
+
+async function retryComparison() {
+  const result = JSON.parse(await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url)));
+  return { json: { ...retryRun, result } };
+}
+
+test('analysis status and result outages recover without refreshing or restarting', async () => {
+  const context = await browser.newContext();
+  try {
+    const result = await retryComparison();
+    const { requests, mutations } = await installRunReadFixture(context, ({ part, attempt }) => {
+      if (part === 'status') {
+        if (attempt === 1 || attempt === 3) return temporaryReadError;
+        return retryRunState(attempt === 2 ? 'running' : 'finished');
+      }
+      if (attempt === 1) return { status: 503, contentType: 'text/plain', body: 'synthetic gateway offline' };
+      return result;
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(origin + '/' + retryRunHash);
+    await page.locator('[data-run-status="running"]').getByText('공고와 주택형, 공식 출처를 확인하고 있습니다.').waitFor();
+    await page.locator('[data-result-status]').waitFor();
+    assert.deepEqual(await page.getByRole('navigation', { name: '분석 보기' }).getByRole('link').allTextContents(),
+      ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);
+    assert.deepEqual(requests.map(({ part, method }) => [part, method]), [
+      ['status', 'GET'], ['status', 'GET'], ['status', 'GET'], ['status', 'GET'],
+      ['result', 'GET'], ['result', 'GET'],
+    ]);
+    assert.deepEqual(mutations, []);
+  } finally { await context.close(); }
+});
+
+test('analysis lookup stops after two retries and offers the existing manual reload', async () => {
+  const context = await browser.newContext();
+  try {
+    const result = await retryComparison();
+    const { requests, mutations } = await installRunReadFixture(context, ({ part, attempt }) => {
+      if (part === 'result') return result;
+      return attempt <= 3 ? temporaryReadError : retryRunState('finished');
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8500);
+    await page.goto(origin + '/' + retryRunHash);
+    const reload = page.getByRole('button', { name: '다시 조회', exact: true });
+    await reload.waitFor();
+    assert.deepEqual(requests.map(item => item.part), ['status', 'status', 'status']);
+    await reload.click();
+    await page.locator('[data-result-status]').waitFor();
+    assert.deepEqual(requests.map(item => item.part), ['status', 'status', 'status', 'status', 'result']);
+    assert.deepEqual(mutations, []);
+  } finally { await context.close(); }
+});
+
+test('analysis authentication, permission, missing-run and missing-result errors stop immediately', async () => {
+  const cases = [
+    { part: 'status', status: 401, code: 'authentication_required' },
+    { part: 'status', status: 404, code: 'run_not_found' },
+    { part: 'status', status: 404, body: 'synthetic plain 404' },
+    { part: 'status', status: 429, body: 'synthetic request limit' },
+    { part: 'result', status: 403, code: 'comparison_source_restricted' },
+    { part: 'result', status: 409, code: 'comparison_not_available' },
+  ];
+  await Promise.all(cases.map(async ({ part, status, code, body }) => {
+    const context = await browser.newContext();
+    try {
+      const reply = code ? { status, json: { error: code } } : { status, body, contentType: 'text/plain' };
+      const { requests, mutations } = await installRunReadFixture(context, (item) =>
+        item.part === part ? reply : retryRunState('finished'));
+      const page = await context.newPage();
+      page.setDefaultTimeout(6000);
+      await page.goto(origin + '/' + retryRunHash);
+      await page.getByRole('heading', { name: '분석을 불러오지 못했습니다.' }).waitFor();
+      // 자동 재조회가 있었다면 첫 1초 대기가 끝난 뒤 같은 GET이 한 번 더 기록된다.
+      await page.waitForTimeout(1150);
+      assert.deepEqual(requests.map(item => item.part), part === 'status' ? ['status'] : ['status', 'result'],
+        code ?? `non-JSON ${status}`);
+      assert.deepEqual(mutations, []);
+    } finally { await context.close(); }
+  }));
+});
+
+test('analysis retry delays and in-flight reads end on route, owner and visibility changes', { timeout: 15000 }, async () => {
+  const context = await browser.newContext();
+  let releaseOldResult, announceOldResult;
+  const oldResultStarted = new Promise(resolve => { announceOldResult = resolve; });
+  const holdOldResult = new Promise(resolve => { releaseOldResult = resolve; });
+  try {
+    const result = await retryComparison();
+    const { requests, mutations } = await installRunReadFixture(context, async ({ part, owner, attempt }) => {
+      if (part === 'result') {
+        if (owner === retryOwner.id) {
+          announceOldResult();
+          await holdOldResult;
+        }
+        return result;
+      }
+      return attempt === 1 ? temporaryReadError : retryRunState('finished');
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const firstOutage = () => page.waitForResponse(res => res.url().endsWith(retryRunPath) && res.status() === 503);
+    const statuses = owner => requests.filter(item => item.part === 'status' && item.owner === owner.id);
+    const firstOwnerOutage = firstOutage();
+    await page.goto(origin + '/' + retryRunHash);
+    await firstOwnerOutage;
+    await page.goto(origin + '/#analyses');
+    await page.getByRole('heading', { name: '내 분석', exact: true }).waitFor();
+    await page.waitForTimeout(1150);
+    assert.equal(statuses(retryOwner).length, 1);
+
+    await page.goto(origin + '/' + retryRunHash);
+    await oldResultStarted;
+    const aborted = page.waitForEvent('requestfailed', {
+      predicate: req => req.url().endsWith(retryRunPath + '/result'),
+    });
+    await page.evaluate(user => window.__switchRunReader(user), retryOtherOwner);
+    await page.waitForURL(url => url.hash === '#home');
+    await aborted;
+    releaseOldResult();
+    assert.equal(await page.locator('[data-result-status]').count(), 0);
+
+    const secondOwnerOutage = firstOutage();
+    await page.goto(origin + '/' + retryRunHash);
+    await secondOwnerOutage;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.getByRole('heading', { name: '세션을 확인하고 있습니다.' }).waitFor();
+    await page.waitForTimeout(1150);
+    assert.equal(statuses(retryOtherOwner).length, 1);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.locator('[data-result-status]').waitFor();
+    assert.equal(statuses(retryOtherOwner).length, 2);
+    assert.deepEqual(requests.filter(item => item.part === 'result').map(item => item.owner),
+      [retryOwner.id, retryOtherOwner.id]);
+    assert.deepEqual(mutations, []);
+  } finally {
+    releaseOldResult();
+    await context.close();
+  }
+});
+
 test('a completed run opens each source independently, binds its snapshot and releases earlier article text', async () => {
   const analysisId = 'a1000000-0000-4000-8000-000000000001',
     runId = 'a1000000-0000-4000-8000-000000000002',
