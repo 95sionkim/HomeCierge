@@ -1165,6 +1165,12 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
     web_query = raw_parsed.get('externalQuery') if isinstance(raw_parsed, dict) else None
     needs_web = isinstance(web_query, str) and bool(web_query.strip())
     passed, normalized, validation = validate_turn_output(raw_parsed, prepared_context, allow_external_only=needs_web)
+    if (not passed and needs_web and raw_parsed.get('proposal') is None
+            and all(reason.startswith('ungrounded_') for reason in validation['reasons'])):
+        # 검증되지 않은 내부 수치는 전부 버리고, 따로 요청한 공개 정보만 출처와 함께 답한다.
+        passed, normalized, validation = validate_turn_output(
+            {**raw_parsed, 'answer': '저장된 분석에서는 해당 수치를 확인할 수 없습니다.', 'citations': []},
+            prepared_context)
     if passed and needs_web:
         passages = []
         fallback = _NO_WEB_RESULT

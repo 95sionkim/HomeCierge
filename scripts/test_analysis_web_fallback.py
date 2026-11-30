@@ -41,9 +41,15 @@ class AnalysisWebFallbackTests(unittest.TestCase):
 
     def test_external_evidence_cannot_validate_private_analysis_values_or_fabricated_links(self):
         false_claim = planned('공공 주택 일반 기준', '이 단지의 비교 가격은 381억 원입니다.')
+        result, calls = process(false_claim, {'passages': [FACT]})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result['status'], 'answered')
+        self.assertNotIn('381', result['answer'])
+        self.assertIn('확인할 수 없습니다', result['answer'])
+        self.assertIn('18개월입니다. [1]', result['answer'])
         forged = planned('공공 주택 일반 기준', '웹에서 확인했습니다.')
         forged['citations'] = [{'kind': 'external_web', **SOURCE}]
-        for output in (false_claim, forged):
+        for output in (forged, planned('주택 비교', '이 아파트 매수를 강력 추천합니다.')):
             result, calls = process(output, {'passages': [FACT]})
             self.assertEqual(result['status'], 'rejected')
             self.assertFalse(calls)

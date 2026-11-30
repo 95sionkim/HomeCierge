@@ -39,6 +39,9 @@ _BUDGET = re.compile(
     rf'(?<![0-9.,+\-])(?:{_NUMBER}\s*억(?:\s*{_INTEGER}\s*천\s*만?)?(?:\s*{_NUMBER}\s*만)?(?:\s*원)?'
     rf'|{_INTEGER}\s*천\s*만(?:\s*원)?|{_NUMBER}\s*만\s*원|{_INTEGER}\s*원)'
 )
+_BARE_BUDGET = re.compile(
+    r'(?:(?:최대\s*)?예산|분양가(?:\s*상한)?)(?:을|은|이|는|:)?\s*([0-9,]{5,})(?![0-9.,])'
+)
 _SINO_DIGITS = dict(zip('영일이삼사오육칠팔구', range(10)))
 _SINO_DIGITS.update({'공': 0, '륙': 6})
 _SINO_UNITS = {'십': 10, '백': 100, '천': 1000}
@@ -58,6 +61,7 @@ _AREA = re.compile(
     rf'(?<![0-9.,+\-])([0-9]+(?:\.[0-9]+)?)\s*(?:{_AREA_UNIT}?\s*[~～–\-]\s*([0-9]+(?:\.[0-9]+)?)\s*)?{_AREA_UNIT}',
     re.I,
 )
+_PLAIN_AREA_RANGE = re.compile(r'(?<![0-9.])([1-9][0-9]{0,2})\s*(?:에서|부터|~|～)\s*([1-9][0-9]{0,2})(?![0-9.])')
 _INVALID_AREA = re.compile(r'[0-9]+(?:\.[0-9]+)?\s*평(?:형)?|공급\s*면적')
 _OMIT_AREA = re.compile(r'(?:평형|면적|크기)(?:은|는|이|가|을|를)?\s*(?:조건\s*)?(?:상관없|관계없|없이|빼(?:고|줘)|제외)')
 _PROFILE_BUDGET = re.compile(r'(?:내|프로필(?:에\s*저장한)?|저장된|기본)\s*(?:분양가\s*)?예산')
@@ -67,6 +71,7 @@ _UPCOMING = re.compile(r'예정|예고|(?:앞으로|향후|추후)\s*(?:접수|�
 _EXPLICIT_OPEN = re.compile(r'지금|현재|당장|오늘|열린')
 _EXPLICIT_UPCOMING = re.compile(r'곧|앞으로|향후|추후|나중에|예고|예정|열리기\s*전|아직\s*(?:열리지|시작)')
 _APPLY_PHRASE = re.compile(r'접수|신청|넣|시작|공고|회차|열[린릴리]')
+_TIMED_APPLY = re.compile(r'(?:곧|지금|당장|추후|나중에).{0,12}(?:접수|신청|넣|시작|열[린릴리])')
 _CLOSED = re.compile(r'(?:마감|종료)(?:된)?\s*(?:공고|건|것|포함|만)')
 _LIST_TOPIC = re.compile(r'공고|분양|청약')
 _LIST_ACTION = re.compile(r'찾|검색|정리|목록|보여|추천|조회|진행|예정|맞는|있(?:어|나|나요|을까)')
@@ -281,7 +286,7 @@ def _amount_from_evidence(span):
     if seen:
         return amount
     # 단위 생략 숫자는 같은 발화 조각 안에서 예산/분양가임이 확실할 때만 원 단위로 받는다.
-    match = re.search(r'(?:(?:최대\s*)?예산|분양가(?:\s*상한)?)(?:을|은|이|는|:)?\s*([0-9,]{5,})(?![0-9.,])', span)
+    match = _BARE_BUDGET.search(span)
     return _normalize_amount(match.group(1)) if match else None
 
 
@@ -291,7 +296,7 @@ def _area_from_evidence(span):
         return area if valid else None
     if not re.search(r'전용|평형', span):
         return None
-    match = re.search(r'(?<![0-9.])([1-9][0-9]{0,2})\s*(?:에서|부터|~|～)\s*([1-9][0-9]{0,2})(?![0-9.])', span)
+    match = _PLAIN_AREA_RANGE.search(span)
     if match:
         return normalize_area_class_range(*match.groups(), allow_text=True)
     return None
@@ -312,6 +317,8 @@ def _latest_statuses(texts, request):
                         if pattern.search(evidence)]
             if set(grounded) == set(request['applicationStatuses'] or ()):
                 return grounded
+            return None
+        if _TIMED_APPLY.search(text):
             return None
     return list(APP_STATUSES)
 
@@ -388,6 +395,9 @@ def resolve_chat_recommendation_request(request, message, context):
             budget = candidate if candidate is not None and candidate == _amount_from_evidence(evidence) else None
             has_budget = True
             break
+        if _BARE_BUDGET.search(text):
+            has_budget = True
+            break
         if _PROFILE_BUDGET.search(text):
             break
     if not has_budget:
@@ -406,6 +416,9 @@ def resolve_chat_recommendation_request(request, message, context):
             area = candidate if candidate is not None and candidate == _area_from_evidence(evidence) else None
             valid_area = area is not None
             has_area = True
+            break
+        if re.search(r'전용|평형', text) and _PLAIN_AREA_RANGE.search(text):
+            has_area, valid_area = True, False
             break
         if _PROFILE_AREA.search(text):
             break
