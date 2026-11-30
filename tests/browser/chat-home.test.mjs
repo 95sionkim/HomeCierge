@@ -376,7 +376,7 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (e) => errors.push(e.message));
 
       await page.goto(origin + '/#home');
-      await page.getByRole('heading', { name: '어떤 청약 공고를 검토할까요?' }).waitFor();
+      await page.getByRole('heading', { name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
       await page.locator('.chat-eyebrow').getByText('합성 자료', { exact: true }).waitFor();
       assert.ok((await page.locator('a[href="#notices"]').count()) >= 1);
 
@@ -418,7 +418,7 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (e) => errors.push(e.message));
 
       await page.goto(origin + '/#home');
-      await page.getByRole('heading', { name: '어떤 청약 공고를 검토할까요?' }).waitFor();
+      await page.getByRole('heading', { name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
       await page.locator('.chat-profile-bar').getByText('확인된 프로필 v2').waitFor();
 
       // 새 채팅 만들기

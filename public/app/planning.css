@@ -53,7 +53,7 @@
 .criteria,
 .personal-funds {
   position: sticky;
-  top: 18px;
+  top: calc(var(--topbar-h) + 18px);
 }
 .criteria > label:not(.checkline),
 #fund-form > label,

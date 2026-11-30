@@ -136,7 +136,7 @@ for (const width of [1440, 390]) {
       assert.equal(await sheet.evaluate((el) => el.open), false);
 
       // O-5 in 호실 자금표 (#sample/saved/funding) 납부 일정 출처 칩
-      await page.getByRole('link', { name: '호실 자금표', exact: true }).click();
+      await page.getByRole('link', { name: '내 자금', exact: true }).click();
       await page.locator('.fund-total').waitFor();
       await page.locator('.payment-parts summary').first().click();
       await page.locator('button[data-open-evidence^="funding:timing:"]').first().click();

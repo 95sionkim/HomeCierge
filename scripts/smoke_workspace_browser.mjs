@@ -63,7 +63,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     check((await runWorker(runId, 'present')).status === 'finished', 'be11_browser_worker');
     await page.locator('[data-result-status]').waitFor({ timeout: 35_000 });
     step = 'fund_entry';
-    await page.getByRole('link',{name:'호실 자금표'}).click();
+    await page.getByRole('link',{name:'내 자금',exact:true}).click();
     await page.getByRole('button',{name:'자금 입력'}).click();
     await page.locator('#fund-amount').fill('9007199254740993');
     await page.locator('#fund-date').fill('2026-10-20');
@@ -88,10 +88,10 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
       .click();
     await page.locator('[data-result-status]').waitFor();
     check(new URL(page.url()).hash === hash, 'be11_browser_restore_same_run');
-    await page.getByRole('link',{name:'호실 자금표'}).click();
+    await page.getByRole('link',{name:'내 자금',exact:true}).click();
     await page.locator('.fund-entry strong').getByText('0원',{exact:true}).waitFor();
     step = 'reference_permissions';
-    await page.getByRole('link',{name:'법령 근거'}).click();
+    await page.getByRole('link',{name:'법령 근거',exact:true}).click();
     await page.getByText('출처 표시 보류',{exact:true}).waitFor();
     await referenceDisplay(true);
     await page.getByRole('button',{name:'다시 확인'}).click();
@@ -113,7 +113,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.getByRole('button',{name:'다시 조회'}).click();
     await page.getByText('출처 표시 보류',{exact:true}).waitFor();
     check(await original.count() === 0,'workspace_revoked_news_removed');
-    await page.getByRole('link',{name:'법령 근거'}).click();
+    await page.getByRole('link',{name:'법령 근거',exact:true}).click();
     await page.getByText('출처 표시 보류',{exact:true}).waitFor();
     check(await page.getByRole('link',{name:'당시 시행본 원문'}).count() === 0,'workspace_revoked_law_removed');
   } catch {

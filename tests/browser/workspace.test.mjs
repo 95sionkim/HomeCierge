@@ -78,7 +78,7 @@ for (const width of [1440, 390]) {
       await page.getByText('수집 범위에서 조건을 충족한 공고는 0건입니다.').waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.goto(origin + '/#sample/saved');
-      await page.getByRole('link', {name:'호실 자금표'}).click();
+      await page.getByRole('link', {name:'내 자금', exact:true}).click();
       await page.locator('.fund-total h2').getByText('7억 1,000만 원').waitFor();
       await page.getByRole('button', {name:'예상 자금 포함'}).click();
       const day = page.locator('.fund-day').filter({has:page.locator('time[datetime="2026-10-20"]')});
@@ -331,7 +331,7 @@ test('a completed run opens each source independently, binds its snapshot and re
     p.setDefaultTimeout(6000);
     await p.goto(origin + '/#run/' + analysisId + '/' + runId);
     await p.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
-    await p.getByRole('link', { name: '법령 근거' }).click();
+    await p.getByRole('link', { name: '법령 근거', exact: true }).click();
     await p.getByText('합성 재공급 안내', { exact: true }).waitFor();
     await p.locator('#analysis-conditions').click();
     await p.locator('.condition-message').getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
@@ -451,7 +451,7 @@ test('a completed run opens each source independently, binds its snapshot and re
     pending = true;
     await p.getByRole('button', { name: '다시 조회' }).click();
     await paused;
-    await p.getByRole('link', { name: '법령 근거' }).click();
+    await p.getByRole('link', { name: '법령 근거', exact: true }).click();
     await p.getByText('법령 조회 실패', { exact: true }).waitFor();
     resume();
     await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
@@ -503,7 +503,7 @@ for (const width of [1440, 390]) {
       assert.equal(await guestNav.getByRole('button', { name: '다음' }).isDisabled(), true);
       await guestNav.getByRole('button', { name: '이전' }).click();
       await page.waitForFunction(() => document.querySelector('.ref-page-status')?.textContent?.trim() === '2 / 3');
-      await page.getByRole('link', { name: '법령 근거' }).click();
+      await page.getByRole('link', { name: '법령 근거', exact: true }).click();
       await page.getByText('판본 표시 예시', { exact: true }).waitFor();
       await page.goBack();
       await page.getByRole('button', { name: '예시 기사 보기' }).waitFor();
@@ -562,7 +562,7 @@ for (const width of [1440, 390]) {
       assert.equal(await p.locator('.chart-series').last().locator('strong').innerText(), '4억 500만 원');
       assert.equal(await p.locator('[data-trade-kind=presale_right]').evaluate(e => e === document.activeElement), true);
       assert.equal(await p.locator('.price-panel .evidence-disclosure[open]').count(), 1);
-      await p.getByRole('link', {name: '비교 결과', exact:true}).press('ArrowRight');
+      await p.getByRole('link', {name: '가격 비교', exact:true}).press('ArrowRight');
       await p.locator('.fund-total').waitFor();
       assert.equal(await p.locator('.analysis-tabs a[aria-current]').evaluate(e => e === document.activeElement), true);
       await p.goto(origin + '/#sample/9900000101/01');
@@ -717,8 +717,8 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     assert.deepEqual(postedBodies[1], {destination:'서울특별시 가람구 합성로 24',origin:'서울특별시 광진구 예시로 15'});
 
     await input.fill('변경로 10'); assert.equal(await p.locator('.commute-mode').count(),0);
-    await p.getByRole('link',{name:'법령 근거'}).click();
-    await p.getByRole('link',{name:'출퇴근 경로'}).click();
+    await p.getByRole('link',{name:'법령 근거',exact:true}).click();
+    await p.getByRole('link',{name:'출퇴근',exact:true}).click();
     await p.waitForFunction(()=>document.querySelector('#commute-destination')?.value==='서울특별시 가람구 합성로 24');
     assert.equal(queries,2);
     assert.equal(previews,2);
@@ -997,7 +997,7 @@ test('band-format notice switches copy to 가격 구간 in comparison, funding, 
     await page.goto(origin + '/#sample/saved');
     await page.getByRole('heading', { name: '가격 구간별 공고 가격' }).waitFor();
     await page.getByRole('heading', { name: bandName }).waitFor();
-    await page.getByRole('link', { name: '호실 자금표' }).click();
+    await page.getByRole('link', { name: '내 자금', exact: true }).click();
     await page.getByRole('heading', { name: '가격 구간별 자금표' }).waitFor();
     await page.getByLabel('납부 일정을 볼 가격 구간').waitFor();
     assert.equal(await page.locator('#fund-room').inputValue(), bandName);
@@ -1130,10 +1130,24 @@ for (const width of [1440, 390]) {
         notice('9900000303', '합성 지역 미확인 공고', { regionCode: null, regionName: null, addressRegion: null }),
       ],
     };
+    const saved = analyses[0];
+    const olderRun = 'c2000000-0000-4000-8000-000000000042';
+    const runPath = '/api/v1/analyses/' + saved.analysisId + '/runs/';
+    const snapshotId = 'c2000000-0000-4000-8000-000000000099';
+    let comparisonReads = 0;
     await ctx.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       if (url.pathname === '/api/v1/notices') return route.fulfill({ json: directory });
+      if (url.pathname === runPath + saved.runId || url.pathname === runPath + olderRun) {
+        const runId = url.pathname.slice(runPath.length);
+        const input = runId === saved.runId ? { kind: 'snapshot', snapshotId } : {
+          kind: 'notice', noticeSource: 'applyhome_apt', houseManageNo: '9900000301',
+          noticeNo: '9900000301', edition: '2026-11-19', modelNo: '02',
+        };
+        return route.fulfill({ json: { analysisId: saved.analysisId, runId, snapshotId, status: 'finished', input } });
+      }
+      if (url.pathname.startsWith(runPath) && url.pathname.endsWith('/result')) comparisonReads++;
       return route.continue();
     });
     try {
@@ -1177,6 +1191,20 @@ for (const width of [1440, 390]) {
       assert.equal((await items.nth(0).locator('.history-area').innerText()).trim(), '59㎡형 · 059.9314B');
       assert.equal((await items.nth(1).locator('.history-area').innerText()).trim(), '84㎡형 · 084.9811C');
       assert.deepEqual(await page.evaluate(() => window.rpcCalls.filter((c) => c.name === 'list_recent_analyses').map((c) => c.args)).then((a) => a[0]), { p_limit: 30 });
+
+      // 뉴스 탭에 바로 들어가도 본인 실행의 저장된 평형을 표시한다. 비교·가격은 별도로 조회하지 않는다.
+      await page.goto(origin + '/#run/' + saved.analysisId + '/' + saved.runId + '/news');
+      const summary = page.getByRole('region', { name: '선택한 집' });
+      await summary.getByText(saved.title, { exact: true }).waitFor();
+      assert.match(await summary.innerText(), /59㎡형 · 전용 59\.9314㎡/);
+      assert.equal(await summary.locator('.selection-price').count(), 0);
+
+      // 같은 분석의 다른 실행이나 공고번호가 같은 다른 회차에서 주택형을 가져오지 않는다.
+      await page.goto(origin + '/#run/' + saved.analysisId + '/' + olderRun + '/news');
+      await summary.getByText('모델 02', { exact: true }).waitFor();
+      assert.equal(await summary.locator('.selection-area').count(), 0);
+      assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
+      assert.equal(comparisonReads, 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally {

@@ -15,6 +15,7 @@ import {
   errorText,
   regionChip,
 } from './display.js';
+import { mascot } from './mascot.js';
 
 export function sourceChip(synthetic) {
   return `<button type="button" class="source" data-action="source">${icon(synthetic ? 'layers' : 'database')}${synthetic ? '합성 자료' : '청약홈'}</button>`;
@@ -34,10 +35,10 @@ export function hero(state, home = false) {
   return `<section class="hero" aria-labelledby="page-heading">
     <div class="hero-copy">
       <div class="hero-date">${icon('calendar-days')}<span>${esc(longDate(directory?.asOf))}</span></div>
-      <h1 id="page-heading">${home ? '청약 워크스페이스' : '오늘의 청약'}</h1>
+      <h1 id="page-heading">${home ? '청약 워크스페이스' : '오늘의 <span class="gradient-text">청약</span>'}</h1>
       <p>${home ? '살펴본 청약과 내 분석을 한곳에서 확인하세요.' : '접수 중이거나 곧 열리는 공고를 살펴보세요.'}</p>
       ${home ? '<a class="action primary" href="#notices">공고 살펴보기' + icon('arrow-right') + '</a>' : `<div class="hero-stats" aria-label="${session ? '공고 현황' : '예시 공고 현황'}">${stat('접수 중', verifiedCount(directory, 'open'))}${stat('접수 예정', verifiedCount(directory, 'upcoming'))}${stat('일정 확인 필요', verifiedCount(directory, 'unknown'))}</div>`}
-    </div><div class="hero-art" aria-hidden="true"><img src="/app/assets/apartment-maquette.jpg" alt="" fetchpriority="high"></div>
+    </div><div class="hero-visual" aria-hidden="true"><span class="hero-halo"></span><span class="hero-ring"></span>${mascot('welcome', { size: 128, className: 'hero-mascot' })}</div>
   </section>`;
 }
 
@@ -122,8 +123,20 @@ function listHTML(state, records) {
   );
 }
 
-export function emptyState(symbol, title, message = '', extra = '') {
-  return `<div class="empty-state">${icon(symbol)}<h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ''}${extra}</div>`;
+// 빈 상태·불러오는 중·오류 안내의 아이콘을 같은 뜻의 캐릭터 상태로 보여 준다(장식, 낱말이 뜻을 전한다).
+const stateMascots = {
+  'loader-circle': 'searching',
+  'triangle-alert': 'retry',
+  'circle-help': 'needs-check',
+  search: 'empty',
+  'folder-open': 'empty',
+  'calendar-check': 'empty',
+  'message-square': 'empty',
+};
+
+export function emptyState(symbol, title, message = '', extra = '', mascotState = stateMascots[symbol]) {
+  const art = mascotState ? mascot(mascotState, { size: 60, className: 'state-mascot' }) : icon(symbol);
+  return `<div class="empty-state">${art}<h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ''}${extra}</div>`;
 }
 
 export function calendar(state, records, large = false) {

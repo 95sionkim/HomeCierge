@@ -1,4 +1,5 @@
 import * as api from './client.js';
+import { mascot } from './mascot.js';
 import {
   esc,
   icon,
@@ -243,9 +244,9 @@ function lookupPanelMarkup(s, inChat) {
 
   let resultsBody = '';
   if (s.lookupLoading) {
-    resultsBody = `<div class="empty-state compact-empty">${icon('loader-circle')}<h3>공유 색인에서 공고를 찾고 있습니다.</h3></div>`;
+    resultsBody = `<div class="empty-state compact-empty">${mascot('searching', { size: 60, className: 'state-mascot' })}<h3>공유 색인에서 공고를 찾고 있습니다.</h3></div>`;
   } else if (s.lookupError) {
-    resultsBody = `<div class="empty-state compact-empty">${icon('triangle-alert')}<h3>공고를 조회하지 못했습니다.</h3><p>${esc(errorText(s.lookupError))}</p><button type="button" class="action secondary compact" data-chat-view="retry-lookup">다시 찾기</button></div>`;
+    resultsBody = `<div class="empty-state compact-empty">${mascot('retry', { size: 60, className: 'state-mascot' })}<h3>공고를 조회하지 못했습니다.</h3><p>${esc(errorText(s.lookupError))}</p><button type="button" class="action secondary compact" data-chat-view="retry-lookup">다시 찾기</button></div>`;
   } else if (s.lookup) {
     const notices = s.lookup.notices ?? [];
     if (!notices.length) {
@@ -256,13 +257,13 @@ function lookupPanelMarkup(s, inChat) {
         s.lookup.coverage?.status === 'complete'
           ? `${lookupScopeBanner(s.lookup)}
         <div class="empty-state compact-empty">
-          ${icon('search')}
+          ${mascot('empty', { size: 60, className: 'state-mascot' })}
           <h3>조회 범위 안에서 일치하는 공고를 찾지 못했습니다.</h3>
           <p>모집공고일 ${esc(windowLabel)} (관측 시각 ${esc(observedLabel)} KST) 기준 공유 색인에 해당하는 회차가 없습니다. 이 기간 밖의 회차는 조회 범위 밖입니다.</p>
         </div>`
           : `${lookupScopeBanner(s.lookup)}
         <div class="empty-state compact-empty" data-lookup-hold="coverage">
-          ${icon('circle-help')}
+          ${mascot('needs-check', { size: 60, className: 'state-mascot' })}
           <h3>수집이 완전하지 않아 0건으로 확정하지 않습니다.</h3>
           <p>모집공고일 ${esc(windowLabel)} (관측 시각 ${esc(observedLabel)} KST) 공유 색인의 공고 수집이 완전하지 않습니다. 누락된 회차가 있을 수 있으니 수집 상태를 확인한 뒤 다시 찾아 주세요.</p>
         </div>`;
@@ -768,7 +769,7 @@ function timelineItemMarkup(item) {
 function chatDetailMarkup(s) {
   // 세션 복원 직후 경로 진입 전에도 렌더될 수 있으므로 채팅이 없으면 불러오는 중으로 표시한다.
   if (!s.chat && !s.error) {
-    return `<div class="empty-state">${icon('loader-circle')}<h3>채팅을 불러오는 중입니다.</h3></div>`;
+    return `<div class="empty-state">${mascot('searching', { size: 60, className: 'state-mascot' })}<h3>채팅을 불러오는 중입니다.</h3></div>`;
   }
   if (s.error && !s.chat) {
     const isNotFound = s.error.code === 'chat_not_found' || s.error.code === 'invalid_chat_input';
