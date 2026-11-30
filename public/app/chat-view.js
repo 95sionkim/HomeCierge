@@ -682,7 +682,9 @@ function renderChatRecommendations(reply, s) {
       ${notices.map(notice => recommendationCard(notice, s.recommendationModels, Boolean(s.recommendationStarting),
         s.recommendationStarting, reply.id)).join('')}
     </div>` : ''}
-    ${result.status === 'partial' ? '<p class="small muted">일부 공고의 조건을 확인하지 못해 확인된 공고만 보여 드립니다.</p>' : ''}
+    ${result.status === 'partial' ? `<p class="small muted">${notices.length
+      ? '일부 공고의 조건을 확인하지 못해 확인된 공고만 보여 드립니다.'
+      : '확인된 자료에서는 조건에 맞는 주택형을 찾지 못했습니다. 일정이나 가격이 확인되지 않은 공고가 있을 수 있습니다.'}</p>` : ''}
     ${result.status === 'ready' && !notices.length ? '<p class="small muted">조회 범위에서 조건에 맞는 주택형이 없습니다.</p>' : ''}
   </section>`;
 }

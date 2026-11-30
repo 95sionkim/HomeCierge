@@ -72,11 +72,35 @@ def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SEC
             'p_validation': result['validation'],
             'p_prompt_version': result['promptVersion'],
         }
-        if result['recommendationConditions'] is not None:
-            completed = client.post('complete_chat_recommendation_reply', {
-                **completion, 'p_conditions': result['recommendationConditions'],
-            })
-        else:
+        recommendation = result['recommendationConditions']
+        if recommendation is not None:
+            try:
+                completed = client.post('complete_chat_recommendation_reply', {
+                    **completion, 'p_conditions': recommendation,
+                })
+            except WorkerRpcError as exc:
+                if exc.code not in ('PT403', '22023'):
+                    raise
+                # 서버가 조건을 거절했고 커밋되지 않았으므로 같은 임대로 결과를 마무리한다.
+                source_restricted = exc.code == 'PT403'
+                status = 'answered' if source_restricted else 'rejected'
+                result = {
+                    'status': status,
+                    'intent': 'help' if source_restricted else None,
+                    'searchProposal': None,
+                    'profileProposal': None,
+                    'lookupQuery': None,
+                }
+                completion.update({
+                    'p_answer': '공식 지역 목록을 확인할 수 없어 추천 공고를 조회하지 못했습니다.' if source_restricted else None,
+                    'p_citations': [],
+                    'p_validation': {
+                        'status': 'passed' if source_restricted else 'rejected',
+                        'reasons': ['profile_regions_unavailable' if source_restricted else 'invalid_chat_recommendation_conditions'],
+                    },
+                })
+                recommendation = None
+        if recommendation is None:
             completed = client.post('complete_chat_agent_reply', {
                 **completion,
                 'p_status': result['status'],

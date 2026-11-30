@@ -10,6 +10,7 @@ MAX_WEB_LABEL_UNITS = 120
 MAX_WEB_PASSAGE_CHARS = 300
 MAX_WEB_PASSAGES = 4
 MAX_WEB_CITATIONS_PER_PASSAGE = 3
+MAX_WEB_TOOL_CALLS = 3
 BLOCKED_WEB_DOMAINS = (
     'news.naver.com', 'newsstand.naver.com', 'entertain.naver.com',
     'sports.news.naver.com', 'sports.naver.com', 'naver.me',
@@ -20,6 +21,7 @@ _PRIVATE_SUFFIXES = frozenset({
 })
 _DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 _DNS_HOST = re.compile(rf'(?:{_DNS_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{1,58}}[a-z0-9])', re.I | re.ASCII)
+_SITE_QUALIFIER = re.compile(r'(?<!\S)site:([^\s]+)', re.I)
 _BAD_PERCENT = re.compile(r'%(?![0-9a-f]{2})', re.I | re.ASCII)
 _URL_TEXT = re.compile(
     r'://|//[a-z0-9]|www[.]|(?:https?|ftp|file|mailto|javascript|data|blob|tel):|'
@@ -100,8 +102,16 @@ def safe_public_web_query(value):
     if not isinstance(value, str) or _has_controls(value):
         return None
     query = value.strip()
-    if (not 1 <= len(query) <= MAX_WEB_QUERY_CHARS or _URL_TEXT.search(query)
+    if (not 1 <= len(query) <= MAX_WEB_QUERY_CHARS
             or _CONTACT_TEXT.search(query) or any(ch in query for ch in '<>')):
+        return None
+    # site: 뒤에는 공개 호스트명만 허용한다. 주소 경로·쿼리·사용자 정보는 검색에 보낼 수 없다.
+    for match in _SITE_QUALIFIER.finditer(query):
+        host = match[1]
+        if not _DNS_HOST.fullmatch(host) or not safe_web_citation_url('https://' + host):
+            return None
+    terms = _SITE_QUALIFIER.sub('', query).strip()
+    if not terms or _URL_TEXT.search(terms):
         return None
     return query
 
@@ -193,28 +203,63 @@ def _passages_from_block(block, sources):
         yield {'text': sentence, 'citations': citations[:MAX_WEB_CITATIONS_PER_PASSAGE]}
 
 
-def extract_web_passages(data):
-    """완료된 검색의 출처 목록과 일치하는 인용이 붙은 문장만 추린다."""
+def _completed_web_sources(calls):
+    searches = 0
+    sources = set()
+    call_ids = set()
+    saw_source_metadata = False
+    for _, call in calls:
+        action, call_id = call.get('action'), call.get('id')
+        if (call.get('status') != 'completed' or not isinstance(call_id, str) or not call_id
+                or call_id in call_ids or not isinstance(action, dict)):
+            raise WebResponseFormatError()
+        call_ids.add(call_id)
+        action_type = action.get('type')
+        if action_type == 'search':
+            searches += 1
+            items = action.get('sources')
+            if items is None:
+                continue
+            if not isinstance(items, list):
+                raise WebResponseFormatError()
+            saw_source_metadata = True
+            for item in items:
+                if isinstance(item, dict) and item.get('type') == 'url':
+                    url = safe_web_citation_url(item.get('url'))
+                    if url:
+                        sources.add(_same_document_key(url))
+        elif action_type in ('open_page', 'find_in_page'):
+            url = safe_web_citation_url(action.get('url'))
+            if url:
+                saw_source_metadata = True
+                sources.add(_same_document_key(url))
+        else:
+            raise WebResponseFormatError()
+    if not searches or not saw_source_metadata:
+        raise WebResponseFormatError()
+    return sources, searches
+
+
+def extract_web_result(data):
+    """완료된 웹 조회의 인용 문장과 청구 검색 수를 반환한다."""
     if not isinstance(data, dict) or data.get('status') != 'completed' or not isinstance(data.get('output'), list):
         raise WebResponseFormatError()
     output = data['output']
     calls = [(index, item) for index, item in enumerate(output)
              if isinstance(item, dict) and item.get('type') == 'web_search_call']
-    if len(calls) != 1:
+    if not 1 <= len(calls) <= MAX_WEB_TOOL_CALLS:
         raise WebResponseFormatError()
-    index, call = calls[0]
-    action = call.get('action')
-    if (call.get('status') != 'completed' or not isinstance(call.get('id'), str) or not call['id']
-            or not isinstance(action, dict) or action.get('type') != 'search'
-            or not isinstance(action.get('sources'), list)):
-        raise WebResponseFormatError()
-    sources = {
-        _same_document_key(url) for item in action['sources'] if isinstance(item, dict) and item.get('type') == 'url'
-        for url in [safe_web_citation_url(item.get('url'))] if url
-    }
+    sources, searches = _completed_web_sources(calls)
+    # 집계가 없으면 공식 가이드에서 호출 비용을 명시한 완료 search 항목 수로만 추정한다.
+    billing = data.get('web_search')
+    if billing is not None:
+        requests = billing.get('num_requests') if isinstance(billing, dict) else None
+        if type(requests) is not int or requests < 0:
+            raise WebResponseFormatError()
+        searches = requests
     passages = {}
     saw_text = False
-    for item in output[index + 1:]:
+    for item in output[calls[-1][0] + 1:]:
         if (not isinstance(item, dict) or item.get('type') != 'message'
                 or item.get('role') != 'assistant' or item.get('status') != 'completed'
                 or item.get('phase') not in (None, 'final_answer')):
@@ -230,4 +275,5 @@ def extract_web_passages(data):
                 passages.setdefault(passage['text'], passage)
     if not saw_text:
         raise WebResponseFormatError()
-    return sorted(passages.values(), key=lambda passage: not _official_source(passage['citations'][0]['reference']))[:MAX_WEB_PASSAGES]
+    ranked = sorted(passages.values(), key=lambda passage: not _official_source(passage['citations'][0]['reference']))
+    return ranked[:MAX_WEB_PASSAGES], searches

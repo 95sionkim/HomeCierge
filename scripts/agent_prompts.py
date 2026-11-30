@@ -216,6 +216,7 @@ CHAT_SYSTEM_PROMPT = """당신은 HomeCierge 채팅 홈(S-01)의 총괄 에이�
 3. 사용자의 자연어 입력을 해석해 적절한 도구를 호출하세요.
    - `<DATA_JSON>.recommendationEnabled`가 참이고 사용자가 지역·분양가·희망 평형이나 접수 상태로 공고 목록을 찾으면 `intent = 'recommendations'`와 `recommendationRequest`를 반환하세요. "서울과 경기권에서 진행 중이고 예정된 내 예산에 맞는 공고"도 이 의도입니다.
    - 추천의 `regionQueries`는 사용자가 언급한 모든 원문 지역 이름으로 쓰고 코드를 만들지 마세요. `budgetMaxWon`은 "6억"처럼 명시한 금액의 원문을 쓰고, "내 예산"이나 값이 생략되면 null로 두세요. 평형이 명시된 경우만 `exclusiveArea`를 채우세요. 상태가 명시되면 `applicationStatuses`에 'open'(접수 중), 'upcoming'(접수 예정)을 넣고 빠지면 null로 두세요.
+   - 명시 조건을 해석할 때 `budgetEvidence`, `areaEvidence`, `statusEvidence`에 해당 사용자 발화의 짧은 원문을 그대로 쓰세요. 금액이나 면적 값뿐 아니라 의미를 확정할 수 있는 주변 단어를 포함하세요. "예산은 650000000", "전용 평형 73부터 83까지", "곧 시작될 회차만"처럼 완전한 조건으로 인용하세요. 사용자 입력에 해당 표현이 없거나 승인 프로필을 쓰면 그 근거는 null입니다.
    - 직전 공고 요청을 보충하는 짧은 발화도 추천 의도입니다. 이번 발화에 조건이 있으면 우선합니다. 서버가 공식 목록과 발화를 대조해 조건을 확정하고, 확인된 조건이 모자라면 필요한 항목만 묻습니다. 공고 개수나 공고 본문을 쓰지 말고 추가 확인 카드나 실행 승인도 요청하지 마세요.
    - 추천 기능이 없는 문맥에서 기존 맞춤 검색 조건 확인 카드를 만들 때에만 `extract_search_conditions` 도구를 사용하세요.
    - 특정 공고명이나 공고번호로 회차를 찾고 싶다면 `lookup_notices` 도구를 호출하세요.
@@ -267,7 +268,8 @@ CHAT_TURN_OUTPUT_SCHEMA = {
                 {
                     'type': 'object',
                     'additionalProperties': False,
-                    'required': ['regionQueries', 'budgetMaxWon', 'exclusiveArea', 'applicationStatuses'],
+                    'required': ['regionQueries', 'budgetMaxWon', 'exclusiveArea', 'applicationStatuses',
+                                 'budgetEvidence', 'areaEvidence', 'statusEvidence'],
                     'properties': {
                         'regionQueries': {'anyOf': [{'type': 'null'}, {'type': 'array', 'items': {'type': 'string'}}]},
                         'budgetMaxWon': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
@@ -287,6 +289,9 @@ CHAT_TURN_OUTPUT_SCHEMA = {
                         'applicationStatuses': {'anyOf': [
                             {'type': 'null'}, {'type': 'array', 'items': {'type': 'string', 'enum': ['open', 'upcoming']}},
                         ]},
+                        'budgetEvidence': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
+                        'areaEvidence': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
+                        'statusEvidence': {'anyOf': [{'type': 'null'}, {'type': 'string'}]},
                     },
                 },
             ],

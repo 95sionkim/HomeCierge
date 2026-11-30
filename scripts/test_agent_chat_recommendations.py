@@ -6,6 +6,7 @@ from uuid import uuid4
 import agent_llm
 import agent_orchestrator
 import agent_worker
+from worker_rpc import WorkerRpcError
 
 
 REGIONS = [
@@ -13,6 +14,7 @@ REGIONS = [
     {'code': '11140', 'name': '서울특별시 중구'},
     {'code': '26', 'name': '부산광역시'},
     {'code': '26110', 'name': '부산광역시 중구'},
+    {'code': '28', 'name': '인천광역시'},
     {'code': '36', 'name': '세종특별자치시'},
     {'code': '36110', 'name': '세종특별자치시'},
     {'code': '41', 'name': '경기도'},
@@ -60,6 +62,7 @@ class AgentChatRecommendations(unittest.TestCase):
         self.assertEqual(row['status'], 'answered')
         self.assertEqual(row['intent'], 'recommendations')
         self.assertEqual(row['recommendationConditions'], EXPECTED)
+        self.assertIn('서울특별시와 경기도의 접수 중·예정 공고', row['answer'])
         for key in ('searchProposal', 'profileProposal', 'lookupQuery'):
             self.assertIsNone(row[key])
         self.assertNotIn('승인', row['answer'])
@@ -117,6 +120,56 @@ class AgentChatRecommendations(unittest.TestCase):
         self.assertEqual(other['recommendationConditions']['salePriceBudgetMaxWon'], '750000000')
         self.assertEqual(other['recommendationConditions']['applicationStatuses'], ['open'])
 
+    def test_spoken_money_capital_region_and_followup_status_selection(self):
+        capital = result('수도권에서 칠억 이하로 지금 넣을 수 있는 곳만 보여줘.')
+        self.assertEqual(capital['recommendationConditions']['regionCodes'], ['11', '28', '41'])
+        self.assertEqual(capital['recommendationConditions']['salePriceBudgetMaxWon'], '700000000')
+        self.assertEqual(capital['recommendationConditions']['applicationStatuses'], ['open'])
+        self.assertIn('서울특별시, 인천광역시와 경기도의 접수 중 공고', capital['answer'])
+        previous = ('서울 말고 경기에서 앞으로 신청할 곳만 보여줘.',)
+        follow = result('그럼 육억으로', previous=previous)
+        self.assertEqual(follow['recommendationConditions']['regionCodes'], ['41'])
+        self.assertEqual(follow['recommendationConditions']['salePriceBudgetMaxWon'], '600000000')
+        self.assertEqual(follow['recommendationConditions']['applicationStatuses'], ['upcoming'])
+        narrowed = result('경기도만', previous=(QUESTION,))
+        self.assertEqual(narrowed['recommendationConditions']['regionCodes'], ['41'])
+        self.assertIn('경기도의 접수 중·예정 공고', narrowed['answer'])
+
+    def test_model_interpretation_is_used_when_its_literal_evidence_supports_the_value(self):
+        query = '서울에서 예산은 650000000, 전용 평형 73부터 83까지, 곧 시작될 회차만 찾아줘.'
+        recommendation = {
+            'regionQueries': ['서울'],
+            'budgetMaxWon': '650000000',
+            'budgetEvidence': '예산은 650000000',
+            'exclusiveArea': {'basis': 'exclusive_area_class', 'min': 73, 'max': 83},
+            'areaEvidence': '전용 평형 73부터 83까지',
+            'applicationStatuses': ['upcoming'],
+            'statusEvidence': '곧 시작될 회차만',
+        }
+
+        def scripted(request):
+            return agent_llm.StubProvider(scripted=[{
+                'intent': 'recommendations', 'answer': '', 'citations': [],
+                'searchProposal': None, 'profileProposal': None, 'lookupQuery': None,
+                'recommendationRequest': request,
+            }])
+
+        reply = agent_orchestrator.run_chat_turn(query, context(), scripted(recommendation))
+        self.assertEqual(reply['recommendationConditions'], {
+            'regionCodes': ['11'], 'salePriceBudgetMaxWon': '650000000',
+            'exclusiveArea': {'basis': 'exclusive_area_class', 'min': 73, 'max': 83},
+            'applicationStatuses': ['upcoming'],
+        })
+        for changes, requested_field in (
+            ({'budgetMaxWon': '650000001'}, '분양가 예산'),
+            ({'exclusiveArea': {'basis': 'exclusive_area_class', 'min': 74, 'max': 83}}, '희망 평형'),
+            ({'applicationStatuses': ['open']}, '원하는 상태'),
+        ):
+            with self.subTest(changes=changes):
+                reply = agent_orchestrator.run_chat_turn(query, context(), scripted({**recommendation, **changes}))
+                self.assertIsNone(reply['recommendationConditions'])
+                self.assertIn(requested_field, reply['answer'])
+
     def test_model_cannot_add_its_own_prices_markets_and_notice_claims(self):
         stub = agent_llm.StubProvider(scripted=[{
             'intent': 'recommendations',
@@ -138,8 +191,9 @@ class AgentChatRecommendations(unittest.TestCase):
         reply_id, token = str(uuid4()), str(uuid4())
 
         class Client:
-            def __init__(self):
+            def __init__(self, completion_error=None):
                 self.calls = []
+                self.completion_error = completion_error
 
             def post(self, name, args, **_):
                 self.calls.append((name, args))
@@ -148,7 +202,11 @@ class AgentChatRecommendations(unittest.TestCase):
                 if name == 'read_chat_agent_reply_context':
                     return {**context(), 'message': QUESTION}
                 if name == 'complete_chat_recommendation_reply':
+                    if self.completion_error:
+                        raise self.completion_error
                     return {'status': 'answered'}
+                if name == 'complete_chat_agent_reply':
+                    return {'status': args['p_status']}
                 raise AssertionError(name)
 
         client = Client()
@@ -159,6 +217,36 @@ class AgentChatRecommendations(unittest.TestCase):
         self.assertEqual(completion['p_conditions'], EXPECTED)
         self.assertEqual(completion['p_lease_token'], token)
         self.assertNotIn('p_search_proposal', completion)
+
+        for code, expected_status, expected_intent in (
+            ('PT403', 'answered', 'help'), ('22023', 'rejected', None),
+        ):
+            with self.subTest(code=code):
+                client = Client(WorkerRpcError(403 if code == 'PT403' else 400, code))
+                outcome = agent_worker.process_chat_once(client, lambda model: agent_llm.StubProvider(model=model))
+                self.assertEqual(outcome['status'], expected_status)
+                self.assertEqual([name for name, _ in client.calls[-2:]],
+                                 ['complete_chat_recommendation_reply', 'complete_chat_agent_reply'])
+                fallback = client.calls[-1][1]
+                self.assertEqual(fallback['p_lease_token'], token)
+                self.assertEqual(fallback['p_intent'], expected_intent)
+                self.assertIsNone(fallback['p_search_proposal'])
+                self.assertNotIn('p_conditions', fallback)
+                if code == 'PT403':
+                    self.assertIn('공식 지역 목록', fallback['p_answer'])
+                else:
+                    self.assertIsNone(fallback['p_answer'])
+                    self.assertEqual(fallback['p_validation']['status'], 'rejected')
+
+        for code in ('PT404', 'PT409'):
+            client = Client(WorkerRpcError(409, code))
+            outcome = agent_worker.process_chat_once(client, lambda model: agent_llm.StubProvider(model=model))
+            self.assertEqual(outcome['status'], 'lease_lost')
+            self.assertEqual(client.calls[-1][0], 'complete_chat_recommendation_reply')
+        client = Client(WorkerRpcError())
+        with self.assertRaises(WorkerRpcError):
+            agent_worker.process_chat_once(client, lambda model: agent_llm.StubProvider(model=model))
+        self.assertEqual(client.calls[-1][0], 'complete_chat_recommendation_reply')
 
 
 if __name__ == '__main__':

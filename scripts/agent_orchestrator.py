@@ -1894,7 +1894,7 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
                 forbidden_matches.append({'code': 'status_false_normal_zero', 'text': match.group(0)})
 
     # 5) 숫자·금액·면적·날짜·건수·지역명 근거 일치 검증 (A-58)
-    if answer_clean:
+    if answer_clean and intent != 'recommendations':
         grounded = _collect_chat_grounding_sets(
             message, context, norm_search, norm_profile, norm_lookup, tool_results, intent,
         )

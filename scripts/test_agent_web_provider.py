@@ -47,6 +47,11 @@ def web_response(text, annotations=(), sources=(OFFICIAL, SECONDARY)):
     }
 
 
+def web_call(ident, action, *, status='completed', **fields):
+    return {'type': 'web_search_call', 'id': ident, 'status': status,
+            'action': {'type': action, **fields}}
+
+
 def citation(text, span, url, title='합성 공급 안내', *, offset=0):
     start = text.index(span, offset)
     return {'type': 'url_citation', 'start_index': start, 'end_index': start + len(span),
@@ -83,17 +88,84 @@ class WebProviderTests(unittest.TestCase):
         self.assertEqual(Decimal(combined['estimatedCostUsd']), Decimal('0.0152'))
         req, timeout = opener.calls[0]
         self.assertEqual(req.get_header('Authorization'), 'Bearer SYNTHETIC-ONLY')
-        self.assertLessEqual(timeout, 15)
+        self.assertGreater(timeout, 25)
+        self.assertLessEqual(timeout, 30)
         sent = json.loads(req.data)
         self.assertEqual(sent['input'], QUERY)
         self.assertEqual(sent['model'], service.model)
         self.assertIn(datetime.now(agent_llm.KOREA_TIMEZONE).date().isoformat(), sent['instructions'])
         self.assertEqual(sent['tool_choice'], {'type': 'web_search'})
-        self.assertEqual(sent['max_tool_calls'], 1)
+        self.assertEqual(sent['max_tool_calls'], 3)
         self.assertIs(sent['store'], False)
         self.assertEqual(sent['include'], ['web_search_call.action.sources'])
         self.assertNotIn('previous_response_id', sent)
         self.assertEqual(set(result), {'passages', 'usage'})
+
+    def test_search_open_and_find_match_completed_action_urls_and_provider_billing(self):
+        page = 'https://www.law.go.kr/법령/합성규정'
+        other = 'https://www.law.go.kr/법령/조회하지않은규정'
+        confirmed = '공식 원문에서 합성 청약 안내를 확인했습니다.'
+        unverified = '조회하지 않은 규정에서 절차를 확인했습니다.'
+        text = f'{confirmed}\n{unverified}'
+        data = web_response(text, [citation(text, confirmed, page + '#조항'), citation(text, unverified, other)],
+                            sources=(SECONDARY,))
+        data['output'][1:1] = [
+            web_call('ws-open', 'open_page', url=page),
+            web_call('ws-find', 'find_in_page', pattern='합성', url=page),
+        ]
+        for provider_report, expected_bills, expected_cost in ((None, 1, '0.014'), (0, 0, '0.004'), (2, 2, '0.024')):
+            with self.subTest(provider_report=provider_report):
+                if provider_report is not None:
+                    data['web_search'] = {'num_requests': provider_report}
+                stub, _ = provider(data)
+                result = stub.search_public_web(QUERY)
+                self.assertEqual(result['passages'], [{
+                    'text': confirmed, 'citations': [{'reference': page + '#조항', 'label': '합성 공급 안내'}],
+                }])
+                self.assertEqual(result['usage']['webSearchCalls'], expected_bills)
+                self.assertEqual(Decimal(result['usage']['estimatedCostUsd']), Decimal(expected_cost))
+
+        # 다른 완료 검색의 URL도 근거로 쓸 수 있다.
+        del data['web_search']
+        data['output'][2] = web_call('ws-second-search', 'search', sources=[{'type': 'url', 'url': other}])
+        stub, _ = provider(data)
+        results = stub.search_public_web(QUERY)
+        self.assertEqual(results['usage']['webSearchCalls'], 2)
+        self.assertEqual([p['text'] for p in results['passages']], [confirmed, unverified])
+
+    def test_web_action_bounds_and_completion_fail_closed(self):
+        text = '합성 요청 공고의 접수 안내가 있습니다.'
+        for problem in ('uncompleted', 'open only', 'too many', 'unknown action', 'duplicate id', 'final before tool', 'invalid billing'):
+            with self.subTest(problem=problem):
+                data = web_response(text, [citation(text, text, OFFICIAL)])
+                search, message = data['output']
+                opened = web_call('ws-open', 'open_page', url=OFFICIAL)
+                if problem == 'uncompleted':
+                    data['output'] = [search, {**opened, 'status': 'failed'}, message]
+                elif problem == 'open only':
+                    data['output'] = [opened, message]
+                elif problem == 'too many':
+                    data['output'] = [search, opened, web_call('ws-find', 'find_in_page', url=OFFICIAL),
+                                      web_call('ws-extra', 'search', sources=[]), message]
+                elif problem == 'unknown action':
+                    data['output'] = [search, web_call('ws-unknown', 'browse_page', url=OFFICIAL), message]
+                elif problem == 'duplicate id':
+                    data['output'] = [search, {**opened, 'id': search['id']}, message]
+                elif problem == 'final before tool':
+                    data['output'] = [search, message, opened]
+                else:
+                    data['web_search'] = {'num_requests': True}
+                stub, _ = provider(data)
+                with self.assertRaises(agent_llm.LLMBadResponseError) as err:
+                    stub.search_public_web(QUERY)
+                self.assertEqual(err.exception.code, 'llm_web_bad_response')
+
+        for unavailable in (None, 'https://127.0.0.1/', 'https://local.internal/', 'https://news.naver.com/article'):
+            with self.subTest(unavailable=unavailable):
+                data = web_response(text, [citation(text, text, OFFICIAL)], sources=())
+                data['output'].insert(1, web_call('ws-open', 'open_page', url=unavailable))
+                stub, _ = provider(data)
+                self.assertEqual(stub.search_public_web(QUERY)['passages'], [])
 
     def test_span_annotations_and_duplicate_facts_prioritize_official_sources(self):
         fact = '합성 안내가 게시되었습니다.'
@@ -185,16 +257,55 @@ class WebProviderTests(unittest.TestCase):
             self.assertEqual(err.exception.code, 'llm_web_invalid_query')
             self.assertEqual(opener.calls, [])
 
+    def test_safe_site_qualifier_is_sent_without_private_urls(self):
+        for query in ('site:law.go.kr 청약 일반공급 요건', '서울 도시계획 SITE:seoul.go.kr'):
+            stub, opener = provider(web_response('근거 없음', sources=()))
+            stub.search_public_web(query)
+            self.assertEqual(json.loads(opener.calls[0][0].data)['input'], query)
+        for query in (
+            'site:law.go.kr', 'site:law.go.kr/user 안내', 'site:law.go.kr?access_token=synthetic 안내',
+            'site:user@law.go.kr 안내', 'site:127.0.0.1 안내', 'site:private.internal 안내',
+            'site:news.naver.com 청약 안내', 'site:law.go.kr https://private.internal 안내',
+        ):
+            stub, opener = provider()
+            with self.assertRaises(agent_llm.LLMBadResponseError) as err:
+                stub.search_public_web(query)
+            self.assertEqual(err.exception.code, 'llm_web_invalid_query')
+            self.assertEqual(opener.calls, [])
+
+    def test_default_web_budget_allows_reading_and_explicit_timeout_limits_it(self):
+        data = web_response('근거 없음', sources=())
+        now = iter((0, 0, 37))
+        service, opener = provider(data, monotonic=lambda: next(now))
+        self.assertEqual(service.timeout_seconds, 30)
+        self.assertEqual(service.search_public_web(QUERY)['usage']['latencyMs'], 37000)
+        self.assertEqual(opener.calls[0][1], 45)
+
+        for timeout_seconds, elapsed in ((9, 9), (60, 61)):
+            now = iter((0, 0, elapsed))
+            service, opener = provider(data, monotonic=lambda: next(now), timeout_seconds=timeout_seconds)
+            with self.assertRaises(agent_llm.LLMTimeoutError):
+                service.search_public_web(QUERY)
+            self.assertEqual(opener.calls[0][1], timeout_seconds)
+
     def test_only_rate_limit_retries_and_stub_stays_offline(self):
         def error(status):
             return HTTPError('https://api.openai.com/v1/responses', status, 'synthetic', {'Retry-After': '5'}, None)
 
         sleeps = []
-        stub, opener = provider(error(429), web_response('근거 없음', sources=()), max_retries=4, sleep=sleeps.append)
+        now = iter((10, 10, 12, 17, 30))
+        stub, opener = provider(error(429), web_response('근거 없음', sources=()), max_retries=4, sleep=sleeps.append,
+                                monotonic=lambda: next(now))
         result = stub.search_public_web(QUERY)
         self.assertEqual(result['usage']['attempts'], 2)
         self.assertEqual(len(opener.calls), 2)
-        self.assertEqual(sleeps, [1.0])
+        self.assertEqual(sleeps, [5.0])
+        self.assertEqual([timeout for _, timeout in opener.calls], [45, 38])
+        stub, opener = provider(error(429), timeout_seconds=4, sleep=sleeps.append)
+        with self.assertRaises(agent_llm.LLMRateLimitError):
+            stub.search_public_web(QUERY)
+        self.assertEqual(len(opener.calls), 1)
+        self.assertEqual(sleeps, [5.0])
         stub, opener = provider(error(429), error(429), max_retries=5, sleep=lambda _: None)
         with self.assertRaises(agent_llm.LLMRateLimitError):
             stub.search_public_web(QUERY)
