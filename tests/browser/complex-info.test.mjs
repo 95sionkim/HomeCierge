@@ -404,3 +404,81 @@ test('a payment-specific reason survives filter of confirmed prices and optional
     await ctx.close();
   }
 });
+
+for (const width of [1440, 390]) {
+  test(`confirmed parcel-based distances identify both origins in cards, table and details at ${width}px`, async () => {
+    const comparison = confirmedPricesAndHeldTrades();
+    const base = comparison.comparables[0];
+    const cases = [
+      { name: '합성 공고 지번 거리', targetAddressBasis: 'parcel_address', candidateAddressBasis: 'road_address',
+        text: '공고 지번 기준 직선거리' },
+      { name: '합성 비교 단지 지번 거리', targetAddressBasis: 'road_address', candidateAddressBasis: 'parcel_address',
+        text: '비교 단지 지번 기준 직선거리' },
+      { name: '합성 양쪽 지번 거리', targetAddressBasis: 'parcel_address', candidateAddressBasis: 'parcel_address',
+        text: '공고·비교 단지 지번 기준 직선거리' },
+    ];
+    comparison.comparables = cases.map(({ name, targetAddressBasis, candidateAddressBasis }, index) => ({
+      ...base, name, complexId: 'synthetic-distance-' + index, rank: index + 1,
+      distance: { ...base.distance, status: 'confirmed', meters: (index + 1) * 400, targetAddressBasis, candidateAddressBasis },
+    }));
+    const { ctx, page } = await openRun(width, 'blank', evidenceDetail(), comparison);
+    try {
+      const table = page.getByRole('region', { name: '아파트 매매 단지별 통계' });
+      for (const { name, text } of cases) {
+        const card = page.locator('.scope-candidate-card').filter({ hasText: name });
+        await card.getByText(text, { exact: true }).waitFor();
+        await table.getByRole('row').filter({ hasText: name }).getByText(text, { exact: false }).waitFor();
+        await card.getByRole('button', { name: /단지 상세/ }).click();
+        await page.getByRole('dialog').getByText(text, { exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+test('verified sale statistics remain visible while distance ranking is held', async () => {
+  const comparison = confirmedPricesAndHeldTrades();
+  const candidate = comparison.comparables[0];
+  const amount = candidate.tradeStats.sale;
+  assert.ok(amount?.count > 0);
+  comparison.comparables = [{
+    ...candidate, rank: null, selectionReason: 'straight_line_rank_pending',
+    distance: { kind: 'straight_line', status: 'unverified', meters: null, evidence: [] },
+  }];
+  comparison.holds[comparison.holds.length - 1].targetCoordinateReasonCode = 'kakao_key_missing';
+  const { ctx, page } = await openRun(390, 'blank', evidenceDetail(), comparison);
+  try {
+    const market = page.getByRole('region', { name: '주변 실거래 비교' });
+    await market.getByText(/직선거리 순위는 보류했습니다.*근거가 확인된 거래의 단지별 통계/).waitFor();
+    const row = market.getByRole('row').filter({ hasText: candidate.name });
+    await row.waitFor();
+    assert.match(await row.locator('td').nth(1).innerText(), new RegExp(amount.count + '건'));
+    assert.equal(await market.getByText(/거래가 0건/).count(), 0);
+    await page.locator('.hold-panel').getByText('단지 좌표가 확인되지 않아 거리 순위를 정할 수 없습니다.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/하나의 지번이나 도로명주소를 특정할 수 없어/).count(), 0);
+    assert.equal(await market.getByText(/지번 기준 직선거리/).count(), 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('unranked candidates without published statistics are presented as existing candidates', async () => {
+  const comparison = confirmedPricesAndHeldTrades();
+  comparison.comparables = [];
+  comparison.candidatePool = Array.from({ length: 6 }, (_, index) => ({
+    name: '합성 단지 ' + index, complexId: 'synthetic-candidate-' + index,
+    eligible: true, selected: false, areaClass: 84, tradeKinds: ['sale'], distanceMeters: null,
+  }));
+  const { ctx, page } = await openRun(1440, 'blank', evidenceDetail(), comparison);
+  try {
+    const market = page.getByRole('region', { name: '주변 실거래 비교' });
+    await market.getByText(/거래가 확인된 단지 후보가 있습니다.*통계를 표시하지 못했습니다/).waitFor();
+    assert.equal(await market.getByText(/0건/).count(), 0);
+    assert.equal(await market.getByRole('table').count(), 0);
+  } finally {
+    await ctx.close();
+  }
+});

@@ -12,7 +12,7 @@ import {
   todayKst,
   won,
 } from './display.js';
-import { halfWon, noticeRange, priceLabel, tradeRange } from './comparison-values.js';
+import { distanceBasisLabel, halfWon, noticeRange, priceLabel, tradeRange } from './comparison-values.js';
 import { evidenceReasonLabel, formatAreaDiff, formatMeters } from './comparison-scope.js';
 
 const tradeNames = { sale: '아파트 매매', presale_right: '분양권', occupancy_right: '입주권' };
@@ -446,7 +446,7 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
     const dist = complex.distance;
     const distDisplay =
       dist?.status === 'confirmed' && typeof dist.meters === 'number'
-        ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">확인 좌표 간 직선거리</small>`
+        ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">${esc(distanceBasisLabel(dist) || '확인 좌표 간 직선거리')}</small>`
         : dist?.status === 'conflict'
           ? emptyCell('좌표 출처 충돌', 'conflict', 'link-2-off')
           : emptyCell('거리 미확인');

@@ -216,8 +216,8 @@ function retryRunState(status) {
     input: { kind: 'snapshot' }, submittedAt: '2026-11-30T02:11:00Z' } };
 }
 
-async function installRunReadFixture(context, onRead) {
-  await context.addInitScript(owner => {
+async function installRunReadFixture(context, onRead, recent = []) {
+  await context.addInitScript(({ owner, recent }) => {
     let session = { user: owner, access_token: owner.id };
     let listener;
     window.__switchRunReader = user => {
@@ -235,8 +235,12 @@ async function installRunReadFixture(context, onRead) {
       select() { return this; }, eq() { return this; }, not() { return this; }, order() { return this; },
       limit: async () => ({ data: [] }),
     };
-    globalThis.supabase = { createClient: () => ({ auth, from: () => history }) };
-  }, retryOwner);
+    window.__setFixtureRunHistory = next => { recent = next; };
+    globalThis.supabase = { createClient: () => ({
+      auth, from: () => history,
+      rpc: async name => ({ data: name === 'list_recent_analyses' ? recent : null }),
+    }) };
+  }, { owner: retryOwner, recent });
   const requests = [], mutations = [];
   await context.route('**/*', async route => {
     const req = route.request();
@@ -260,6 +264,151 @@ async function retryComparison() {
   const result = JSON.parse(await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url)));
   return { json: { ...retryRun, result } };
 }
+
+const marketInput = {
+  kind: 'notice', noticeSource: 'applyhome_remainder', houseManageNo: '9900000001',
+  noticeNo: '9900000042', edition: '2026-11-23', modelNo: '01',
+};
+const marketNewRunId = 'b3000000-0000-4000-8000-000000000006';
+const marketNewSnapshotId = 'b3000000-0000-4000-8000-000000000007';
+const marketEnqueuePath = `/api/v1/analyses/${retryRun.analysisId}/runs`;
+const recentMarketRun = { ...retryRun, title: '합성 매매 분석', status: 'input_ready' };
+
+async function heldMarket() {
+  const response = await retryComparison();
+  const result = response.json.result;
+  result.dataOrigin = 'collected';
+  result.completeness = 'partial';
+  result.conditions.tradeKinds = ['sale'];
+  result.holds = [{ subject: 'ranking', reasonCode: 'straight_line_distance_unverified', targetCoordinateReasonCode: 'address_ambiguous_area' }];
+  return response;
+}
+
+function marketRunState(input = marketInput) {
+  const response = retryRunState('finished');
+  response.json.input = input;
+  return response;
+}
+
+test('refreshing held sales keeps the same analysis, input and retry key and opens a new run', { timeout: 18000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  let firstStarted, releaseFirst;
+  const started = new Promise(resolve => { firstStarted = resolve; });
+  const waitForRelease = new Promise(resolve => { releaseFirst = resolve; });
+  try {
+    const old = await heldMarket();
+    const updated = structuredClone(old.json.result);
+    Object.assign(updated, { completeness: 'complete', holds: [] });
+    const newRun = { ...marketRunState().json, runId: marketNewRunId, snapshotId: marketNewSnapshotId };
+    await installRunReadFixture(context, ({ part }) => part === 'result' ? old : marketRunState(), [recentMarketRun]);
+    await context.route('**' + marketEnqueuePath + '/' + marketNewRunId, route => route.fulfill({ json: newRun }));
+    await context.route('**' + marketEnqueuePath + '/' + marketNewRunId + '/result', route =>
+      route.fulfill({ json: { ...newRun, result: updated } }));
+    const posts = [];
+    await context.route('**' + marketEnqueuePath, async route => {
+      const request = route.request();
+      posts.push({ method: request.method(), body: request.postDataJSON(),
+        key: request.headers()['idempotency-key'], auth: request.headers().authorization });
+      if (posts.length === 1) {
+        firstStarted();
+        await waitForRelease;
+        return route.fulfill({ status: 403, json: { error: 'notice_source_restricted' } });
+      }
+      if (posts.length === 2) return route.fulfill(temporaryReadError);
+      return route.fulfill({ status: 202, json: { ...newRun, status: 'queued', snapshotId: null } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(origin + '/' + retryRunHash);
+    const refresh = page.locator('[data-action="refresh-market-trades"]');
+    await refresh.waitFor();
+    await page.getByText('같은 공고·회차·주택형으로 오늘 기준 최근 1년의 아파트 매매를 새로 조회합니다. 이전 결과는 보관됩니다.', { exact: true }).waitFor();
+    await page.getByText('공고 공급위치에서 하나의 지번이나 도로명주소를 특정할 수 없어 직선거리 순위를 보류했습니다.', { exact: true }).waitFor();
+    await refresh.click();
+    await started;
+    assert.equal(await refresh.isDisabled(), true);
+    await refresh.dispatchEvent('click');
+    assert.equal(posts.length, 1);
+    releaseFirst();
+    await page.locator('.hold-panel [role="alert"]').getByText(/출처/).waitFor();
+
+    await refresh.click();
+    await page.locator('.hold-panel [role="alert"]').getByText(/서비스에 연결할 수 없습니다/).waitFor();
+    await page.evaluate(run => window.__setFixtureRunHistory([run]), { ...recentMarketRun, runId: marketNewRunId });
+    await refresh.click();
+    await page.waitForURL(url => url.hash.endsWith('/' + marketNewRunId));
+    await page.locator('[data-result-status="complete"]').waitFor();
+    assert.deepEqual(posts.map(({ method, body, auth }) => ({ method, body, auth })),
+      Array.from({ length: 3 }, () => ({ method: 'POST', body: { input: marketInput }, auth: 'Bearer ' + retryOwner.id })));
+    assert.match(posts[0].key, /^[a-f0-9-]{36}$/i);
+    assert.notEqual(posts[0].key, posts[1].key);
+    assert.equal(posts[1].key, posts[2].key);
+    await page.getByRole('link', { name: '이전 매매 비교 결과 보기' }).click();
+    await page.waitForURL(url => url.hash === retryRunHash);
+    await page.locator('[data-result-status="partial"]').waitFor();
+    assert.equal(await refresh.count(), 0);
+  } finally {
+    releaseFirst();
+    await context.close();
+  }
+});
+
+test('market refresh is hidden on derived, synthetic or superseded results', async () => {
+  const cases = [
+    { kind: 'snapshot', input: { kind: 'snapshot', snapshotId: retryRun.snapshotId } },
+    { kind: 'upload_supplement', input: { ...marketInput, kind: 'upload_supplement' } },
+    { kind: 'synthetic', origin: 'synthetic' },
+    { kind: 'superseded', recent: { ...recentMarketRun, runId: marketNewRunId } },
+  ];
+  for (const { origin: dataOrigin, input, recent = recentMarketRun, kind } of cases) {
+    const context = await browser.newContext();
+    try {
+      const comparison = await heldMarket();
+      if (dataOrigin) comparison.json.result.dataOrigin = dataOrigin;
+      await installRunReadFixture(context, ({ part }) => part === 'result' ? comparison : marketRunState(input), [recent]);
+      const page = await context.newPage();
+      await page.goto(origin + '/' + retryRunHash);
+      await page.locator('[data-result-status="partial"]').waitFor();
+      assert.equal(await page.locator('[data-action="refresh-market-trades"]').count(), 0, kind);
+    } finally { await context.close(); }
+  }
+});
+
+test('a market refresh response cannot reopen an analysis after navigation or an account change', { timeout: 15000 }, async () => {
+  for (const leave of ['route', 'account']) {
+    const context = await browser.newContext();
+    let requestStarted, releaseRequest;
+    const started = new Promise(resolve => { requestStarted = resolve; });
+    const held = new Promise(resolve => { releaseRequest = resolve; });
+    try {
+      const comparison = await heldMarket();
+      await installRunReadFixture(context, ({ part }) => part === 'result' ? comparison : marketRunState(), [recentMarketRun]);
+      await context.route('**' + marketEnqueuePath, async route => {
+        requestStarted();
+        await held;
+        await route.fulfill({ status: 202, json: { ...marketRunState().json, runId: marketNewRunId } }).catch(() => {});
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(6000);
+      await page.goto(origin + '/' + retryRunHash);
+      await page.getByRole('button', { name: '주변 매매 다시 조회' }).click();
+      await started;
+      const aborted = page.waitForEvent('requestfailed', {
+        predicate: req => req.method() === 'POST' && req.url().endsWith(marketEnqueuePath),
+      });
+      if (leave === 'route') await page.goto(origin + '/#analyses');
+      else await page.evaluate(user => window.__switchRunReader(user), retryOtherOwner);
+      const destination = leave === 'route' ? '#analyses' : '#home';
+      await page.waitForURL(url => url.hash === destination);
+      await aborted;
+      releaseRequest();
+      assert.equal(new URL(page.url()).hash, destination);
+    } finally {
+      releaseRequest();
+      await context.close();
+    }
+  }
+});
 
 test('analysis status and result outages recover without refreshing or restarting', async () => {
   const context = await browser.newContext();

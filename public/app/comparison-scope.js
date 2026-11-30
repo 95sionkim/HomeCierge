@@ -8,7 +8,7 @@ import {
   supplyAreaRefLabel,
   supplyLabel,
 } from './display.js';
-import { tradeRange } from './comparison-values.js';
+import { distanceBasisLabel, tradeRange } from './comparison-values.js';
 
 const tradeNames = { sale: '아파트 매매', presale_right: '분양권', occupancy_right: '입주권' };
 const regionKindLabels = {
@@ -341,6 +341,7 @@ function characteristicStatusChips(characteristics) {
 function renderCandidateCard(candidate, role, isAreaClass) {
   const isTarget = role === 'target';
   const trade = candidateTradeSummary(candidate);
+  const dist = candidate.distance;
   const rankLabel = isTarget
     ? badge('zero', 'info', '자체 거래 · 별도 참고')
     : Number.isSafeInteger(candidate.rank)
@@ -350,11 +351,10 @@ function renderCandidateCard(candidate, role, isAreaClass) {
     ? ''
     : trade.hasProvisional
       ? badge('partial', 'chart-pie', '잠정 · 일부 확인')
-      : badge('verified', 'circle-check', '비교 가능');
-  const dist = candidate.distance;
+      : badge('verified', 'circle-check', dist?.status === 'confirmed' ? '비교 가능' : '거래 통계 확인');
   const distHtml =
     dist?.status === 'confirmed' && typeof dist.meters === 'number'
-      ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">직선거리</small>`
+      ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">${esc(distanceBasisLabel(dist) || '직선거리')}</small>`
       : dist?.status === 'conflict'
         ? `<span class="hc-cell-empty" aria-label="값 없음">—</span> ${badge('conflict', 'link-2-off', '좌표 충돌')}`
         : `<span class="hc-cell-empty" aria-label="값 없음">—</span> ${badge('unknown', 'circle-help', '거리 미확인')}`;

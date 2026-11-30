@@ -434,7 +434,7 @@ class AutoEvidenceCoreTests(unittest.TestCase):
             'coordinate_building_mismatch',
         )
 
-        # 5) 공고 주소 '일원'은 카카오를 호출하지 않고 미확인
+        # 5) 지번이 없는 '일원'은 카카오를 호출하지 않고 미확인
         called = []
         ambig = resolve_complex_coordinates(
             [{'complexId': 'target:1', 'localityCode': '9129010600', 'localityType': 'dong',
@@ -453,6 +453,8 @@ class AutoEvidenceCoreTests(unittest.TestCase):
         )
         self.assertEqual(built['status'], 'ready')
         self.assertEqual(built['metadata']['targetCoordinateReasonCode'], 'kakao_key_missing')
+        self.assertTrue(all(c['coordinateReasonCode'] == 'kakao_key_missing'
+                            for c in built['persistedEvidence']['complexes']))
         comp = compare_snapshot(cap, {'modelNo': '01', 'room': '101동 101호'}, built['runtimeEvidence'])
         self.assertFalse(comp['rankingComplete'])
         self.assertTrue(any(h['reasonCode'] == 'straight_line_distance_unverified' for h in comp['holds']))
@@ -650,7 +652,8 @@ class AutoEvidenceCoreTests(unittest.TestCase):
             'coordinate_building_mismatch',
         )
 
-        # 3) RTMS XML의 공백(' ')·00000 미기재 필드는 충돌이 아니라 미기재로 처리한다.
+    def test_notice_and_trade_parcel_coordinates_complete_ranking_and_are_not_stored(self):
+        # RTMS XML의 공백(' ')·00000은 미기재 값이므로 단일 지번을 사용할 수 있다.
         def rtms_blank_road(trades):
             for row in trades['202609'] + trades['202610']:
                 if row['aptSeq'] == '91290-101':
@@ -661,12 +664,142 @@ class AutoEvidenceCoreTests(unittest.TestCase):
                     row['bonbun'] = '0000'
             return trades
 
-        cap, api_fetch, kakao_fetch, _, _ = self._capture(trade_override=rtms_blank_road)
+        fixture = copy.deepcopy(self.fixture)
+        fixture['targetNotice']['HSSPLY_ADRES'] = '경기도 합성과천시 갈현동 800-1번지 일원'
+        for addr, road, main, sub in [
+            ('경기도 합성과천시 갈현동 800-1', '갈현로 10', '800', '1'),
+            ('경기도 합성과천시 갈현동 827', '갈현로 15', '827', ''),
+        ]:
+            envelope = kakao_ok_envelope(fixture['kakaoResponses']['경기도 합성과천시 ' + road])
+            document = envelope['body']['documents'][0]
+            document.update(address_type='REGION_ADDR', road_address=None)
+            document['address'].update(main_address_no=main, sub_address_no=sub)
+            fixture['kakaoResponses'][addr] = envelope
+        api_fetch, kakao_fetch, review_documents, _, kakao_calls = make_synthetic_harness(
+            fixture, trade_override=rtms_blank_road,
+        )
+        cap = ingest(fixture['request'], api_fetch, data_origin='collected', review_documents=review_documents)
         built = build_comparison_evidence(cap, region_catalog=self.catalog, api_fetch=api_fetch,
                                           kakao_fetch=kakao_fetch, model_no='01', now=fixed_now)
+        target_id = built['runtimeEvidence']['target']['complexId']
+        coords = {c['complexId']: c['coordinates']['addressBasis'] for c in built['runtimeEvidence']['complexes']
+                  if 'coordinates' in c}
         bell_meta = next(c for c in built['metadata']['complexes'] if c['complexId'] == 'aptseq:91290-101')
-        self.assertEqual(bell_meta['status'], 'confirmed')
-        self.assertEqual(bell_meta['coordinateReasonCode'], 'road_address_missing')
+        self.assertEqual(bell_meta['coordinateStatus'], 'confirmed')
+        self.assertEqual(kakao_calls, [
+            '경기도 합성과천시 갈현동 800-1', '경기도 합성과천시 갈현동 827', '경기도 합성과천시 갈현로 25',
+        ])
+        self.assertEqual(coords, {target_id: 'parcel_address', 'aptseq:91290-101': 'parcel_address',
+                                  'aptseq:91290-102': 'road_address'})
+        self.assertTrue(all('coordinates' not in c for c in built['persistedEvidence']['complexes']))
+        comp = compare_snapshot(cap, {'modelNo': '01'}, built['runtimeEvidence'])
+        self.assertTrue(comp['rankingComplete'])
+        self.assertTrue(all(c['distance']['meters'] > 0 for c in comp['comparables']))
+        self.assertTrue(all(c['distance']['targetAddressBasis'] == 'parcel_address' for c in comp['comparables']))
+
+    def test_coordinate_resolution_rejects_ambiguous_parcels_and_failed_road_never_falls_back(self):
+        region_code = '9129010600'
+        base = {'localityCode': region_code, 'sggFullName': '경기도 합성과천시',
+                'parcelLocalities': {'갈현동': region_code}}
+        parcel = {'localityToken': '갈현동', 'mainNo': 827, 'subNo': 0, 'isMountain': False}
+        inputs = [
+            {**base, 'complexId': 'multiple', 'noticeAddress': '경기도 합성과천시 갈현동 827, 828 일원'},
+            {**base, 'complexId': 'multiple-note', 'noticeAddress': '경기도 합성과천시 갈현동 827 (828) 일원'},
+            {**base, 'complexId': 'more-lots-note', 'noticeAddress': '경기도 합성과천시 갈현동 827 (외 2필지)'},
+            {**base, 'complexId': 'area-note', 'noticeAddress': '경기도 합성과천시 갈현동 827 (일대)'},
+            {**base, 'complexId': 'compound-parcel', 'noticeAddress': '경기도 합성과천시 갈현동 827/828'},
+            {**base, 'complexId': 'floor', 'noticeAddress': '경기도 합성과천시 갈현동 827 3층'},
+            {**base, 'complexId': 'parcel-list', 'noticeAddress': '경기도 합성과천시 갈현동 827 외 1필지'},
+            {**base, 'complexId': 'vicinity', 'noticeAddress': '경기도 합성과천시 갈현동 827 근처'},
+            {**base, 'complexId': 'road-vicinity', 'noticeAddress': '경기도 합성과천시 갈현로 15 근처'},
+            {**base, 'complexId': 'road-conflict', 'noticeAddress': '경기도 합성과천시 갈현로 15 (갈현로 16)'},
+            {**base, 'complexId': 'wrong-city', 'noticeAddress': '경기도 다른시 갈현동 827 일원'},
+            {**base, 'complexId': 'foreign', 'noticeAddress': '경기도 합성과천시 별양동 827 일원'},
+            {**base, 'complexId': 'wrong-road', 'roadName': '갈현로', 'roadMain': 15, 'parcelSpec': parcel},
+            {**base, 'complexId': 'absent-road', 'parcelSpec': parcel},
+        ]
+        env = kakao_ok_envelope({'b_code': region_code, 'road_name': '다른길', 'main_building_no': '15',
+                                 'x': '126.985000', 'y': '37.415000'})
+        doc = env['body']['documents'][0]
+        doc['address']['x'], doc['address']['y'] = '126.986000', '37.416000'
+        calls = []
+        resolved = resolve_complex_coordinates(inputs, lambda q: calls.append(q) or env, now=fixed_now)
+        self.assertEqual(calls, ['경기도 합성과천시 갈현로 15', '경기도 합성과천시 갈현동 827'])
+        results = resolved['results']
+        for item in ('multiple', 'multiple-note', 'more-lots-note', 'area-note', 'compound-parcel', 'floor',
+                     'parcel-list', 'vicinity', 'road-vicinity', 'road-conflict', 'wrong-city'):
+            self.assertEqual(results[item]['reasonCode'], 'address_ambiguous_area')
+        self.assertEqual(results['foreign']['reasonCode'], 'coordinate_region_mismatch')
+        self.assertEqual(results['wrong-road']['reasonCode'], 'coordinate_building_mismatch')
+        pos = results['absent-road']['coordinates']
+        self.assertEqual((pos['addressBasis'], pos['longitude'], pos['latitude']), ('parcel_address', '126.986000', '37.416000'))
+        self.assertIn('|parcel:827-0|', pos['evidence']['reference'])
+        doc['address']['x'] = ''
+        failed = resolve_complex_coordinates(inputs[-1:], lambda _: env, now=fixed_now)
+        self.assertEqual(failed['results']['absent-road']['reasonCode'], 'coordinate_invalid')
+
+    def test_trade_partial_road_and_wrong_road_district_are_identity_conflicts(self):
+        for details in ({'roadNm': '갈현로'}, {'roadNmBubun': '00001'}, {'roadNmSggCd': '91291'}):
+            with self.subTest(details=details):
+                def trades_with_invalid_road(trades):
+                    for rows in trades.values():
+                        for row in rows:
+                            if row['aptSeq'] == '91290-101':
+                                row.update(roadNm=' ', roadNmBonbun='00000', roadNmBubun='00000')
+                                row.update(details)
+                    return trades
+
+                cap, api_fetch, kakao_fetch, _, kakao_calls = self._capture(trade_override=trades_with_invalid_road)
+                built = build_comparison_evidence(cap, region_catalog=self.catalog, api_fetch=api_fetch,
+                                                  kakao_fetch=kakao_fetch, model_no='01', now=fixed_now)
+                bell = next(c for c in built['metadata']['complexes'] if c['complexId'] == 'aptseq:91290-101')
+                self.assertEqual(bell['reasonCode'], 'complex_identifier_conflict')
+                self.assertNotIn('경기도 합성과천시 갈현동 827', kakao_calls)
+
+    def test_parcel_coordinates_require_exact_legal_subdivision_and_parcel_parts(self):
+        expected = {'isMountain': True, 'mainNo': 52, 'subNo': 3}
+        env = kakao_ok_envelope({'b_code': '9182025021', 'road_name': '면길', 'main_building_no': '15',
+                                 'x': '126.985000', 'y': '37.415000', 'main_address_no': '52', 'sub_address_no': '3'})
+        addr = env['body']['documents'][0]['address']
+        addr['mountain_yn'] = 'Y'
+        for code, sub, mountain, main, part, reason in [
+            ('9182025000', '9182025021', 'Y', '52', '3', None),
+            ('9182025000', '9182025022', 'Y', '52', '3', 'coordinate_region_mismatch'),
+            ('9182025000', None, 'Y', '52', '3', 'coordinate_region_mismatch'),
+            ('9182025000', '9182025021', 'N', '52', '3', 'coordinate_parcel_mismatch'),
+            ('9182025000', '9182025021', 'Y', '53', '3', 'coordinate_parcel_mismatch'),
+            ('9182025000', '9182025021', 'Y', '52', '4', 'coordinate_parcel_mismatch'),
+        ]:
+            with self.subTest(sub=sub, mountain=mountain, main=main, part=part):
+                addr.update(mountain_yn=mountain, main_address_no=main, sub_address_no=part)
+                check = verify_kakao_response(env, expected_locality_code=code, expected_locality_type='eup',
+                                              expected_sub_b_code=sub, expected_parcel=expected)
+                self.assertEqual(check['reasonCode'], reason)
+
+    def test_parcel_cache_uses_full_legal_code_and_rejects_the_old_basis(self):
+        code = '9182025021'
+        request = {
+            'complexId': 'target', 'localityCode': '9182025000', 'localityType': 'eup',
+            'sggFullName': '경기도 합성군', 'localityName': '샘물읍', 'parcelLocalities': {'샘물읍': '9182025000', '대곡리': code},
+            'noticeAddress': '경기도 합성군 샘물읍 대곡리 산52-3번지 일원 (대곡아파트)',
+        }
+        env = kakao_ok_envelope({'b_code': code, 'road_name': '면길', 'main_building_no': '15',
+                                 'x': '126.985000', 'y': '37.415000', 'main_address_no': '52', 'sub_address_no': '3'})
+        env['body']['documents'][0]['address']['mountain_yn'] = 'Y'
+        calls = []
+        fetch = lambda q: calls.append(q) or env
+        first = resolve_complex_coordinates([request], fetch, allow_storage=True, now=fixed_now)
+        [entry] = first['newCacheEntries']
+        self.assertEqual(entry['complexKey'], f'parcel:{code}:산52-3')
+        old = {entry['complexKey']: copy.deepcopy(entry['entryData'])}
+        old[entry['complexKey']]['coordinates']['addressBasis'] = 'road_address'
+        newer = resolve_complex_coordinates([request], fetch, allow_storage=True, cache_entries=old, now=fixed_now)
+        self.assertEqual(newer['cacheHits'], 0)
+        self.assertEqual(newer['results']['target']['coordinates']['addressBasis'], 'parcel_address')
+        self.assertEqual(calls, ['경기도 합성군 샘물읍 대곡리 산 52-3'] * 2)
+        cached = {entry['complexKey']: entry['entryData']}
+        runtime_only = resolve_complex_coordinates([request], fetch, allow_storage=False, cache_entries=cached, now=fixed_now)
+        self.assertEqual((runtime_only['calls'], runtime_only['cacheHits'], runtime_only['newCacheEntries']), (1, 0, []))
 
     def test_rights_merges_with_sale_complex_and_missing_batch_blocks_expansion_and_target_q38(self):
         """권리 거래 동일 단지 합산(Q-08), 누락 수집 배치 시 확대 차단(A-06), 대상 자체 거래의 과거 공고 불일치 보류(Q-38)."""

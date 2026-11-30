@@ -1,4 +1,5 @@
 export function reasonText(code: unknown): string | null;
+export function distanceBasisLabel(distance: unknown): string;
 export function priceHoldReasonTexts(codes: unknown): string[];
 export function won(value: unknown): string;
 export function halfWon(value: unknown): bigint | null;

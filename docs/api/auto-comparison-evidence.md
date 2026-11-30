@@ -10,10 +10,10 @@
 
 1. **출처 권한 조회**: `read_auto_evidence_permissions`로 `public.source_registry`의 현재 허용 상태(`applyhomeApt`, `applyhomeRemainder`, `moisRegions`, `kakaoRuntime`, `kakaoStorage`)를 읽기 전용으로 확인한다. 레지스트리 값은 변경하지 않는다.
 2. **공유 캐시 우선 조회**: `read_auto_evidence_cache`로 유효 기한이 남아 있고 출처 권한을 통과한 시·군·구 법정동 사전과 대상 평형 단지·좌표 캐시를 먼저 읽는다. 법정동 사전이 캐시에 없을 때만 행정안전부 법정동코드 전체자료(ZIP/TSV)를 적재한다.
-3. **우선 지역·같은 평형 거래 묶기**: 공식 법정동코드로 대상 공고가 속한 같은 법정동·읍·면 거래 중 대상과 **같은 평형(전용면적 정수부)** 거래만 먼저 묶는다(다른 평형 거래는 조기 제외해 청약홈 조회를 생략하며, 전용면적 미확인 행은 보류로 남긴다). 아파트 매매(`apt_trade`)는 `aptSeq` 기준으로 묶고 같은 `aptSeq` 안의 법정동·단지명·지번·도로명 충돌은 `complex_identifier_conflict`로 보류한다. `aptSeq`가 없는 분양권·입주권(`apt_rights`)은 검증된 법정동·지번·단지명이 일치하는 매매 단지에 합쳐 고유 단지로 집계하거나 별도 권리 그룹으로 묶는다.
+3. **우선 지역·같은 평형 거래 묶기**: 국토부 거래의 읍·면과 리를 붙인 이름은 행안부 원장의 리 코드와 그 상위 읍·면 이름을 함께 대조한다. 공식 법정동코드로 대상 공고가 속한 같은 법정동·읍·면 거래 중 대상과 **같은 평형(전용면적 정수부)** 거래만 먼저 묶는다(다른 평형 거래는 조기 제외해 청약홈 조회를 생략하며, 전용면적 미확인 행은 보류로 남긴다). 아파트 매매(`apt_trade`)는 `aptSeq` 기준으로 묶고 같은 `aptSeq` 안의 법정동·단지명·지번·도로명 충돌은 `complex_identifier_conflict`로 보류한다. `aptSeq`가 없는 분양권·입주권(`apt_rights`)은 검증된 법정동·지번·단지명이 일치하는 매매 단지에 합쳐 고유 단지로 집계하거나 별도 권리 그룹으로 묶는다.
 4. **청약홈 공고·주택형 참고 공급면적 대조(Q-38·Q-52)**: 같은 평형 단지별로 청약홈 APT 분양정보(`applyhome_apt`)와 무순위·잔여세대(`applyhome_remainder`)에서 도로명+건물번호, 법정동+지번, 단지명 순으로 후보 공고를 조회한다. **단지명 검색은 후보 탐색에만 사용하며**, 공고의 공급위치(`HSSPLY_ADRES`)가 행정안전부 법정동코드 기준 같은 시·군·구·법정동에 속하고 단지의 도로명+건물번호 또는 법정동+지번(본번·부번)과 정규화 일치할 때만 같은 단지로 인정한다(A-08). 공급면적 대응 결과는 **참고 표시 전용(`supplyAreaReferences[평형]`)** 이며 비교 포함 여부와 순위를 막지 않는다.
 5. **확대 지역 조건부 조회**: 모든 월·출처 수집이 완전하고(`complete`/`empty`), 지역 미배정 행·전용면적 미확인 행·단지 식별 충돌이 없고, 우선 지역의 같은 평형 주변 후보가 0개일 때만 확대 지역(구가 있으면 같은 구, 없으면 같은 시·군)의 거래 근거를 추가 조회한다(A-05·A-06·A-55).
-6. **대표 좌표 확인(Q-39)**: 같은 평형 비교 후보가 1개 이상일 때(참고 공급면적 확보 여부와 무관하게) 대상 공고 소재지와 후보 단지의 도로명주소를 카카오 로컬 주소 검색으로 확인한다.
+6. **대표 좌표 확인(Q-39·Q-60)**. 같은 평형 후보가 있으면 공고와 각 단지의 도로명주소 또는 지번을 카카오 로컬에서 확인한다.
 7. **원자 저장과 재계산 재사용**: `finish_notice_with_evidence`가 수집본, `comparison-evidence/v1`, 근거 메타데이터(`comparison-evidence-meta/v1`), 비교 결과(`comparison/v1`), 납부 일정을 한 트랜잭션에 저장하고 `comparison_evidence_pinned = true`로 고정한다. 이후 같은 수집본의 기간·조건 변경 재계산(`kind = "snapshot"`)은 외부 API를 다시 호출하지 않고 저장된 `comparison_evidence`를 재사용한다.
 
 ## 2. 평형 단위 참고 공급면적 규칙과 상태(Q-38·Q-52)
@@ -40,9 +40,10 @@
 
 구현: [complex_coordinates.py](../../scripts/complex_coordinates.py)
 
-- 대상 공고 소재지와 같은 평형 비교 후보 단지의 도로명주소(`시·군·구 + 도로명 + 건물번호`)를 `https://dapi.kakao.com/v2/local/search/address.json`에 `analyze_type=exact`, `size=2`로 조회한다.
-- 응답의 `meta.total_count == 1`, `meta.is_end == true`, `documents.length == 1`이고 `address.b_code`가 공식 법정동코드와 일치하며 `road_address`의 도로명·건물본번·부번(지하 주소 제외)이 일치할 때만 WGS84 좌표를 확정한다.
-- 공고 주소가 `일원`, `일대`, `S6블록`, `외 N필지`처럼 여러 지점을 가리키면 호출하지 않고 `address_ambiguous_area` 미확인으로 둔다.
+- 카카오 로컬 주소 검색을 `analyze_type=exact`, `size=2`로 요청하고 전체 결과가 하나인지 확인한다.
+- 도로명주소는 도로명·건물 본번·부번과 법정동 코드가 일치하는 지상 건물의 도로명주소 좌표를 쓴다. 도로명주소가 없을 때는 법정동·리 코드, 지번 본번·부번, 산 여부를 모두 확인하고 지번 주소의 좌표를 쓴다.
+- 공고의 ‘단일 지번 + 일원’은 명시된 지번을 기준점으로 쓴다. 복수 지번·블록만 있는 주소·일대·인근 표기, 복수 응답, 서로 다른 식별자는 보류한다.
+- 확인된 거리에는 `targetAddressBasis`와 `candidateAddressBasis`로 각 단지가 사용한 주소 체계를 기록한다. 원좌표 보관은 Q-44에 따른다.
 - `KAKAO_REST_API_KEY`가 없으면 실행 오류가 아니라 `kakao_key_missing` 좌표 미확인으로 둔다. 미확인 거리는 0으로 채우지 않으며, 후보가 2개 이상일 때 거리를 확인할 수 없으면 `compare_trades.py`가 `straight_line_distance_unverified` 보류와 `rankingComplete = false`를 반환한다.
 
 | `source_registry`의 `kakao_address` 상태 | 실행 중 거리 계산 | 공유 캐시(`complex_evidence_cache`) 및 `comparison_evidence` 저장 |

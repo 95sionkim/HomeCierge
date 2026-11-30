@@ -185,7 +185,7 @@ function evidenceView(data) {
     }).join('')}</ul></details>` : ''}</section>`;
 }
 
-function holdPanel(data) {
+function holdPanel(data, marketRefresh = null) {
   const holds = data.holds ?? [];
   if (!holds.length && data.completeness === 'complete') return '';
   const subjects = {
@@ -194,8 +194,12 @@ function holdPanel(data) {
     selection: '선택한 분석 조건을 확인해야 합니다.',
     ranking: '비교 단지의 순위를 확정할 수 없습니다.',
   };
-  const reasons = [...new Set(holds.map(h => reasonText(h.reasonCode) || subjects[h.subject] ||
-    '비교에 필요한 근거 중 확인하지 못한 항목이 있습니다.'))];
+  const missingTargetAddress = holds.some(h => h.reasonCode === 'straight_line_distance_unverified' &&
+    ['address_ambiguous_area', 'road_address_missing'].includes(h.targetCoordinateReasonCode));
+  const reasons = [...new Set(holds.map(h =>
+    h.reasonCode === 'straight_line_distance_unverified' && missingTargetAddress
+      ? '공고 공급위치에서 하나의 지번이나 도로명주소를 특정할 수 없어 직선거리 순위를 보류했습니다.'
+      : reasonText(h.reasonCode) || subjects[h.subject] || '비교에 필요한 근거 중 확인하지 못한 항목이 있습니다.'))];
   const noun = priceUnitNoun(data.noticePrice);
   const marketOnly = marketOnlyHolds(data);
   const codes = new Set(holds.map(h => h.reasonCode));
@@ -211,7 +215,7 @@ function holdPanel(data) {
   if (codes.has('trade_region_membership_unverified'))
     needed.push('거래가 속한 법정동·읍·면을 확인할 수 있는 자료');
   if (codes.has('straight_line_distance_unverified'))
-    needed.push('직선거리 계산에 필요한 단지 좌표');
+    needed.push(missingTargetAddress ? '공고 사업지의 단일 지번 또는 공식 도로명주소' : '직선거리 계산에 필요한 단지 좌표');
   if (holds.some(h => h.subject === 'collection')) needed.push('누락된 지역·계약월의 수집 자료');
   if (codes.has('contract_period_unverified')) needed.push('양 끝 날짜가 확인된 계약 기간');
   const kept = [];
@@ -230,7 +234,12 @@ function holdPanel(data) {
     <div class="hold-columns"><div><h3>확인하지 못한 항목</h3><ul>${(reasons.length ? reasons : ['현재 자료로 비교에 필요한 근거를 모두 확인할 수 없습니다.']).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
     <div><h3>다시 비교하려면</h3><ul>${(needed.length ? needed : [unknownEvidence]).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
     ${kept.length ? `<div><h3>지금 확인할 수 있는 결과</h3><ul>${kept.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}</div>
-    <div class="hold-actions"><button type="button" class="action secondary compact" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}비교 조건 변경</button></div></section>`;
+    ${marketRefresh ? '<p class="small muted">같은 공고·회차·주택형으로 오늘 기준 최근 1년의 아파트 매매를 새로 조회합니다. 이전 결과는 보관됩니다.</p>' : ''}
+    ${marketRefresh?.error ? `<p class="plan-error" role="alert">${esc(errorText(marketRefresh.error))}</p>` : ''}
+    <div class="hold-actions">
+      ${marketRefresh ? `<button type="button" class="action primary compact" data-action="refresh-market-trades"${marketRefresh.controller ? ' disabled' : ''}>${icon('refresh-cw')}${marketRefresh.controller ? '재조회 접수 중' : '주변 매매 다시 조회'}</button>` : ''}
+      <button type="button" class="action secondary compact" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}비교 조건 변경</button>
+    </div></section>`;
 }
 
 const sampleScenarioLinks = [
@@ -239,7 +248,9 @@ const sampleScenarioLinks = [
   ['held', '확대 보류 (#sample/held)'],
 ];
 
-export function comparisonView(data, title, tradeKind = 'sale', samplePreset = null, supplementHtml = '', evidenceDetail = null) {
+export function comparisonView(data, title, tradeKind = 'sale', samplePreset = null, supplementHtml = '', evidenceDetail = null, {
+  marketRefresh = null, previousResultLink = '',
+} = {}) {
   if (!data || data.contractVersion !== 'comparison/v1')
     return emptyState('circle-help', '결과를 표시할 수 없습니다.', '확인 가능한 분석 결과 형식이 필요합니다.');
   const complete = data.completeness === 'complete', partial = data.completeness === 'partial';
@@ -269,9 +280,9 @@ export function comparisonView(data, title, tradeKind = 'sale', samplePreset = n
         )
         .join('')}</nav>`
     : '';
-  const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p></div>
+  const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p>${previousResultLink}</div>
     <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : marketOnly ? '실거래 비교 보류' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
-    ${presetNav}${holdPanel(data)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
+    ${presetNav}${holdPanel(data, marketRefresh)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
   return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}">${stage}</section>`;
 }
 
@@ -313,7 +324,7 @@ export function sampleHeld(n, m, asOf) {
   };
 }
 
-export function runView(state, originRun = null, supplementHtml = '') {
+export function runView(state, originRun = null, supplementHtml = '', marketRefresh = null) {
   const { run, comparison, runError, session } = state;
   if (!session)
     return emptyState(
@@ -337,10 +348,17 @@ export function runView(state, originRun = null, supplementHtml = '') {
       x.edition === run.input?.edition,
   );
   const title = n?.title ?? state.analyses?.find((x) => x.runId === run.runId)?.title ?? '청약 분석';
-  if (run.status === 'finished' && comparison) return comparisonView(comparison, title, state.tradeKind, null, supplementHtml, state.evidenceDetail);
+  const hasOrigin = originRun && originRun.analysisId === run.analysisId && originRun.toRunId === run.runId;
+  if (run.status === 'finished' && comparison) {
+    const previousResultLink = hasOrigin && originRun.marketRefresh
+      ? `<a class="text-button origin-run-link" href="#run/${esc(run.analysisId)}/${esc(originRun.fromRunId)}">${icon('arrow-left')}이전 매매 비교 결과 보기</a>` : '';
+    return comparisonView(comparison, title, state.tradeKind, null, supplementHtml, state.evidenceDetail, {
+      marketRefresh, previousResultLink,
+    });
+  }
   const active = ['queued', 'running', 'retry_wait'].includes(run.status);
   const originLink =
-    originRun && originRun.analysisId === run.analysisId && originRun.toRunId === run.runId
+    hasOrigin
       ? `<a class="text-button origin-run-link" href="#run/${esc(originRun.analysisId)}/${esc(originRun.fromRunId)}">${icon('arrow-left')}이전 결과와 대화 보기</a>`
       : '';
   const caption =
