@@ -950,6 +950,7 @@ function render() {
       body = `<div class="analysis-workspace">${chat}<div class="analysis-results">${body}</div></div>`;
     }
   }
+  const chatScroll = chatView.captureTimeline();
   renderWorkspace(shell(body, route), conversation);
   document.title =
     (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
@@ -964,6 +965,7 @@ function render() {
     if (focus === document.body || focus?.id === 'main-content' || focus?.closest('.analysis-tabs'))
       defaultFocus('.analysis-tabs a[aria-current]');
   } else if (previousControl) defaultFocus(previousControl);
+  chatView.restoreTimeline(chatScroll);
 }
 async function readRun(route, version = routeVersion) {
   if (!state.session || state.suspended || document.hidden) return;

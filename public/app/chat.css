@@ -480,6 +480,7 @@
   gap: 12px;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding-right: 4px;
 }
 
@@ -493,6 +494,22 @@
   }
   .chat-detail-wrap {
     gap: 14px;
+  }
+  .chat-detail-header {
+    padding-bottom: 10px;
+  }
+  .chat-title-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .chat-title-bar h1 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: clamp(18px, 5vw, 22px);
+    line-height: 1.35;
   }
   .chat-thread-panel textarea {
     font-size: 16px;
