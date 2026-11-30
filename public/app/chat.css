@@ -920,6 +920,18 @@
   color: var(--muted);
 }
 
+.chat-recommendations {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.chat-recommendations .chat-list-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+}
+.chat-recommendations > .text-button {
+  justify-self: start;
+}
+
 .chat-agent-title-group {
   display: inline-flex;
   flex-wrap: wrap;

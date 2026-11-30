@@ -330,3 +330,54 @@ test('에이전트 응답(agentReply)을 규칙 기반 답변과 함께 병합�
     assert.equal((await broken.send()).status, 503, JSON.stringify(badAgentReply));
   }
 });
+
+test('외부 웹 출처의 HTTPS 주소와 제목을 순서대로 보존하고 기존 내부 출처는 같은 규칙으로 검사한다', async () => {
+  const prefix = 'https://example.org/';
+  const reference = prefix + '가'.repeat(2048 - prefix.length);
+  const citations = [
+    { kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' },
+    { kind: 'external_web', reference, label: '합성 교통 안내 "자료" & 일정' },
+    { kind: 'condition', reference: 'period', label: '비교 기간' },
+    { kind: 'external_web', reference: 'https://xn--bcher-kva.example.org:443/교통%20안내?q=a&ref=b#일정', label: '가'.repeat(120) },
+    { kind: 'external_web', reference, label: '같은 외부 페이지' },
+    { kind: 'external_web', reference: 'https://blog.naver.com/synthetic-public-info/123', label: '합성 기관 안내' },
+  ];
+  const answer = '저장된 비교 결과 요약 [1]\n\n외부 검색\n합성 교통 안내 [1][2]\n\n같은 출처를 다시 안내 [1][3]';
+  const reply = { status: 'answered', model: 'gpt-6.2-sol', answer, citations, completedAt: at };
+  const withReply = (agentReply: unknown) => fixture([
+    { id, runId: rid, message: '주변 교통편 알려줘', intent: 'help', createdAt: at, proposal: null, agentReply },
+  ]).send();
+  const response = await withReply(reply);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).turns[0].agentReply, reply);
+
+  for (const invalidUrl of [
+    'http://example.org/path', '//example.org/path', 'javascript:alert(1)', 'https://example.org:8443/',
+    'https://@example.org/', 'https://guest:pass@example.org/', 'https://example.org./',
+    'https://localhost/', 'https://db.internal/', 'https://router.home/', 'https://source.invalid/path',
+    'https://127.0.0.1/', 'https://0x7f.1/', 'https://[::1]/', 'https://8.8.8.8/',
+    'https://가람.example.org/', 'https://n.news.naver.com/path', 'https://naver.me/a',
+    'https://newsstand.naver.com/path', 'https://entertain.naver.com/path',
+    'https://sports.news.naver.com/path', 'https://m.sports.naver.com/path', 'https://example.org/a\\b',
+    'https://example.org/a b', 'https://example.org/a\nb', 'https://example.org/%0A', 'https://example.org/%0D',
+    'https://example.org/%00', 'https://example.org/%E2%80%AE', 'https://example.org/%E2%80%A8',
+    'https://example.org/%5C', 'https://example.org/%xy', 'https://example.org/%E0%A4', reference + '가',
+  ]) {
+    const result = await withReply({ ...reply, citations: [{ ...citations[1], reference: invalidUrl }] });
+    assert.equal(result.status, 503, invalidUrl.slice(0, 100));
+  }
+
+  for (const invalidLabel of ['', ' 공백', '가'.repeat(121), '첫줄\n둘째줄', 'https://example.org/title']) {
+    const result = await withReply({ ...reply, citations: [{ ...citations[1], label: invalidLabel }] });
+    assert.equal(result.status, 503, JSON.stringify(invalidLabel));
+  }
+  for (const invalidInternal of [
+    { ...citations[0], reference: 'https://example.org/' },
+    { ...citations[0], reference },
+    { ...citations[0], label: '연락처 buyer@example.org' },
+    { ...citations[0], kind: 'other_web' },
+  ]) {
+    const result = await withReply({ ...reply, citations: [invalidInternal] });
+    assert.equal(result.status, 503, String(invalidInternal.kind));
+  }
+});

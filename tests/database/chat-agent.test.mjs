@@ -20,6 +20,12 @@ const forbidden = { code: '42501' };
 const notFound = { code: 'PT404' };
 const conflict = { code: 'PT409' };
 const invalid = { code: '22023' };
+const recommendationConditions = {
+  regionCodes: ['11', '11200', '1121510100'],
+  salePriceBudgetMaxWon: '750000000',
+  exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 84 },
+  applicationStatuses: ['open', 'upcoming'],
+};
 
 let db;
 
@@ -254,6 +260,8 @@ test('chat_agent_replies enables RLS with zero grants, stores no raw prompt/inde
     await assert.rejects(() => rpc('claim_chat_agent_reply', 60, null), forbidden);
     await assert.rejects(() => rpc('expire_stale_chat_agent_replies'), forbidden);
     await assert.rejects(() => rpc('read_chat_agent_reply_context', randomUUID(), 1, randomUUID()), forbidden);
+    await assert.rejects(() => rpc('complete_chat_recommendation_reply', randomUUID(), 1, randomUUID(),
+      '합성 조건', json(recommendationConditions)), forbidden);
     await assert.rejects(() => rpc('fail_chat_agent_reply', randomUUID(), 1, randomUUID(), 'err', '{}'), forbidden);
   }
 
@@ -355,6 +363,124 @@ test('queue, Q-42 llm_permission context filtering, lease expiry, fail, and cros
   const found2 = detail2.messages.find((m) => m.id === posted2.userMessage.id);
   assert.equal(found2.agentReply.status, 'failed');
   assert.equal(found2.agentReply.answer, null);
+});
+
+test('chat recommendation completion persists verified filters without search approval, analyses or profile changes', async () => {
+  const owner = await createOwner();
+  const peer = await createOwner();
+  await configureSources();
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  await as('authenticated', owner);
+  const chat = (await rpc('create_chat', randomUUID(), '합성 조건 대화')).chat;
+  const message = await rpc('post_chat_message', chat.chatId, randomUUID(),
+    '서울과 성동구, 중곡동에서 7억 5천 이하, 59~84㎡의 접수 중 또는 예정 공고 찾아줘', 'help', null, null);
+  assert.equal(message.agentReply.status, 'queued');
+  assert.equal(message.agentReply.recommendationConditions, undefined);
+  const profileBefore = await rpc('read_search_profile');
+
+  await as('service_role');
+  const job = await rpc('claim_chat_agent_reply', 180, message.agentReply.id);
+  const ctx = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+  assert.equal(ctx.directoryIndex, null);
+  assert.ok(ctx.recommendationRegions.length > 4000);
+  assert.ok(Buffer.byteLength(JSON.stringify(ctx.recommendationRegions), 'utf8') < 512 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(ctx), 'utf8') < 4 * 1024 * 1024);
+  for (const [code, name] of [
+    ['11', '서울특별시'], ['11200', '서울특별시 성동구'], ['1121510100', '서울특별시 광진구 중곡동'],
+  ]) {
+    assert.deepEqual(ctx.recommendationRegions.find(region => region.code === code), { code, name });
+  }
+
+  const complete = (conditions, citations = []) => rpc(
+    'complete_chat_recommendation_reply', job.replyId, job.generation, job.leaseToken,
+    '요청한 조건으로 공고를 확인합니다.', json(conditions), json(citations),
+    json({ inputTokens: 100 }), json({ reasons: [] }), 'chat-agent-v2',
+  );
+  for (const changes of [
+    { regionCodes: ['00'] }, { regionCodes: ['11200', '11200'] }, { regionCodes: [11200] },
+    { regionCodes: ['1121599999'] }, { regionCodes: [] }, { regionCodes: { code: '11200' } },
+    { exclusiveArea: undefined }, { exclusiveArea: [] },
+    { exclusiveArea: { basis: 'exclusive_area_class', min: 59.5, max: 84 } },
+    { exclusiveArea: { basis: 'exclusive_area_class', min: 85, max: 84 } },
+    { exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 1000 } },
+    { exclusiveArea: { basis: 'supply_area_m2', min: 59, max: 84 } },
+    { salePriceBudgetMaxWon: '0750000000' }, { salePriceBudgetMaxWon: '-1' }, { salePriceBudgetMaxWon: 750000000 },
+    { applicationStatuses: [] }, { applicationStatuses: ['closed'] }, { applicationStatuses: ['open', 'open'] },
+    { searchProposal: recommendationConditions }, { rawBody: '합성 원문' },
+  ]) await assert.rejects(complete({ ...recommendationConditions, ...changes }), invalid, JSON.stringify(changes));
+  await assert.rejects(complete(recommendationConditions,
+    [{ kind: 'external_web', reference: 'https://example.org/', label: '합성 출처' }]), invalid);
+  await assert.rejects(complete(recommendationConditions, ['합성 근거']), invalid);
+  await assert.rejects(complete(recommendationConditions,
+    [{ kind: 'region', reference: '11200', extra: '합성 근거 제목 누락' }]), invalid);
+  await assert.rejects(rpc('complete_chat_agent_reply', job.replyId, job.generation, job.leaseToken,
+    'answered', 'recommendations', '잘못된 완료 경로'), invalid);
+
+  await configureSources(['applyhome_apt', 'applyhome_apt_model']);
+  await as('service_role');
+  const restricted = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+  assert.deepEqual(restricted.recommendationRegions, []);
+  await assert.rejects(complete(recommendationConditions), { code: 'PT403', message: 'profile_regions_unavailable' });
+
+  await configureSources();
+  await as('service_role');
+  const done = await complete(recommendationConditions);
+  assert.equal(done.status, 'answered');
+  assert.equal(done.searchProposalAttached, false);
+  assert.equal(done.profileChangeRequestId, null);
+  await assert.rejects(complete(recommendationConditions), conflict);
+
+  await as('authenticated', owner);
+  const detail = await rpc('read_chat_detail', chat.chatId);
+  const reply = detail.messages.find(row => row.id === message.userMessage.id).agentReply;
+  assert.equal(reply.intent, 'recommendations');
+  assert.deepEqual(reply.recommendationConditions, recommendationConditions);
+  assert.equal(reply.lookupQuery, null);
+  assert.equal(reply.searchProposal, null);
+  assert.equal(reply.profileProposal, null);
+  assert.deepEqual(detail.analyses, []);
+  assert.deepEqual(await rpc('read_search_profile'), profileBefore);
+  await assert.rejects(rpc('prepare_chat_search_confirmation', chat.chatId, job.replyId),
+    { code: 'PT409', message: 'chat_search_proposal_missing' });
+  await as('authenticated', peer);
+  await assert.rejects(rpc('read_chat_detail', chat.chatId), notFound);
+
+  await as('authenticated', owner);
+  await rpc('delete_personal_data', 'message', randomUUID(), message.userMessage.id);
+  await as('service_role');
+  await assert.rejects(complete(recommendationConditions), notFound);
+});
+
+test('a zero budget, no size and one application status can persist, with an expired lease still fenced', async () => {
+  const owner = await createOwner();
+  await configureSources();
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const chat = (await rpc('create_chat', randomUUID(), '합성 조건 대화')).chat;
+  const add = key => rpc('post_chat_message', chat.chatId, key, '성동구 접수 중 공고를 확인해 줘', 'help', null, null);
+  const message = await add(randomUUID());
+  const staleMessage = await add(randomUUID());
+  await as('service_role');
+  const job = await rpc('claim_chat_agent_reply', 180, message.agentReply.id);
+  const oldJob = await rpc('claim_chat_agent_reply', 180, staleMessage.agentReply.id);
+  await db.exec('reset role');
+  await db.query("update private.chat_agent_replies set lease_expires_at = clock_timestamp() - interval '1 second' where id = $1",
+    [oldJob.replyId]);
+  const filters = { regionCodes: ['11200'], salePriceBudgetMaxWon: '0', exclusiveArea: null, applicationStatuses: ['open'] };
+  const complete = task => rpc('complete_chat_recommendation_reply', task.replyId, task.generation, task.leaseToken,
+    '확정된 조건으로 살펴봅니다.', json(filters));
+  await as('service_role');
+  await assert.rejects(complete(oldJob), conflict);
+  assert.equal((await complete(job)).status, 'answered');
+  await as('authenticated', owner);
+  const details = await rpc('read_chat_detail', chat.chatId);
+  assert.deepEqual(details.messages.find(row => row.id === message.userMessage.id).agentReply.recommendationConditions, filters);
+  const expired = details.messages.find(row => row.id === staleMessage.userMessage.id).agentReply;
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.recommendationConditions, undefined);
 });
 
 test('confirm executes and records summary idempotently, reject/cancel execute nothing, and O-3 profile proposal stays pending', async () => {

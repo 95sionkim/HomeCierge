@@ -9,6 +9,8 @@
 
 응답의 `status`는 조회 완료 `ready`, 일부 자료 미확인 `partial`, 프로필 설정 필요 `profile_incomplete` 중 하나다. `notices[].models`에는 선택 가능한 주택형과 `apiTopPriceWon`이 담긴다. 사용자가 **분석하러 가기**를 누르면 공고·회차·모델을 묶어 분석을 시작하고 내 분석으로 이동한다. PDF 확보와 호실 가격 비교는 분석 단계에서 진행한다.
 
+일반 채팅에서도 청약 공고를 요청할 수 있다. 에이전트가 `recommendations` 의도로 지역·예산·희망 평형·접수 상태를 해석하고, 검증된 `recommendationConditions`를 해당 사용자 메시지에 저장한다. 프로필에 승인된 값은 이번 질문에 생략한 조건을 채운다. `GET /api/v1/chats/{chatId}`는 현재 권한으로 목록을 읽어 `messages[].agentReply.recommendations`로 같은 주택형 카드를 돌려준다. 목록을 읽을 수 없으면 `unavailable`을 표시하며 대화는 계속 열 수 있다. 기존 조건 변경 제안과 프로필 승인은 별도 흐름이다.
+
 ## 1. HTTP 경로와 권한을 확인한다
 
 모든 경로는 사용자 세션의 `Authorization: Bearer <access_token>`과 publishable key를 사용해 행 수준 보안(RLS)을 유지한다. 관리 키로 사용자 요청의 권한 검사를 우회하지 않는다. 응답에는 `Cache-Control: private, no-store`와 `Vary: Authorization, Origin`을 적용한다.

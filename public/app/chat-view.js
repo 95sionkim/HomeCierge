@@ -1,5 +1,6 @@
 import * as api from './client.js';
 import { mascot } from './mascot.js';
+import { isChatRecommendationResult, recommendationCard, recommendationId, recommendationInput } from './home-recommendations.js';
 import {
   esc,
   icon,
@@ -661,6 +662,31 @@ function renderProfileProposalCard(reply) {
   </section>`;
 }
 
+function renderChatRecommendations(reply, s) {
+  const result = reply.recommendations;
+  if (!isChatRecommendationResult(result) || result.status === 'unavailable') {
+    return `<section class="chat-recommendations" aria-label="추천 청약">
+      <p class="small muted" role="status">${s.loading ? '추천 공고를 다시 확인하고 있습니다.' : '추천 공고를 확인하지 못했습니다.'}</p>
+      ${s.error ? `<p class="small muted">${esc(errorText(s.error))}</p>` : ''}
+      <button class="text-button" type="button" data-chat-view="reload-chat"${s.loading ? ' disabled' : ''}>추천 공고 다시 조회</button>
+    </section>`;
+  }
+  const { notices } = result;
+  const budget = reply.recommendationConditions?.salePriceBudgetMaxWon;
+  const budgetLabel = typeof budget === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(budget) ? ` · 분양가 예산 ${won(budget)}` : '';
+  return `<section class="chat-recommendations" aria-label="추천 청약">
+    <h3>조건에 맞는 청약 공고</h3>
+    <p class="small muted">청약홈 API · ${esc(dateText(result.asOf))} 기준${esc(budgetLabel)}</p>
+    ${s.recommendationStartError?.replyId === reply.id ? `<p class="plan-error" role="alert">${esc(s.recommendationStartError.message)}</p>` : ''}
+    ${notices.length ? `<div class="chat-list-grid">
+      ${notices.map(notice => recommendationCard(notice, s.recommendationModels, Boolean(s.recommendationStarting),
+        s.recommendationStarting, reply.id)).join('')}
+    </div>` : ''}
+    ${result.status === 'partial' ? '<p class="small muted">일부 공고의 조건을 확인하지 못해 확인된 공고만 보여 드립니다.</p>' : ''}
+    ${result.status === 'ready' && !notices.length ? '<p class="small muted">조회 범위에서 조건에 맞는 주택형이 없습니다.</p>' : ''}
+  </section>`;
+}
+
 function renderAgentReplyMarkup(reply, s) {
   if (!reply || typeof reply !== 'object') return '';
   if (reply.status === 'queued' || reply.status === 'leased') {
@@ -696,9 +722,9 @@ function renderAgentReplyMarkup(reply, s) {
     </header>
     <div class="chat-bubble-body">${renderMultiline(reply.answer)}</div>
     ${citations}
-    ${lookupShortcut}
-    ${renderSearchProposalCard(reply, s)}
-    ${renderProfileProposalCard(reply)}
+    ${reply.intent === 'recommendations'
+      ? renderChatRecommendations(reply, s)
+      : lookupShortcut + renderSearchProposalCard(reply, s) + renderProfileProposalCard(reply)}
   </article>`;
 }
 
@@ -719,25 +745,31 @@ function renderTimelineList(s) {
 
   return timeline
     .map((item) => {
-      const base = timelineItemMarkup(item);
-      if (item.kind !== 'message') return base;
+      if (item.kind !== 'message') return timelineItemMarkup(item);
       const m = item.data;
       const attached = m.role === 'assistant' ? replyAfterAssistant.get(m.id) : replyAfterUser.get(m.id);
+      const awaitingReply = attached?.status === 'queued' || attached?.status === 'leased';
+      const base = m.role === 'assistant' && attached?.intent === 'recommendations' && attached.status === 'answered'
+        ? '' : timelineItemMarkup(item, awaitingReply);
       return attached ? base + renderAgentReplyMarkup(attached, s) : base;
     })
     .join('');
 }
 
-function timelineItemMarkup(item) {
+function timelineItemMarkup(item, awaitingReply = false) {
   if (item.kind === 'message') {
     const m = item.data;
     const isUser = m.role === 'user';
+    const content = !isUser && awaitingReply &&
+      m.content.startsWith('공고명이나 10자리 공고번호를 입력하시면 게시된 청약홈 공유 색인에서')
+      ? '지역과 분양가 예산을 알려 주면 조건에 맞는 공고를 찾아볼 수 있습니다. 공고명이나 번호로도 찾을 수 있습니다.'
+      : m.content;
     return `<article class="chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-assistant'}">
       <header class="chat-bubble-meta">
         <strong>${isUser ? '나' : 'HomeCierge'}</strong>
         <time datetime="${esc(m.createdAt)}">${esc(formatStamp(m.createdAt, true))}</time>
       </header>
-      <div class="chat-bubble-body">${renderMultiline(m.content)}</div>
+      <div class="chat-bubble-body">${renderMultiline(content)}</div>
     </article>`;
   }
   const a = item.data;
@@ -818,15 +850,15 @@ function chatDetailMarkup(s) {
           ${
             hasTimeline
               ? renderTimelineList(s)
-              : `<div class="empty-state compact-empty">${icon('message-square')}<h3>대화를 시작해 보세요.</h3><p>공고명·10자리 공고번호를 입력하거나 희망 지역·예산 조건(예: 광진구랑 성동구에서 7억 이하, 84㎡ 정도로 찾아줘)을 말씀하시면 확인 후 맞춤 검색을 실행합니다.</p></div>`
+              : `<div class="empty-state compact-empty">${icon('message-square')}<h3>대화를 시작해 보세요.</h3><p>희망 지역과 분양가 예산을 말해 보세요. 접수 중이거나 예정된 공고를 찾아봅니다.</p></div>`
           }
         </div>
         <form id="chat-message-form" class="chat-composer-card compact-composer" novalidate>
           <label class="sr-only" for="chat-message-input">채팅 메시지 입력</label>
-          <textarea id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="공고명·공고번호 또는 탐색 조건을 입력하세요. (Enter 전송, Shift+Enter 줄바꿈)" ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
+          <textarea id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="예: 광진구에서 7억 이하로 접수 예정인 청약 찾아줘" ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
           ${s.messageError ? `<p class="plan-error" role="alert">${esc(s.messageError)}</p>` : ''}
           <div class="chat-composer-foot">
-            <span class="small muted">규칙 기반 즉시 안내 · 탐색 조건은 확인 후 검색 실행</span>
+            <span class="small muted">Enter 전송 · Shift+Enter 줄바꿈</span>
             <button type="submit" class="action primary compact" ${s.sendingMessage ? 'disabled' : ''}>${icon('send')}${s.sendingMessage ? '전송 중' : '전송'}</button>
           </div>
         </form>
@@ -895,6 +927,9 @@ function initialState() {
     sendingMessage: false,
     messageError: '',
     pendingMessageKey: null,
+    recommendationModels: new Map(),
+    recommendationStarting: null,
+    recommendationStartError: null,
     lookupMode: 'auto',
     lookupQuery: '',
     lookupLoading: false,
@@ -917,7 +952,7 @@ function initialState() {
   };
 }
 
-export function createChatView({ root, render, announce, user, navigate, openAuth, openNoticeModels, onOpenChat, onReviewProfileChange, onChatsChanged }) {
+export function createChatView({ root, render, announce, user, navigate, openAuth, openNoticeModels, onOpenChat, onReviewProfileChange, onChatsChanged, onStartRecommendation }) {
   let s = initialState();
   let generation = 0;
   let detailController = null;
@@ -999,25 +1034,29 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     const ownerId = owner.id;
     clearPoll();
     detailController?.abort();
-    detailController = new AbortController();
+    const controller = new AbortController();
+    detailController = controller;
+    const current = () => token === generation && user()?.id === ownerId &&
+      detailController === controller && s.chatId === chatId;
     if (!silent) {
       s.loading = true;
       s.error = null;
       render();
     }
     try {
-      const detail = await api.getChat(chatId, detailController.signal);
-      if (token !== generation || user()?.id !== ownerId) return;
+      const detail = await api.getChat(chatId, controller.signal);
+      if (!current()) return;
+      if (detail.chat.chatId !== chatId) throw new Error('invalid_chat_response');
       s.chat = detail.chat;
       s.messages = detail.messages;
       s.analyses = detail.analyses;
       if (!s.editingTitle) s.titleDraft = detail.chat.title;
       s.error = null;
     } catch (error) {
-      if (error?.name === 'AbortError' || token !== generation || user()?.id !== ownerId) return;
+      if (error?.name === 'AbortError' || !current()) return;
       if (!silent) s.error = error;
     } finally {
-      if (token === generation && user()?.id === ownerId) {
+      if (current()) {
         detailController = null;
         if (!silent) s.loading = false;
         render();
@@ -1031,6 +1070,36 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       if (m.agentReply?.id === replyId) return m.agentReply;
     }
     return null;
+  }
+
+  function recommendationFor(replyId, key) {
+    const reply = findAgentReply(replyId);
+    if (reply?.status !== 'answered' || reply.intent !== 'recommendations' ||
+      !isChatRecommendationResult(reply.recommendations)) return null;
+    return reply.recommendations.notices.find(notice => recommendationId(notice, replyId) === key) ?? null;
+  }
+
+  async function startRecommendation(replyId, key) {
+    const ownerId = user()?.id;
+    const chatId = s.chat?.chatId;
+    if (!ownerId || !chatId || s.routeKind !== 'chat' || s.recommendationStarting) return;
+    const notice = recommendationFor(replyId, key);
+    if (!notice) return;
+    const token = generation;
+    const current = () => token === generation && user()?.id === ownerId && s.chatId === chatId;
+    s.recommendationStarting = key;
+    s.recommendationStartError = null;
+    render();
+    try {
+      await onStartRecommendation(recommendationInput(notice, s.recommendationModels, replyId), chatId);
+    } catch (error) {
+      if (current()) s.recommendationStartError = { replyId, message: errorText(error) };
+    } finally {
+      if (current()) {
+        s.recommendationStarting = null;
+        render();
+      }
+    }
   }
 
   function updateAgentReply(updatedReply, resultMessage) {
@@ -1278,6 +1347,11 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     }
     const token = generation;
     const ownerId = owner.id;
+    // 새 턴을 기록하는 동안 이전 목록 응답이 도착해도 메시지를 덮어쓰지 않게 한다.
+    clearPoll();
+    detailController?.abort();
+    detailController = null;
+    s.loading = false;
     s.sendingMessage = true;
     s.messageError = '';
     s.pendingMessageKey ??= crypto.randomUUID();
@@ -1309,13 +1383,16 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       onChatsChanged?.();
       announce('응답을 기록했습니다.');
       render();
-      scheduleAgentPoll();
+      if (userMsg?.agentReply?.status === 'answered' && userMsg.agentReply.intent === 'recommendations' &&
+        !userMsg.agentReply.recommendations) void loadChatDetail(s.chat.chatId, { silent: true });
+      else scheduleAgentPoll();
     } catch (error) {
       if (token !== generation || user()?.id !== ownerId) return;
       s.sendingMessage = false;
       if (error?.code !== 'backend_unavailable') s.pendingMessageKey = null;
       s.messageError = errorText(error);
       render();
+      scheduleAgentPoll();
     }
   }
 
@@ -1389,6 +1466,11 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   }
 
   root.addEventListener('click', (event) => {
+    const start = event.target.closest('[data-recommendation-start][data-recommendation-reply]');
+    if (start) {
+      void startRecommendation(start.dataset.recommendationReply, start.dataset.recommendationStart);
+      return;
+    }
     const modeBtn = event.target.closest('[data-lookup-mode]');
     if (modeBtn) {
       const next = modeBtn.dataset.lookupMode;
@@ -1481,7 +1563,15 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   });
 
   root.addEventListener('change', (event) => {
-    if (event.target.name === 'lookup-edition') {
+    const { recommendationReply, recommendationModel } = event.target.dataset;
+    if (recommendationReply && recommendationModel) {
+      const modelNo = event.target.value;
+      if (recommendationFor(recommendationReply, recommendationModel)?.models.some(model => model.modelNo === modelNo)) {
+        s.recommendationModels.set(recommendationModel, modelNo);
+        s.recommendationStartError = null;
+        render();
+      }
+    } else if (event.target.name === 'lookup-edition') {
       s.selectedKey = event.target.value;
       render();
     } else if (s.editDraft && event.target.closest('[data-chat-edit-form]')) {

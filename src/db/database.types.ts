@@ -779,6 +779,20 @@ export type Database = {
         }
         Returns: Json
       }
+      complete_chat_recommendation_reply: {
+        Args: {
+          p_answer: string
+          p_citations?: Json
+          p_conditions: Json
+          p_generation: number
+          p_lease_token: string
+          p_prompt_version?: string
+          p_reply_id: string
+          p_usage?: Json
+          p_validation?: Json
+        }
+        Returns: Json
+      }
       configure_agent_settings: {
         Args: { p_enabled: boolean; p_model?: string }
         Returns: Json

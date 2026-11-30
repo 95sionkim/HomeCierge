@@ -470,6 +470,47 @@
   line-height: 16px;
   color: var(--muted);
 }
+.conv-ai-web-answer:not(:first-child) {
+  margin-top: 10px;
+}
+.conv-ai-web-answer h3,
+.conv-ai-web-sources h3 {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.conv-ai-inline-cite,
+.conv-ai-web-sources a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.conv-ai-inline-cite {
+  white-space: nowrap;
+}
+.conv-ai-web-sources {
+  padding-top: 7px;
+  border-top: 1px solid var(--soft-line);
+}
+.conv-ai-web-sources ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.conv-ai-web-sources a {
+  display: block;
+  padding-block: 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.conv-ai-source-number {
+  font-variant-numeric: tabular-nums;
+}
+.conv-ai-web-sources .icon {
+  width: 12px;
+  height: 12px;
+  vertical-align: middle;
+}
 .conv-ai-pending {
   display: inline-flex;
   align-items: center;

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createHandler } from '../../src/server/handler.js';
 import { createBackend } from '../../src/server/supabase.js';
 import { evaluateHomeRecommendations, readRecommendationConditions } from '../../src/server/home-recommendations.js';
+import { serveChatHome } from '../../src/server/notice-lookup.js';
 
 const asOf = '2026-11-30';
 const profile = { conditions: { region_codes: ['1120010100'], sale_price_budget_max_won: '750000000',
@@ -29,6 +30,41 @@ const index = (notices: unknown[], observedAt = '2026-11-30T00:00:00+09:00') => 
   coverage: { status: 'complete', sources: [{ source: 'applyhome_apt', status: 'complete' },
     { source: 'applyhome_remainder', status: 'empty' }] },
   notices: JSON.parse(JSON.stringify(notices)),
+});
+
+test('a saved conversation evaluates the requested provinces, schedule and price without a confirmation or profile write', async () => {
+  const chatId = '05000000-0000-4000-8000-000000000001';
+  const request = new Request('https://app.invalid/api/v1/chats/' + chatId);
+  const filter = { regionCodes: ['11', '41'], salePriceBudgetMaxWon: '750000000',
+    exclusiveArea: null, applicationStatuses: ['upcoming'] };
+  const reply = { status: 'answered', intent: 'recommendations', recommendationConditions: filter };
+  const old = { agentReply: { status: 'answered', intent: 'help' } };
+  let details = 0;
+  let directoryReads = 0;
+  const deps = { asOf, chatHome: async () => {
+    details++;
+    return { messages: [{ agentReply: reply }, { agentReply: reply }, old] };
+  }, getNoticeSearchIndex: async (_: AbortSignal, purpose: string) => {
+    directoryReads++;
+    assert.equal(purpose, 'directory');
+    return index([notice(1), notice(2, { regionCode: '41880', localityCode: undefined,
+      application: { start: '2026-12-01', end: '2026-12-02' } }),
+      notice(3, { application: { start: '2026-12-01', end: '2026-12-03' },
+        models: [model('01', '084.0000B', '750010000')] })]);
+  } };
+  const response = await serveChatHome(request, new Headers(), { chatId }, deps);
+  const { messages } = await response.json();
+  assert.equal(details, 1);
+  assert.equal(directoryReads, 1);
+  assert.deepEqual(messages[0].agentReply.recommendations.notices.map((n: { title: string }) => n.title), ['합성 공고 2']);
+  assert.deepEqual(messages[0].agentReply.recommendations, messages[1].agentReply.recommendations);
+  assert.deepEqual(messages[2], old);
+  const incomplete = await serveChatHome(request, new Headers(), { chatId }, {
+    ...deps, getNoticeSearchIndex: async () => { throw Error('directory unavailable'); },
+  });
+  const unavailable = (await incomplete.json()).messages;
+  assert.equal(unavailable[0].agentReply.recommendations.status, 'unavailable');
+  assert.deepEqual(unavailable[2], old);
 });
 
 test('all three conditions must match one model and both budget and area bounds are inclusive', () => {

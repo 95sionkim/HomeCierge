@@ -5,6 +5,7 @@ import {
   sendConversationMessage,
 } from './client.js';
 import { computeAreaBounds } from './condition-editor.js';
+import { isExternalWebTitle, isExternalWebUrl } from './external-web-citation.js';
 import {
   badge,
   errorText,
@@ -55,15 +56,43 @@ function formatStamp(value) {
     : '';
 }
 
-function renderParagraphs(text) {
+function renderParagraphs(text, renderLine = esc) {
   const blocks = String(text ?? '')
     .split(/\n{2,}/)
     .map((part) => part.trim())
     .filter(Boolean);
   if (!blocks.length) return '';
   return blocks
-    .map((block) => `<p>${block.split('\n').map((line) => esc(line)).join('<br>')}</p>`)
+    .map((block) => `<p>${block.split('\n').map(renderLine).join('<br>')}</p>`)
     .join('');
+}
+
+function renderAgentAnswer(text, webCitations) {
+  // 번호는 저장된 답변의 외부 검색 구획에서만 외부 출처를 가리킨다.
+  const webSection = /(?:^|\n\n)외부 검색\n/u.exec(text);
+  if (!webSection || !webCitations.length) return renderParagraphs(text);
+  const webBody = text.slice(webSection.index + webSection[0].length);
+  const renderLine = (line) => esc(line).replace(/\[([1-9][0-9]?)\]/gu, (marker, number) => {
+    const citation = webCitations[Number(number) - 1];
+    return citation
+      ? `<a class="conv-ai-inline-cite" href="${esc(citation.reference)}" target="_blank" rel="noopener noreferrer" aria-label="웹 출처 ${number} ${esc(citation.label)} (새 탭)">${marker}</a>`
+      : marker;
+  });
+  return `${renderParagraphs(text.slice(0, webSection.index))}<div class="conv-ai-web-answer"><h3>외부 검색</h3>${renderParagraphs(webBody, renderLine)}</div>`;
+}
+
+function renderAgentCitations(citations, webCitations) {
+  const internal = citations.filter(citation => citation.kind !== 'external_web');
+  const internalMarkup = internal.length
+    ? `<div class="conv-ai-citations" aria-label="AI 설명 근거">${internal
+        .map(citation => `<span class="conv-ai-cite">${esc(citation.label)}</span>`).join('')}</div>`
+    : '';
+  const webMarkup = webCitations.length
+    ? `<section class="conv-ai-web-sources" aria-label="웹 출처"><h3>웹 출처</h3><ul>${webCitations
+        .map((citation, index) => `<li><a href="${esc(citation.reference)}" target="_blank" rel="noopener noreferrer"><span class="conv-ai-source-number">[${index + 1}]</span> ${esc(citation.label)} ${icon('external-link')}<span class="sr-only"> (새 탭)</span></a></li>`)
+        .join('')}</ul></section>`
+    : '';
+  return internalMarkup + webMarkup;
 }
 
 function periodText(start, end, fallback = '기존 기간 미확인') {
@@ -142,7 +171,8 @@ function validAgentReply(reply) {
           typeof c.kind === 'string' &&
           typeof c.reference === 'string' &&
           typeof c.label === 'string' &&
-          c.label.trim().length > 0,
+          c.label.trim().length > 0 &&
+          (c.kind !== 'external_web' || (isExternalWebUrl(c.reference) && isExternalWebTitle(c.label))),
       )
     ) {
       return false;
@@ -907,20 +937,16 @@ export function createConversationPanel({
     if (!ar) return '';
     if (ar.status === 'answered' && typeof ar.answer === 'string' && ar.answer.trim()) {
       const aiTime = formatStamp(ar.completedAt);
-      const citations =
-        Array.isArray(ar.citations) && ar.citations.length
-          ? `<div class="conv-ai-citations" aria-label="AI 설명 근거">${ar.citations
-              .map((c) => `<span class="conv-ai-cite">${esc(c.label)}</span>`)
-              .join('')}</div>`
-          : '';
+      const citations = ar.citations ?? [];
+      const webCitations = citations.filter(citation => citation.kind === 'external_web');
       return `<article class="conv-msg conv-msg-ai" data-agent-reply="answered" aria-label="AI 설명">
         <div class="conv-msg-meta">
           <span class="conv-ai-badge">AI 설명</span>
           <code class="conv-ai-model">${esc(ar.model)}</code>
           ${aiTime}
         </div>
-        <div class="conv-msg-body">${renderParagraphs(ar.answer)}</div>
-        ${citations}
+        <div class="conv-msg-body">${renderAgentAnswer(ar.answer, webCitations)}</div>
+        ${renderAgentCitations(citations, webCitations)}
       </article>`;
     }
     if (ar.status === 'queued' || ar.status === 'leased') {
@@ -936,15 +962,20 @@ export function createConversationPanel({
 
   function renderTurn(turn) {
     const time = formatStamp(turn.createdAt);
+    const genericHelp = turn.intent === 'help' &&
+      turn.answer.startsWith('이 비교에 포함된 거래, 보류 사유, 비교 지역, 호실 가격이나 계약 기간을 물어보세요.');
+    const webCited = turn.agentReply?.citations?.some(citation => citation.kind === 'external_web');
+    const pendingReply = ['queued', 'leased'].includes(turn.agentReply?.status);
+    const showRuleAnswer = !genericHelp || !(webCited || pendingReply);
     return `<div class="conv-turn" data-turn-id="${esc(turn.id)}">
       <article class="conv-msg conv-msg-user" aria-label="내 메시지">
         <div class="conv-msg-body">${esc(turn.message)}</div>
         ${time ? `<div class="conv-msg-meta conv-msg-meta-user">${time}</div>` : ''}
       </article>
-      <article class="conv-msg conv-msg-agent" aria-label="HomeCierge 메시지">
+      ${showRuleAnswer ? `<article class="conv-msg conv-msg-agent" aria-label="HomeCierge 메시지">
         <div class="conv-msg-meta"><span class="conv-msg-author">HomeCierge</span>${time}</div>
         <div class="conv-msg-body">${renderParagraphs(turn.answer)}</div>
-      </article>
+      </article>` : ''}
       ${renderAgentReply(turn)}
       ${turn.profileGuest ? renderGuestProfileNotice(turn) : renderProposal(turn)}
     </div>`;
@@ -1016,7 +1047,7 @@ export function createConversationPanel({
             <p>${
               demo
                 ? '합성 예시 결과에 포함된 거래와 제외 사유를 질문하거나 조건 변경 제안 카드를 미리 볼 수 있습니다.'
-                : '이 실행에 포함된 거래 근거를 묻거나 기간·거래 종류·단지 교체 변경을 요청해 보세요. 비교는 같은 평형(전용면적 정수부) 거래로 하며, 조건 변경은 승인할 때만 새 실행으로 접수합니다.'
+                : '이 집의 비교 근거를 묻거나 주변 교통과 생활 정보를 웹에서 찾아볼 수 있습니다. 비교 조건 변경은 승인할 때만 새 실행으로 접수합니다.'
             }</p>
           </div>`
         : '';
@@ -1025,7 +1056,7 @@ export function createConversationPanel({
 
     const subtitle = demo
       ? '예시 대화는 이 화면에서만 볼 수 있어요.'
-      : '이 실행에 저장된 결과로 답합니다.';
+      : '저장된 비교 결과를 바탕으로 답하고, 필요한 정보는 웹 출처와 함께 안내합니다.';
 
     return `<section class="panel conversation-panel" aria-labelledby="conversation-heading">
       <header class="conv-head">
@@ -1050,8 +1081,8 @@ export function createConversationPanel({
           ).join('')}
         </div>
         <form id="conversation-form" class="conv-composer" novalidate>
-          <label class="sr-only" for="conversation-input">비교 결과에 대해 질문하기</label>
-          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="왜 이 거래만 포함됐어? 또는 계약 기간 변경이나 단지 교체를 요청해 보세요" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
+          <label class="sr-only" for="conversation-input">이 집에 대해 질문하기</label>
+          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="${demo ? '왜 이 거래만 포함됐어? 또는 계약 기간 변경을 요청해 보세요' : '이 집 주변 교통편을 최신 자료로 알려줘'}" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
           <div class="conv-composer-bar">
             <span id="conversation-hint" class="conv-hint"><span id="conversation-count" class="num${over ? ' is-over' : ''}">${trimmedCount} / ${MAX_CODE_POINTS}</span> · Enter 전송 · Shift+Enter 줄바꿈</span>
             <button type="submit" id="conversation-send-btn" class="action primary compact conv-send" aria-label="보내기"${sendDisabled ? ' disabled' : ''}>${icon(sending ? 'loader-circle' : 'send', sending ? 'spin' : '')}<span>보내기</span></button>
