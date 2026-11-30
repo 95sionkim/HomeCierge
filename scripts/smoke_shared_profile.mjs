@@ -1,6 +1,7 @@
 // 검수에서 만든 두 계정과 완료된 합성 분석으로 실제 Auth·PostgREST의 승인 경계를 확인한다.
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isSharedProfileConfigured } from '../public/app/profile-settings.js';
 
 export async function checkSharedProfile({ owner, peer, reopened, openNewOwnerSession, saved, check, result }) {
   const read = (client) => client.rpc('read_search_profile', { p_before: null });
@@ -12,25 +13,25 @@ export async function checkSharedProfile({ owner, peer, reopened, openNewOwnerSe
   check(stored.snapshotId === saved.snapshotId, 'shared_profile_source_capture');
   const input = {
     p_request_id: randomUUID(), p_base_revision: original.revision,
-    p_patch: { budget_max_won: '750000000' }, p_reason: '합성 검수 · 다음 검색의 구매 예산 변경',
+    p_patch: { sale_price_budget_max_won: '750000000' }, p_reason: '합성 검수 · 다음 검색의 구매 예산 변경',
     p_analysis_id: owner.analysisId, p_run_id: saved.runId,
   };
   const propose = (client, args) => client.rpc('propose_search_profile_change', args);
   const pending = result(await propose(reopened, input), 'shared_profile_propose');
   const change = pending.proposals.find(row => row.id === input.p_request_id);
-  check(change?.status === 'pending' && change.previous.budget_max_won === (original.conditions.budget_max_won ?? null)
-    && change.patch.budget_max_won === '750000000' && change.analysisId === owner.analysisId && change.runId === saved.runId
+  check(change?.status === 'pending' && change.previous.sale_price_budget_max_won === (original.conditions.sale_price_budget_max_won ?? null)
+    && change.patch.sale_price_budget_max_won === '750000000' && change.analysisId === owner.analysisId && change.runId === saved.runId
     && isDeepStrictEqual(pending.conditions, original.conditions) && pending.revision === original.revision, 'shared_profile_pending');
   check((await propose(peer.client, { ...input, p_request_id: randomUUID(), p_base_revision: otherOriginal.revision })).error?.code === 'PT404',
     'shared_profile_foreign_origin');
   check((await decide(peer.client, input.p_request_id, 'approve')).error?.code === 'PT404', 'shared_profile_other_decision_hidden');
 
-  const second = { ...input, p_request_id: randomUUID(), p_patch: { budget_max_won: '760000000' } };
+  const second = { ...input, p_request_id: randomUUID(), p_patch: { sale_price_budget_max_won: '760000000' } };
   result(await propose(reopened, second), 'shared_profile_parallel_draft');
   const approved = await Promise.all([decide(reopened, input.p_request_id, 'approve'), decide(owner.client, input.p_request_id, 'approve')]);
   for (const reply of approved) {
     const current = result(reply, 'shared_profile_parallel_approve');
-    check(current.revision === original.revision + 1 && current.conditions.budget_max_won === '750000000', 'shared_profile_applied_once');
+    check(current.revision === original.revision + 1 && current.conditions.sale_price_budget_max_won === '750000000', 'shared_profile_applied_once');
   }
   const stale = await decide(reopened, second.p_request_id, 'approve');
   check(['40001', 'PT409'].includes(stale.error?.code), 'shared_profile_stale');
@@ -38,7 +39,7 @@ export async function checkSharedProfile({ owner, peer, reopened, openNewOwnerSe
   const retry = result(await propose(reopened, input), 'shared_profile_submit_retry');
   const rejectedId = randomUUID();
   result(await propose(reopened, { ...input, p_request_id: rejectedId, p_base_revision: retry.revision,
-    p_analysis_id: null, p_run_id: null, p_patch: { budget_max_won: null } }), 'shared_profile_stage_clear');
+    p_analysis_id: null, p_run_id: null, p_patch: { sale_price_budget_max_won: null } }), 'shared_profile_stage_clear');
   result(await decide(reopened, rejectedId, 'reject'), 'shared_profile_reject');
   // Q-53: 희망 면적은 주거전용면적 평형(정수 ㎡형) 범위로만 새로 저장하고 공급면적 값은 받지 않는다.
   const areaArgs = { ...input, p_base_revision: retry.revision, p_analysis_id: null, p_run_id: null };
@@ -56,7 +57,7 @@ export async function checkSharedProfile({ owner, peer, reopened, openNewOwnerSe
   const after = result(await read(await openNewOwnerSession()), 'shared_profile_relogin');
   const status = id => after.proposals.find(row => row.id === id)?.status;
   check(status(input.p_request_id) === 'approved' && status(second.p_request_id) === 'cancelled' && status(rejectedId) === 'rejected'
-    && after.revision === original.revision + 1 && after.conditions.budget_max_won === '750000000', 'shared_profile_history');
+    && after.revision === original.revision + 1 && after.conditions.sale_price_budget_max_won === '750000000', 'shared_profile_history');
   check(isDeepStrictEqual(result(await read(peer.client), 'shared_profile_other_after'), otherOriginal), 'shared_profile_isolated');
   const comparison = result(await reopened.rpc('get_analysis_comparison', resultArgs), 'shared_profile_saved_result');
   check(isDeepStrictEqual(comparison, stored), 'shared_profile_original_comparison');
@@ -110,10 +111,15 @@ export async function checkProfileInBrowser({ owner, saved, apiPort, dbOrigin, c
     await page.locator('#auth-form [type=submit]').click();
     await page.locator('[data-action=account]:visible').first().waitFor();
     const hash = '#run/' + owner.analysisId + '/' + saved.runId;
+    const current = await owner.client.rpc('read_search_profile', { p_before: null });
+    check(!current.error, 'shared_profile_browser_profile_loaded');
     await page.goto(origin + '/' + hash);
+    if (!isSharedProfileConfigured(current.data)) {
+      await page.getByRole('dialog', { name: '프로필을 먼저 설정해 주세요' }).getByRole('button', { name: '나중에' }).click();
+    }
     step = 'ask';
     const input = page.locator('#conversation-input');
-    await input.fill('다음 검색부터 구매 예산을 8억 원으로 바꿔줘');
+    await input.fill('다음 검색부터 분양가 예산을 8억 원으로 바꿔줘');
     await page.locator('#conversation-send-btn').click();
     const review = page.getByRole('dialog', { name: '공유 프로필 변경안' });
     step = 'preview';
@@ -121,15 +127,17 @@ export async function checkProfileInBrowser({ owner, saved, apiPort, dbOrigin, c
     check(new URL(page.url()).hash === hash, 'shared_profile_browser_origin');
     step = 'approve';
     await review.locator('[data-review=approve]').click();
-    await review.getByText('다음 맞춤 검색에 적용했습니다.', { exact: true }).waitFor();
+    await review.getByText('다음 청약 추천에 적용했습니다.', { exact: true }).waitFor();
     await review.locator('[data-action=open-profile]').click();
     await page.getByRole('heading', { name: '공유 프로필', exact: true }).waitFor();
-    step = 'search';
-    let submissions = 0;
-    page.on('request', req => { if (new URL(req.url()).pathname === '/api/v1/notices/search' && req.method() === 'POST') submissions++; });
-    await page.goto(origin + '/#search');
-    await page.waitForFunction(() => document.querySelector('#criteria-budget')?.value.replaceAll(',', '') === '800000000');
-    check(submissions === 0, 'shared_profile_browser_search_on_demand');
+    step = 'home_recommendations';
+    const updated = await owner.client.rpc('read_search_profile', { p_before: null });
+    check(!updated.error && updated.data.conditions.sale_price_budget_max_won === '800000000', 'shared_profile_browser_sale_budget');
+    let analysisStarts = 0;
+    page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/start_notice_workspace')) analysisStarts++; });
+    await page.locator('.rail-menu a[href="#home"]').click();
+    await page.locator('#chat-home-input').waitFor();
+    check(analysisStarts === 0, 'shared_profile_browser_analysis_on_demand');
     if (afterProfile) {
       step = 'reopen_saved_report';
       await afterProfile(page);

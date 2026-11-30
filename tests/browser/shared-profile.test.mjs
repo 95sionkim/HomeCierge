@@ -650,12 +650,12 @@ for (const width of [1440, 390]) {
     const pendingCard = page.locator('.profile-change-card.is-pending').first();
     await pendingCard.waitFor();
 
-    // 등록 후 폼은 접히고 저장 프로필 v3은 유지, 대기 카드에 다음 맞춤 검색 범위 표시
+    // 등록 후 폼은 접히고 저장 프로필 v3은 유지, 대기 카드에 다음 청약 추천 범위 표시
     assert.equal(await page.locator('#profile-edit-panel').count(), 0);
     assert.ok((await page.locator('.profile-version-pill').innerText()).includes('v3'));
     assert.ok((await page.locator('.profile-saved-card').innerText()).includes('7억 원'));
     const diffText = await pendingCard.innerText();
-    assert.ok(diffText.includes('다음 맞춤 검색에 적용'));
+    assert.ok(diffText.includes('다음 청약 추천에 적용'));
     assert.ok(!diffText.includes('모든 채팅'));
     for (const region of ['경기도', '서울특별시 성동구', '서울특별시 성동구 상왕십리동', '서울특별시 광진구']) {
       assert.ok(diffText.includes(region));
@@ -1000,12 +1000,12 @@ test('direct O-3 modal on original comparison run and region-needed handoff to #
   const directText = await directDialog.innerText();
   assert.ok(directText.includes('7억 원'));
   assert.ok(directText.includes('8억 원'));
-  assert.ok(directText.includes('다음 맞춤 검색에 적용'));
+  assert.ok(directText.includes('다음 청약 추천에 적용'));
   assert.ok(!directText.includes('모든 채팅'));
   // showActions:false로 렌더된 카드에는 내부 결정 버튼이 중복되지 않고 모달 actions만 표시됨
   assert.equal(await directDialog.locator('[data-profile="decide"]').count(), 0);
   await directDialog.locator('[data-review="approve"]').click();
-  await directDialog.getByText('다음 맞춤 검색에 적용했습니다.').waitFor();
+  await directDialog.getByText('다음 청약 추천에 적용했습니다.').waitFor();
   await page.locator('#workspace-dialog [data-action="close"]').click();
 
   // 원래 비교 결과는 바뀌지 않고 유지됨
@@ -1041,7 +1041,7 @@ test('direct O-3 modal on original comparison run and region-needed handoff to #
   await reviewDialog.waitFor();
   assert.ok((await reviewDialog.innerText()).includes('8억 5,000만 원'));
   await reviewDialog.locator('[data-review="approve"]').click();
-  await reviewDialog.getByText('다음 맞춤 검색에 적용했습니다.').waitFor();
+  await reviewDialog.getByText('다음 청약 추천에 적용했습니다.').waitFor();
 
   // 공유 프로필로 돌아와 v3 반영 및 지원하지 않는 요청(보유 현금) 차단 + XSS 방지 확인
   await reviewDialog.locator('[data-action="open-profile"]').click();

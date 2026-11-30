@@ -409,13 +409,13 @@ export function renderProfileChangeCard(
     ? `기준 v${esc(proposal.baseRevision)} 변경안입니다. 현재 저장값은 v${esc(currentRevision)}이므로 바로 반영할 수 없으며 거절하거나 취소할 수 있습니다.`
     : hasCurrentRev
       ? `반영 전까지 현재 저장값(v${esc(currentRevision)})을 유지합니다. 기존 분석과 보고서는 바뀌지 않습니다.`
-      : '승인하면 다음 맞춤 검색부터 적용됩니다. 기존 분석과 보고서는 바뀌지 않습니다.';
+      : '승인하면 다음 청약 추천부터 적용됩니다. 기존 분석과 보고서는 바뀌지 않습니다.';
 
   return `<article class="profile-change-card is-${esc(proposal.status)}${stale ? ' is-stale' : ''}${showActions ? '' : ' is-embedded'}" data-proposal-card="${esc(proposal.id)}" aria-label="공유 프로필 변경안">
     <header class="profile-change-head">
       <span class="profile-change-icon" aria-hidden="true">${icon('user-round')}</span>
       <h3>공유 프로필 변경안</h3>
-      <span class="profile-scope-pill">다음 맞춤 검색에 적용</span>
+      <span class="profile-scope-pill">다음 청약 추천에 적용</span>
       <span class="profile-rev-pill">기준 v${esc(proposal.baseRevision)}</span>
       ${!pending ? statusMap[proposal.status] ?? '' : ''}
       ${reviewButton}
@@ -1002,7 +1002,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       s.decisionError = null;
       const doneText =
         decision === 'approve'
-          ? `공유 프로필 v${data.revision}에 반영했습니다. 다음 맞춤 검색부터 적용되며 기존 분석은 바뀌지 않습니다.`
+          ? `공유 프로필 v${data.revision}에 반영했습니다. 다음 청약 추천부터 적용되며 기존 분석은 바뀌지 않습니다.`
           : decision === 'reject'
             ? `변경안을 거절했습니다. 공유 프로필 v${data.revision} 상태를 유지합니다.`
             : `변경안을 취소했습니다. 공유 프로필 v${data.revision} 상태를 유지합니다.`;
