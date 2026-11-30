@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""카카오 로컬 주소 검색으로 단지 도로명주소와 공고 소재지의 대표 좌표를 확인한다(Q-39).
+"""카카오 로컬 주소 검색으로 단지의 도로명주소 또는 지번 대표 좌표를 확인한다.
 
 외부 전송과 시계는 주입받으며 기본 네트워크 호출을 스스로 실행하지 않는다.
-결과가 정확히 하나이고 법정동 코드·도로명·건물번호가 단지와 일치할 때만 좌표를 확정한다.
-키 누락·복수 결과·주소 불일치·일원/블록 표기·조회 실패·호출 상한은 예외 대신 좌표 미확인으로 둔다.
+결과가 정확히 하나이고 법정동 코드와 요청한 건물번호 또는 지번이 단지와 일치할 때 좌표를 확정한다.
+키 누락·복수 결과·주소 불일치·복수 지번/블록 표기·조회 실패·호출 상한은 좌표 미확인으로 둔다.
 """
 import copy
 import http.client
@@ -59,6 +59,10 @@ ROAD_ADDRESS_PATTERN = re.compile(
 PARCEL_ADDRESS_PATTERN = re.compile(
     r'(?:^|[\s,])([가-힣0-9]+(?:동|가|읍|면|리))\s+(산\s*)?0*([1-9][0-9]*)(?:-0*([0-9]+))?(?:번지)?(?=[\s,(]|$)'
 )
+ROAD_NUMBER_MENTION = re.compile(
+    r'(?:^|[\s,(])[가-힣A-Za-z0-9·.]+(?:대로|로|길)\s*(?:지하\s*)?[0-9]+(?:-[0-9]+)?(?=[\s),·/;&]|$)'
+)
+VICINITY_MENTION = re.compile(r'(?:주변|부근|인근|근처)')
 COORD_DECIMAL_PATTERN = re.compile(r'[0-9]{2,3}(?:\.[0-9]{1,16})?')
 B_CODE_PATTERN = re.compile(r'[0-9]{10}')
 
@@ -170,6 +174,36 @@ def extract_parcel_spec(address: str) -> Optional[dict]:
         'mainNo': main_no,
         'subNo': sub_no,
     }
+
+
+def _coordinate_parcel_spec(address: str, sgg_full_name: str, locality_names: dict) -> Optional[dict]:
+    """공식 주소가 유일한 지번을 명시한 경우에만 끝의 '일원'을 허용한다."""
+    raw = normalize_text(address)
+    if ROAD_NUMBER_MENTION.search(raw):
+        return None
+    # 괄호에 대안 주소가 함께 적혔으면 숨기지 않는다.
+    for note in re.findall(r'\(([^()]*)\)', raw):
+        if (PARCEL_ADDRESS_PATTERN.search(note) or AMBIGUOUS_ADDRESS_PATTERN.search(note)
+                or re.match(r'\s*(?:산\s*)?[0-9]', note)):
+            return None
+    core = re.sub(r'\s+일원\Z', '', strip_parenthetical_notes(raw))
+    parcel = extract_parcel_spec(core)
+    if parcel is None:
+        return None
+    match = PARCEL_ADDRESS_PATTERN.search(core)
+    if match.end() != len(core):
+        return None
+    prefix = core[:match.start()].split()
+    if prefix and prefix[-1] in locality_names and prefix[-1].endswith(('읍', '면')):
+        prefix.pop()
+    official_prefix = normalize_text(sgg_full_name).split()
+    if prefix:
+        prefix[0] = canonical_province(prefix[0])
+        if official_prefix:
+            official_prefix[0] = canonical_province(official_prefix[0])
+        if prefix != official_prefix:
+            return None
+    return parcel
 
 
 def format_road_query(sgg_full_name: str, road_name: str, main_no: int, sub_no: int = 0) -> Optional[str]:
@@ -292,8 +326,15 @@ def verify_kakao_response(
     road = doc.get('road_address') if isinstance(doc.get('road_address'), dict) else None
 
     b_code = addr.get('b_code') if addr else None
-    if not _b_code_matches(b_code, expected_locality_code, expected_locality_type=expected_locality_type,
-                           expected_sub_b_code=expected_sub_b_code):
+    if expected_parcel is not None:
+        expected_b_code = expected_sub_b_code or expected_locality_code
+        region_matches = (b_code == expected_b_code and _b_code_matches(
+            expected_b_code, expected_locality_code, expected_locality_type=expected_locality_type,
+        ))
+    else:
+        region_matches = _b_code_matches(b_code, expected_locality_code, expected_locality_type=expected_locality_type,
+                                         expected_sub_b_code=expected_sub_b_code)
+    if not region_matches:
         return {'status': 'unverified', 'reasonCode': 'coordinate_region_mismatch', 'coordinates': None, 'observedAt': observed_at}
 
     if expected_road is not None:
@@ -306,7 +347,8 @@ def verify_kakao_response(
                 or obs_main != expected_road['mainNo']
                 or obs_sub != expected_road['subNo']):
             return {'status': 'unverified', 'reasonCode': 'coordinate_building_mismatch', 'coordinates': None, 'observedAt': observed_at}
-        point = _parse_wgs84_point(road) or _parse_wgs84_point(doc)
+        point = _parse_wgs84_point(road)
+        basis = 'road_address'
         ref_part = f'road:{obs_road}:{obs_main}-{obs_sub}'
     elif expected_parcel is not None:
         if addr is None:
@@ -319,7 +361,8 @@ def verify_kakao_response(
                 or obs_main != expected_parcel['mainNo']
                 or obs_sub != expected_parcel['subNo']):
             return {'status': 'unverified', 'reasonCode': 'coordinate_parcel_mismatch', 'coordinates': None, 'observedAt': observed_at}
-        point = _parse_wgs84_point(addr) or _parse_wgs84_point(doc)
+        point = _parse_wgs84_point(addr)
+        basis = 'parcel_address'
         land_tag = '산' if expected_parcel['isMountain'] else ''
         ref_part = f'parcel:{land_tag}{obs_main}-{obs_sub}'
     else:
@@ -339,6 +382,7 @@ def verify_kakao_response(
         'coordinates': {
             'latitude': latitude,
             'longitude': longitude,
+            'addressBasis': basis,
             'evidence': {'source': KAKAO_SOURCE_ID, 'reference': reference},
         },
     }
@@ -404,7 +448,8 @@ def resolve_complex_coordinates(
 
     각 request 항목:
       complexId, localityCode, localityType('dong'|'eup'|'myeon'), subBCode(선택),
-      sggFullName, roadName/roadMain/roadSub 또는 noticeAddress.
+      sggFullName, roadName/roadMain/roadSub, parcelSpec 또는 noticeAddress,
+      parcelLocalities는 공식 동·읍·면·리 명칭에서 해당 전체 코드로의 대응.
     allow_storage=False이면 공유 캐시를 읽거나 쓰지 않고 실행 메모리에서만 좌표를 반환한다.
     """
     clock_now = now or (lambda: datetime.now(timezone.utc))
@@ -427,41 +472,51 @@ def resolve_complex_coordinates(
         expected_road = None
         expected_parcel = None
         query = None
+        unavailable = 'road_address_missing'
+        parcel_localities = item.get('parcelLocalities') or {}
 
-        if item.get('roadName') is not None and item.get('roadMain') is not None:
-            road_name = normalize_road_name(item['roadName'])
-            main_no = parse_positive_int(item['roadMain'])
+        if item.get('roadName') is not None or item.get('roadMain') is not None:
+            road_name = normalize_road_name(item.get('roadName'))
+            main_no = parse_positive_int(item.get('roadMain'))
             sub_no = parse_nonnegative_int(item.get('roadSub'))
             if road_name and main_no is not None and sub_no is not None:
                 expected_road = {'roadName': road_name, 'mainNo': main_no, 'subNo': sub_no}
                 query = format_road_query(sgg_full_name, road_name, main_no, sub_no)
         elif item.get('noticeAddress'):
             notice_addr = item['noticeAddress']
-            if is_ambiguous_area_address(notice_addr):
-                results[complex_id] = {
-                    'status': 'unverified', 'reasonCode': 'address_ambiguous_area',
-                    'coordinates': None, 'observedAt': None, 'cacheHit': False,
-                }
-                continue
-            expected_road = extract_road_spec(notice_addr)
-            if expected_road is not None:
-                query = format_road_query(sgg_full_name, expected_road['roadName'],
-                                          expected_road['mainNo'], expected_road['subNo'])
+            unavailable = 'address_ambiguous_area'
+            if not VICINITY_MENTION.search(notice_addr):
+                if len(ROAD_NUMBER_MENTION.findall(notice_addr)) <= 1:
+                    expected_road = extract_road_spec(notice_addr)
+                if expected_road is not None:
+                    query = format_road_query(sgg_full_name, expected_road['roadName'],
+                                              expected_road['mainNo'], expected_road['subNo'])
+                else:
+                    expected_parcel = _coordinate_parcel_spec(notice_addr, sgg_full_name, parcel_localities)
+        else:
+            expected_parcel = item.get('parcelSpec')
+
+        if expected_parcel is not None:
+            locality_token = expected_parcel['localityToken']
+            parcel_b_code = parcel_localities.get(locality_token)
+            if _b_code_matches(parcel_b_code, locality_code, expected_locality_type=locality_type):
+                sub_b_code = parcel_b_code
+                land = '산 ' if expected_parcel['isMountain'] else ''
+                main, sub = expected_parcel['mainNo'], expected_parcel['subNo']
+                number = f'{main}-{sub}' if sub else str(main)
+                tokens = normalize_text(sgg_full_name).split()
+                if tokens:
+                    tokens[0] = canonical_province(tokens[0])
+                    locality_name = item.get('localityName')
+                    locality_query = (f'{locality_name} {locality_token}'
+                                      if locality_name and locality_token != locality_name else locality_token)
+                    query = f'{" ".join(tokens)} {locality_query} {land}{number}'
             else:
-                expected_parcel = extract_parcel_spec(notice_addr)
-                if expected_parcel is not None and sgg_full_name:
-                    land_tag = '산 ' if expected_parcel['isMountain'] else ''
-                    num = (f'{expected_parcel["mainNo"]}-{expected_parcel["subNo"]}'
-                           if expected_parcel['subNo'] > 0 else str(expected_parcel['mainNo']))
-                    tokens = normalize_text(sgg_full_name).split()
-                    if tokens:
-                        tokens[0] = canonical_province(tokens[0])
-                        query = f'{" ".join(tokens)} {expected_parcel["localityToken"]} {land_tag}{num}'
+                unavailable = 'coordinate_region_mismatch'
 
         if query is None or not locality_code:
-            reason = 'address_ambiguous_area' if item.get('noticeAddress') else 'road_address_missing'
             results[complex_id] = {
-                'status': 'unverified', 'reasonCode': reason,
+                'status': 'unverified', 'reasonCode': unavailable,
                 'coordinates': None, 'observedAt': None, 'cacheHit': False,
             }
             continue
@@ -471,7 +526,7 @@ def resolve_complex_coordinates(
             land_prefix = '산' if expected_parcel['isMountain'] else ''
             parcel_tag = f'{land_prefix}{expected_parcel["mainNo"]}-{expected_parcel["subNo"]}'
         cache_key = coordinate_cache_key(
-            locality_code,
+            sub_b_code if expected_parcel else locality_code,
             road_name=expected_road['roadName'] if expected_road else None,
             main_no=expected_road['mainNo'] if expected_road else None,
             sub_no=expected_road['subNo'] if expected_road else 0,
@@ -482,7 +537,10 @@ def resolve_complex_coordinates(
         if allow_storage and cache_key and cache_key in usable_cache:
             cached = usable_cache[cache_key]
             cached_coord = cached.get('coordinates') if isinstance(cached, dict) else None
-            if (isinstance(cached_coord, dict) and isinstance(cached_coord.get('latitude'), str)
+            if (isinstance(cached_coord, dict)
+                    and (expected_parcel is None or (cached_coord.get('addressBasis') == 'parcel_address'
+                         and cached.get('bCode') == sub_b_code))
+                    and isinstance(cached_coord.get('latitude'), str)
                     and isinstance(cached_coord.get('longitude'), str)
                     and isinstance(cached_coord.get('evidence'), dict)):
                 cache_hits += 1

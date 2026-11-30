@@ -24,6 +24,7 @@ import { createChatView } from './chat-view.js';
 import { reportExample } from '/vendor/planning-example.js';
 import { mascot } from './mascot.js';
 import { analysisJourney, reviewSections, selectionSummary, tabGuide } from './analysis-guide.js';
+import { hasMarketHolds } from './comparison-values.js';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#workspace-dialog');
@@ -118,6 +119,7 @@ let evidenceController = null,
   evidenceCacheKey = null,
   evidencePending = null;
 let analysisKey, resultLinkFocus, originRun = null;
+let marketRefresh = null;
 let profileDraft = null;
 let reportFundingChoice = null;
 let reviewFromProfile = null;
@@ -138,6 +140,47 @@ async function startRecommendedAnalysis(input, chatId = null) {
   if (version === routeVersion) {
     navigate('#run/' + result.analysisId + '/' + result.runId);
     announce('분석을 접수했습니다.');
+  }
+}
+
+function marketRefreshSource(route) {
+  const { run, comparison, session } = state;
+  if (!session || state.suspended || state.sessionProblem || state.runError || route.key !== 'run' ||
+      route.section !== 'comparison' || run?.status !== 'finished' || run.input?.kind !== 'notice' ||
+      run.analysisId !== route.analysisId || run.runId !== route.runId ||
+      comparison?.dataOrigin !== 'collected' || !comparison.conditions?.tradeKinds?.includes('sale') ||
+      !hasMarketHolds(comparison)) return null;
+  // 다른 실행의 승인 조건을 최신 실행으로 덮지 않도록 현재 목록의 최신 원본 실행에서만 연다.
+  return state.analyses.some(a => a.analysisId === run.analysisId && a.runId === run.runId) ? run : null;
+}
+
+function resetMarketRefresh() {
+  marketRefresh?.controller?.abort();
+  marketRefresh = null;
+}
+
+async function refreshMarketTrades() {
+  const run = marketRefreshSource(readRoute());
+  if (!run || marketRefresh?.controller) return;
+  const ownerId = state.session.id;
+  const hash = location.hash;
+  const controller = new AbortController();
+  const valid = () => marketRefresh?.controller === controller && !controller.signal.aborted &&
+    state.session?.id === ownerId && location.hash === hash;
+  marketRefresh = { controller, error: null };
+  render();
+  try {
+    const result = await api.refreshMarketTrades(run, { ownerId, signal: controller.signal });
+    if (!valid()) return;
+    originRun = { analysisId: result.analysisId, fromRunId: run.runId, toRunId: result.runId, marketRefresh: true };
+    void loadHistory();
+    navigate('#run/' + result.analysisId + '/' + result.runId);
+    announce('주변 매매 재조회를 접수했습니다.');
+  } catch (error) {
+    if (!valid()) return;
+    marketRefresh = { controller: null, error };
+    render();
+    if (document.activeElement === document.body) defaultFocus('[data-action="refresh-market-trades"]');
   }
 }
 
@@ -457,6 +500,7 @@ function resetPrivate(keepPrivacy = false) {
   ++historyVersion;
   ++routeVersion;
   stopRunReads();
+  resetMarketRefresh();
   Object.assign(state, {
     directory: null,
     analyses: [],
@@ -893,6 +937,7 @@ function render() {
           state,
           originRun,
           route.section === 'comparison' ? uploadSupplementPanel.view() : '',
+          marketRefreshSource(route) ? marketRefresh ?? {} : null,
         );
   } else if (route.key === 'sample')
     body = state.session
@@ -1222,6 +1267,7 @@ function routeChanged(focus = false) {
   uploadSupplementPanel.reset();
   conditionEditor.close();
   stopRunReads();
+  resetMarketRefresh();
   clearEvidenceState();
   closeDialog();
   if (!sameAnalysis) state.run = state.sample = null;
@@ -1481,6 +1527,7 @@ root.addEventListener('click', (event) => {
     });
   }
   else if (action === 'reload') void loadDirectory();
+  else if (action === 'refresh-market-trades') void refreshMarketTrades();
   else if (action === 'reload-run') routeChanged();
   else if (action === 'reload-history') void loadHistory();
   else if (action === 'restore') void restore(true);

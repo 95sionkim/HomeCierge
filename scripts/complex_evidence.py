@@ -31,9 +31,11 @@ from compare_trades import (
     _calendar_day,
     _cancellation,
     _contract_day,
+    _index_trade_region,
     _known_kind,
     _period,
     _reported_house_type,
+    _resolve_trade_locality as _trade_locality,
     _selected_model,
     _won,
     parse_exclusive_area_class,
@@ -399,45 +401,9 @@ class LegalRegionCatalog:
 
 def _build_region_index(regions: list[dict]):
     by_code, by_name = defaultdict(set), defaultdict(set)
-    by_locality = {}
     for region in regions:
-        code = region['localityCode']
-        by_locality[code] = region
-        req = region['requestRegionCode']
-        by_name[req, region['localityName']].add(code)
-        if region.get('umdCd'):
-            by_code[req, region['umdCd']].add((code, region['localityName']))
-        for sub in region.get('subLocalities', ()):
-            by_name[req, sub['name']].add(code)
-            if sub.get('umdCd'):
-                by_code[req, sub['umdCd']].add((code, sub['name']))
-    return by_locality, by_code, by_name
-
-
-def _trade_locality(source: str, request_code: str, identifiers: dict, by_code, by_name) -> tuple[Optional[str], Optional[str]]:
-    """거래 행의 (localityCode, subLocalityName_or_None)을 공식 지역 사전으로 판정한다."""
-    reported = identifiers.get('sggCd')
-    if not isinstance(reported, str) or reported.strip() != request_code:
-        return None, None
-    umd_nm = identifiers.get('umdNm')
-    umd_nm = umd_nm.strip() if isinstance(umd_nm, str) and umd_nm.strip() else None
-    umd_cd = identifiers.get('umdCd')
-    umd_cd = umd_cd.strip() if isinstance(umd_cd, str) and umd_cd.strip() else None
-    if source == 'apt_trade' and umd_cd:
-        matches = by_code.get((request_code, umd_cd), ())
-        if len(matches) == 1:
-            locality_code, expected_name = next(iter(matches))
-            if umd_nm is None or umd_nm == expected_name:
-                sub = expected_name if expected_name.endswith('리') else None
-                return locality_code, sub
-        return None, None
-    if umd_nm:
-        matches = by_name.get((request_code, umd_nm), ())
-        if len(matches) == 1:
-            locality_code = next(iter(matches))
-            sub = umd_nm if umd_nm.endswith('리') else None
-            return locality_code, sub
-    return None, None
+        _index_trade_region(region, by_code, by_name)
+    return {region['localityCode']: region for region in regions}, by_code, by_name
 
 
 def _extract_trade_parcel(identifiers: dict, locality_code: str, sub_name: Optional[str]) -> Optional[dict]:
@@ -476,7 +442,7 @@ def _extract_trade_parcel(identifiers: dict, locality_code: str, sub_name: Optio
 
 def _extract_trade_road(identifiers: dict, expected_sgg: str) -> Optional[dict]:
     road_sgg = identifiers.get('roadNmSggCd')
-    if road_sgg is not None and str(road_sgg).strip() and str(road_sgg).strip() != expected_sgg:
+    if _nonzero_code(road_sgg) and str(road_sgg).strip() != expected_sgg:
         return None
     road_name = normalize_road_name(identifiers.get('roadNm'))
     main_no = parse_positive_int(identifiers.get('roadNmBonbun'))
@@ -947,7 +913,11 @@ def _group_scope_trades(scope_rows: list[dict], by_locality: dict, target_info: 
                     parcel_invalid = True
                 else:
                     parcels.append(p)
-            if _nonblank(ids.get('roadNm')) or _nonzero_code(ids.get('roadNmBonbun')):
+            road_sgg = ids.get('roadNmSggCd')
+            if _nonzero_code(road_sgg) and str(road_sgg).strip() != req_code:
+                road_invalid = True
+            if (_nonblank(ids.get('roadNm')) or _nonzero_code(ids.get('roadNmBonbun'))
+                    or _nonzero_code(ids.get('roadNmBubun'))):
                 r = _extract_trade_road(ids, req_code)
                 if r is None:
                     road_invalid = True
@@ -1249,6 +1219,15 @@ def _target_area_class(capture: dict, model_no: Optional[str]) -> Optional[int]:
     return parsed[1] if parsed is not None else None
 
 
+def _coordinate_parcel_localities(region: dict) -> dict:
+    codes = defaultdict(set)
+    codes[region['localityName']].add(region['localityCode'])
+    for sub in region.get('subLocalities', ()):
+        if re.fullmatch(r'[0-9]{5}', sub.get('umdCd') or ''):
+            codes[sub['name']].add(region['requestRegionCode'] + sub['umdCd'])
+    return {name: next(iter(values)) for name, values in codes.items() if len(values) == 1}
+
+
 def build_comparison_evidence(
     capture: dict,
     *,
@@ -1399,6 +1378,8 @@ def build_comparison_evidence(
             'complexId': target_complex_id,
             'localityCode': priority_region['localityCode'],
             'localityType': priority_region['localityType'],
+            'localityName': priority_region['localityName'],
+            'parcelLocalities': _coordinate_parcel_localities(priority_region),
             'sggFullName': sgg_entry['name'],
             'noticeAddress': notice_address,
         }
@@ -1639,15 +1620,27 @@ def build_comparison_evidence(
                     confirmed_complex_count += 1
                     # 같은 평형 비교 후보 단지는 참고 공급면적 유무와 무관하게 대표 좌표를 조회한다.
                     road = group.get('road')
+                    parcel = group.get('parcel')
+                    parcel_spec = None
+                    if parcel is not None:
+                        parcel_spec = {
+                            'localityToken': parcel['subName'] or group['localityName'],
+                            'isMountain': parcel['isMountain'],
+                            'mainNo': parcel['mainNo'],
+                            'subNo': parcel['subNo'],
+                        }
                     coord_requests_by_id[cid] = {
                         'complexId': cid,
                         'localityCode': group['localityCode'],
                         'localityType': group['localityType'],
+                        'localityName': group['localityName'],
+                        'parcelLocalities': _coordinate_parcel_localities(by_locality[group['localityCode']]),
                         'subBCode': group.get('subBCode'),
                         'sggFullName': sgg_entry['name'],
                         'roadName': road['roadName'] if road else None,
                         'roadMain': road['mainNo'] if road else None,
                         'roadSub': road['subNo'] if road else None,
+                        'parcelSpec': parcel_spec,
                     }
                 else:
                     held_complex_count += 1
@@ -1734,8 +1727,10 @@ def build_comparison_evidence(
         new_cache_entries.extend(coord_summary['newCacheEntries'])
 
     for cid, coord_res in coord_summary['results'].items():
-        if coord_res['status'] == 'confirmed' and coord_res['coordinates'] is not None and cid in complexes_map:
+        if coord_res['status'] == 'confirmed' and coord_res['coordinates'] is not None:
             complexes_map[cid]['coordinates'] = coord_res['coordinates']
+        elif coord_res['reasonCode']:
+            complexes_map[cid]['coordinateReasonCode'] = coord_res['reasonCode']
 
     for record in complex_meta_records:
         cid = record['complexId']

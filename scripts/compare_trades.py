@@ -10,6 +10,7 @@ comparison/v1을 반환한다.
 
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Context, Decimal, InvalidOperation, localcontext
@@ -408,6 +409,34 @@ def _lawd(value):
     return _matches(r'[0-9]{5}', value)
 
 
+def _locality_name(value):
+    if not isinstance(value, str):
+        return None
+    return ' '.join(unicodedata.normalize('NFC', value).split()) or None
+
+
+def _index_trade_region(region, by_code, by_name):
+    """공식 동·읍·면과 하위 리를 국토부 거래가 보고할 수 있는 이름으로 색인한다."""
+    request = region['requestRegionCode']
+    locality = region['localityCode']
+    parent_name = _locality_name(region['localityName'])
+
+    def add(umd_code, sub_name=None):
+        identity = (locality, sub_name, umd_code)
+        if umd_code:
+            by_code[request, umd_code].add(identity)
+        by_name[request, sub_name or parent_name].add(identity)
+        if sub_name:
+            by_name[request, f'{parent_name} {sub_name}'].add(identity)
+
+    add(region.get('umdCd'))
+    if region['localityType'] in ('eup', 'myeon'):
+        for sub in region.get('subLocalities', ()):
+            sub_name = _locality_name(sub['name'])
+            if sub_name and sub_name.endswith('리'):
+                add(sub.get('umdCd'), sub_name)
+
+
 def _regions(evidence):
     declarations = [_obj(region) for region in _items(evidence.get('regions'))]
     regions, _ = _unique(declarations, lambda row: _text(row.get('localityCode')))
@@ -430,11 +459,7 @@ def _regions(evidence):
                or item.get('status', 'confirmed') != 'confirmed' for item in members):
             continue
         accepted[code] = region
-        for member in members:
-            request = region['requestRegionCode']
-            by_name[request, member['name']].add(code)
-            if member.get('umdCd') is not None:
-                by_code[request, member['umdCd']].add((code, member['name']))
+        _index_trade_region(region, by_code, by_name)
     unresolved = [row for row in declarations if accepted.get(_text(row.get('localityCode'))) is not row]
     return accepted, by_code, by_name, unresolved
 
@@ -610,19 +635,33 @@ def _identifier(value):
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _observed_region(source, code, identifiers, by_code, by_name):
+def _resolve_trade_locality(source, code, identifiers, by_code, by_name):
+    """요청 시·군·구 안에서 공식 (동·읍·면 코드, 하위 리 이름)을 확정한다."""
     reported = identifiers.get('sggCd')
     if not isinstance(reported, str) or reported.strip() != code:
-        return None
-    name, observed_code = _identifier(identifiers.get('umdNm')), identifiers.get('umdCd')
-    if source == 'apt_trade' and observed_code not in (None, ''):
-        matches = by_code.get((code, _text(observed_code)), ())
+        return None, None
+    raw_name = identifiers.get('umdNm')
+    if raw_name is not None and not isinstance(raw_name, str):
+        return None, None
+    name = _locality_name(raw_name)
+    name_matches = by_name.get((code, name), ())
+    observed_code = identifiers.get('umdCd') if source == 'apt_trade' else None
+    if observed_code is not None and not isinstance(observed_code, str):
+        return None, None
+    if observed_code and observed_code.strip():
+        matches = by_code.get((code, observed_code.strip()), ())
         if len(matches) == 1:
-            locality, observed_name = next(iter(matches))
-            return locality if name is None or name == observed_name else None
-        return None
-    matches = by_name.get((code, name), ())
-    return next(iter(matches)) if len(matches) == 1 else None
+            member = next(iter(matches))
+            if name is None or member in name_matches:
+                return member[:2]
+        return None, None
+    if len(name_matches) == 1:
+        return next(iter(name_matches))[:2]
+    return None, None
+
+
+def _observed_region(source, code, identifiers, by_code, by_name):
+    return _resolve_trade_locality(source, code, identifiers, by_code, by_name)[0]
 
 
 def _address_keys(identifiers, locality, region):
@@ -807,7 +846,13 @@ def _distance(target, candidate):
     d_lat, d_lon = (math.radians(_difference(first[i], second[i])) for i in range(2))
     a = math.sin(d_lat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(d_lon / 2) ** 2
     meters = 2 * MEAN_EARTH_RADIUS_M * math.asin(math.sqrt(max(0, min(1, a))))
-    return {'kind': 'straight_line', 'status': 'confirmed', 'meters': meters, 'evidence': [first[2], second[2]]}
+    distance = {'kind': 'straight_line', 'status': 'confirmed', 'meters': meters, 'evidence': [first[2], second[2]]}
+    # 거리 기준을 결과에 남긴다. 이전 수집본에서 쓰인 주소 체계는 추정하지 않는다.
+    for key, endpoint in (('targetAddressBasis', target), ('candidateAddressBasis', candidate)):
+        basis = endpoint['coordinates'].get('addressBasis')
+        if basis in ('road_address', 'parcel_address'):
+            distance[key] = basis
+    return distance
 
 
 def _difference(area, target):
@@ -1014,7 +1059,7 @@ def _candidate(complex_, rows, target, region, provisional, target_class):
             'characteristics': _characteristics(complex_)}
 
 
-def _rank(candidates, role, provisional):
+def _rank(candidates, role, provisional, target):
     group = sorted(candidates.values(), key=lambda candidate: candidate['complexId'])
     selected, holds = [], []
     if not group:
@@ -1035,9 +1080,13 @@ def _rank(candidates, role, provisional):
             break
         tied = len(bucket) > 1
         if tied:
-            holds.append(_hold(hold_reason, scope=role, subject='ranking', decisionId='D-03',
-                               complexIds=[row['complexId'] for row in bucket],
-                               affectsSelection=len(bucket) > remaining))
+            hold = _hold(hold_reason, scope=role, subject='ranking', decisionId='D-03',
+                         complexIds=[row['complexId'] for row in bucket], affectsSelection=len(bucket) > remaining)
+            reason = target.get('coordinateReasonCode')
+            if (hold_reason == 'straight_line_distance_unverified' and _coordinates(target) is None
+                    and reason in ('address_ambiguous_area', 'road_address_missing')):
+                hold['targetCoordinateReasonCode'] = reason
+            holds.append(hold)
         if len(bucket) > remaining:
             return selected, holds  # 남은 자리를 차순위로 채우면 보류한 동률을 임의로 건너뛰게 된다.
         selection_reason = 'straight_line_rank_pending' if tied else 'straight_line_distance'
@@ -1319,7 +1368,7 @@ def compare_snapshot(ingestion: dict, selection: dict, evidence: Optional[dict] 
     candidates = {key: _candidate(complexes[key], selected, target_complex,
                                   regions[complexes[key]['localityCode']], provisional, target_class)
                   for key, selected in active['selected'].items()}
-    selected, rank_holds = _rank(candidates, role, provisional)
+    selected, rank_holds = _rank(candidates, role, provisional, target_complex)
     result['comparables'], replacement_holds = _replace(
         selected, candidates, selection, complexes, active['localities'], role,
         approved_replacements=approved['replacements'],

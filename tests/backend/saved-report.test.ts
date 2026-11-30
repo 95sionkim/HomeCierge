@@ -305,6 +305,17 @@ test('S-07 and conversation copy switch between 호실 and 가격 구간 based o
   assert.equal(selectedReply.answer, '선택한 가격 구간의 분양가와 필수 옵션을 더한 금액은 700,000,000원입니다.');
 });
 
+test('saved comparison shows a confirmed parcel distance basis and preserves legacy distances (synthetic)', () => {
+  const record = raw();
+  const candidates = record.sections.comparison.value.comparables;
+  candidates[0].distance.targetAddressBasis = 'parcel_address';
+  candidates[0].distance.candidateAddressBasis = 'road_address';
+  const section = projectSavedReport(record).sections.find((part) => part.id === 'comparison')!;
+  const table = section.tables.find((part) => part.headers.includes('대상과의 직선거리'))!;
+  assert.match(table.rows[0][2], /m.*공고 지번 기준 직선거리/);
+  assert.match(table.rows[1][2], /^[\d,]+m$/);
+});
+
 test('S-07 projects Q-52 area-class criterion and reference supply area, and keeps legacy ±5% reports readable (synthetic)', async () => {
   const { renderSavedReportPdf } = await import('../../src/server/report-pdf.js');
   // 1) Q-52 평형 기준 보고서: 단일·범위·없음 참고 공급면적과 ±5% 문구 제거 확인

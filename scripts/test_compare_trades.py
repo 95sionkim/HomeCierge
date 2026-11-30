@@ -129,6 +129,36 @@ class ComparisonTests(unittest.TestCase):
         self.evidence['dataOrigin'] = 'collected'
         self.assertEqual(self.compare(ingestion=ingestion)['dataOrigin'], 'collected')
 
+    def test_verified_parcel_distance_retains_endpoint_basis_without_raw_coordinates(self):
+        baseline = self.compare()
+        source = {row['complexId']: row for row in self.evidence['complexes']}
+        source['target']['coordinates']['addressBasis'] = 'parcel_address'
+        source['comparison-a']['coordinates']['addressBasis'] = 'road_address'
+        result = self.compare()
+        self.assertTrue(result['rankingComplete'])
+        for original, current in zip(baseline['comparables'], result['comparables']):
+            self.assertEqual((original['complexId'], original['rank']), (current['complexId'], current['rank']))
+            distance = current['distance']
+            self.assertEqual(distance['meters'], original['distance']['meters'])
+            self.assertEqual(distance.get('targetAddressBasis'), 'parcel_address')
+            self.assertNotIn('latitude', json.dumps(distance))
+            self.assertNotIn('longitude', json.dumps(distance))
+        self.assertEqual(result['comparables'][0]['distance'].get('candidateAddressBasis'), 'road_address')
+        self.assertNotIn('candidateAddressBasis', result['comparables'][1]['distance'])
+
+    def test_missing_target_address_reports_its_actual_cause_on_the_unranked_group(self):
+        target = next(row for row in self.evidence['complexes'] if row['complexId'] == 'target')
+        del target['coordinates']
+        for cause in ('address_ambiguous_area', 'road_address_missing', 'unrecognised_input'):
+            target['coordinateReasonCode'] = cause
+            result = self.compare()
+            self.assertFalse(result['rankingComplete'])
+            hold = next(h for h in result['holds'] if h['reasonCode'] == 'straight_line_distance_unverified')
+            if cause == 'unrecognised_input':
+                self.assertNotIn('targetCoordinateReasonCode', hold)
+            else:
+                self.assertEqual(hold.get('targetCoordinateReasonCode'), cause)
+
     def test_housing_choice_and_price_hold_are_local(self):
         baseline = self.compare()
         price = baseline['noticePrice']

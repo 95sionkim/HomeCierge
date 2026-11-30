@@ -740,14 +740,20 @@ export async function startAnalysis(notice, model, options = {}) {
   return startNoticeAnalysis(proposed, options);
 }
 
-export async function startNoticeAnalysis(proposed, { chatId = null, ownerId = null } = {}) {
+function noticeRunInput(proposed) {
   const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
   if (proposed?.kind !== 'notice' || !['applyhome_apt', 'applyhome_remainder'].includes(proposed.noticeSource) ||
       !matches(proposed.houseManageNo, /^\d{10}$/) || !matches(proposed.noticeNo, /^\d{10}$/) ||
-      !matches(proposed.edition, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/) || !matches(proposed.modelNo, /^\d{1,20}$/) ||
-      (chatId !== null && !uuid.test(chatId))) throw apiError('invalid_run_input');
+      !matches(proposed.edition, /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/) || !matches(proposed.modelNo, /^\d{1,20}$/))
+    throw apiError('invalid_run_input');
   const { kind, noticeSource, houseManageNo, noticeNo, edition, modelNo } = proposed;
-  const input = { kind, noticeSource, houseManageNo, noticeNo, edition, modelNo };
+  return { kind, noticeSource, houseManageNo, noticeNo, edition, modelNo };
+}
+
+export async function startNoticeAnalysis(proposed, { chatId = null, ownerId = null } = {}) {
+  if (chatId !== null && !uuid.test(chatId)) throw apiError('invalid_run_input');
+  const input = noticeRunInput(proposed);
+  const { noticeSource, houseManageNo, noticeNo, edition, modelNo } = input;
   const session = await currentSession();
   const owner = identity(session);
   if (!owner || (ownerId !== null && owner.id !== ownerId)) throw apiError('authentication_required');
@@ -793,6 +799,36 @@ export async function startNoticeAnalysis(proposed, { chatId = null, ownerId = n
 function runPath(analysisId, runId) {
   if (!uuid.test(analysisId) || !uuid.test(runId)) throw apiError('invalid_run_input');
   return '/api/v1/analyses/' + analysisId + '/runs/' + runId;
+}
+export async function refreshMarketTrades({ analysisId, runId, input }, { ownerId, signal }) {
+  if (!uuid.test(analysisId) || !uuid.test(runId)) throw apiError('invalid_run_input');
+  const selection = noticeRunInput(input);
+  const session = await currentSession();
+  if (!ownerId || identity(session)?.id !== ownerId) throw apiError('authentication_required');
+  signal?.throwIfAborted();
+  const name = intentPrefix + [ownerId, 'refresh-market-trades', analysisId, runId].join('/');
+  if (inFlight.has(name)) return inFlight.get(name);
+  const key = rememberRequest(name);
+  const task = (async () => {
+    let data;
+    try {
+      data = await request('/api/v1/analyses/' + analysisId + '/runs', 'POST', { input: selection }, signal, 'json', {
+        Authorization: 'Bearer ' + session.access_token,
+        'Idempotency-Key': key,
+      });
+    } catch (error) {
+      // 접수 결과를 확인하지 못했으면 같은 키로 재시도한다.
+      if (!signal?.aborted && error.status >= 400 && error.status < 500 && error.status !== 429) forgetRequest(name);
+      throw error;
+    }
+    if (data?.analysisId !== analysisId || !uuid.test(data.runId) || data.runId === runId ||
+      !Object.keys(selection).every(field => data.input?.[field] === selection[field]))
+      throw apiError('backend_unavailable');
+    forgetRequest(name);
+    return data;
+  })().finally(() => inFlight.delete(name));
+  inFlight.set(name, task);
+  return task;
 }
 export function getRun(analysisId, runId, signal) {
   return request(runPath(analysisId, runId), 'GET', undefined, signal);

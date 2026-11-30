@@ -6,7 +6,7 @@ import { readLegalEvidence } from './legal-evidence.js';
 import { isDate, isPublicLabel, isTimestamp } from './public-fields.js';
 import { isUuid } from './http-input.js';
 import {
-  exclusiveAreaClass, exclusiveAreaM2, noticeRange, priceHoldReasonTexts, priceLabel, reasonText, tradeRange, won,
+  distanceBasisLabel, exclusiveAreaClass, exclusiveAreaM2, noticeRange, priceHoldReasonTexts, priceLabel, reasonText, tradeRange, won,
 } from '../../public/app/comparison-values.js';
 
 const titles = {
@@ -333,6 +333,7 @@ function comparisonSections(c: Comparison, p: Part) {
     c.comparables.map((value) => {
       const candidate = obj(value),
         distance = obj(candidate.distance);
+      const distanceBasis = distanceBasisLabel(distance);
       return [
         label(candidate.name) ?? '단지명 미확인',
         isAreaClass ? supplyAreaRefText(candidate) : area(candidate.areaDifferenceM2),
@@ -340,7 +341,7 @@ function comparisonSections(c: Comparison, p: Part) {
         typeof distance.meters === 'number' &&
         Number.isFinite(distance.meters) &&
         distance.meters >= 0
-          ? Math.round(distance.meters).toLocaleString('ko-KR') + 'm'
+          ? Math.round(distance.meters).toLocaleString('ko-KR') + 'm' + (distanceBasis ? ' · ' + distanceBasis : '')
           : '미확인',
         c.rankingComplete && number(candidate.rank) && candidate.rank > 0 ? candidate.rank + '위' : '보류',
       ];

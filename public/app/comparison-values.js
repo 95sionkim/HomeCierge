@@ -39,11 +39,26 @@ export function confirmedNoticePrice(price) {
 
 const marketSubjects = new Set(['collection', 'trade', 'trade_kind', 'trade_evidence', 'region', 'ranking', 'period']);
 
+function marketHold(hold) {
+  return marketSubjects.has(hold?.subject) ||
+    ['trade_region_membership_unverified', 'straight_line_distance_unverified'].includes(hold?.reasonCode);
+}
+
+export function hasMarketHolds(data) {
+  return data?.completeness !== 'complete' && Boolean(data?.holds?.some(marketHold));
+}
+
 export function marketOnlyHolds(data) {
-  return data?.completeness !== 'complete' && confirmedNoticePrice(data?.noticePrice) &&
-    Boolean(data.holds?.length) && data.holds.every(hold =>
-      marketSubjects.has(hold.subject) ||
-      ['trade_region_membership_unverified', 'straight_line_distance_unverified'].includes(hold.reasonCode));
+  return hasMarketHolds(data) && confirmedNoticePrice(data.noticePrice) && data.holds.every(marketHold);
+}
+
+export function distanceBasisLabel(distance) {
+  if (distance?.status !== 'confirmed') return '';
+  const targetParcel = distance?.targetAddressBasis === 'parcel_address';
+  const candidateParcel = distance?.candidateAddressBasis === 'parcel_address';
+  if (targetParcel && candidateParcel) return '공고·비교 단지 지번 기준 직선거리';
+  if (targetParcel) return '공고 지번 기준 직선거리';
+  return candidateParcel ? '비교 단지 지번 기준 직선거리' : '';
 }
 
 export function priceLabel(range) {

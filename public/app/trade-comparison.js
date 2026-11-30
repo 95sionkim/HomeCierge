@@ -1,5 +1,6 @@
 import { badge, comparisonAreaCriterion, dateText, esc, icon, supplyAreaRefLabel, supplyLabel, todayKst, won } from './display.js';
-import { halfWon, noticeRange, priceLabel, tradeRange } from './comparison-values.js';
+import { distanceBasisLabel, halfWon, noticeRange, priceLabel, tradeRange } from './comparison-values.js';
+import { formatMeters } from './comparison-scope.js';
 export { noticeRange, priceLabel } from './comparison-values.js';
 
 export const tradeNames = { sale: '아파트 매매', presale_right: '분양권', occupancy_right: '입주권' };
@@ -47,11 +48,11 @@ function statsTable(rows, records, name, price, isAreaClass) {
   return `<div class="trade-scroll" role="region" tabindex="0" aria-label="${esc(name)}"><table role="table" class="data-table trade-table comparison-table">
     <caption class="sr-only">${esc(name)}. 가격 단위는 만 원입니다.</caption><thead><tr><th scope="col">${isAreaClass ? '단지 · 참고 공급면적' : '단지 · 공급면적'}</th><th scope="col">확인 상태</th><th scope="col">건수</th><th scope="col">최저</th><th scope="col">중위</th><th scope="col">최고</th></tr></thead>
     <tbody>${price ? `<tr class="notice-price-row"><th scope="row">공고 소계</th><td colspan="5">분양가 + 필수 옵션 <strong>${esc(priceLabel(price))}</strong></td></tr>` : ''}
-    ${rows.map(({ complexId, role, name, areaText, stat, range, manual }) => `<tr><th scope="row">${
+    ${rows.map(({ complexId, role, name, areaText, distanceText, stat, range, manual }) => `<tr><th scope="row">${
       complexId
         ? `<button type="button" class="complex-row-trigger" data-open-complex="${esc(complexId)}" data-complex-role="${esc(role)}"><span>${esc(name)}</span><span class="complex-row-hint">상세</span></button>`
         : esc(name)
-    }${manual ? '<span class="manual-replace-tag">직접 교체</span>' : ''}<small>${esc(areaText)}</small></th>
+    }${manual ? '<span class="manual-replace-tag">직접 교체</span>' : ''}<small>${esc(areaText)}</small>${distanceText ? `<small>${esc(distanceText)}</small>` : ''}</th>
       <td>${!range ? badge('unknown', 'circle-help', '미확인') : stat.status === 'provisional' ? badge('partial', 'circle-pause', '잠정') : badge('verified', 'circle-check', '확정')}${range ? observationSource(stat, records) : ''}</td>
       <td><span class="mobile-column-label" aria-hidden="true">건수</span>${range ? stat.count + '건' : '—'}${range && stat.smallSample ? '<small>소표본</small>' : ''}</td>
       ${['min', 'mid', 'max'].map((k, index) => `<td${range ? ' title="' + esc(won(range[k])) + '"' : ''}><span class="mobile-column-label" aria-hidden="true">${['최저', '중위', '최고'][index]}</span>${range ? manwon(range[k]) : '—'}</td>`).join('')}</tr>`).join('')}
@@ -64,6 +65,8 @@ function rowsFor(candidates, kind, role, isAreaClass) {
     role,
     name: c.name || '단지명 미확인',
     areaText: isAreaClass ? supplyAreaRefLabel(c) : '공급 ' + supplyLabel(c.supplyAreaM2),
+    distanceText: role === 'comparable' && distanceBasisLabel(c.distance)
+      ? `${formatMeters(c.distance.meters)} · ${distanceBasisLabel(c.distance)}` : '',
     stat: c.tradeStats?.[kind],
     range: tradeRange(c.tradeStats?.[kind]),
     manual: c.selectionReason === 'manual_replacement',
@@ -80,18 +83,26 @@ export function marketView(data, kind) {
   const own = rowsFor(data.targetReferences, active, 'target', isAreaClass);
   const price = noticeRange(data.noticePrice);
   const records = new Map((data.collections ?? []).map(r => [r.recordId, r]));
+  const rankPending = data.holds?.some(h =>
+    ['straight_line_distance_unverified', 'straight_line_coordinate_conflict', 'straight_line_distance_tie'].includes(h.reasonCode));
+  const hasEligibleCandidates = kind => rankPending &&
+    data.candidatePool?.some(candidate => candidate.eligible && candidate.tradeKinds?.includes(kind));
   const verifiedZero = kinds.filter(k => {
     const scope = data.tradeKinds?.[k];
-    return scope?.conclusion === 'normal_zero' && scope.collectionStatus === 'complete' && scope.unresolvedRows === 0;
+    return !hasEligibleCandidates(k) && scope?.conclusion === 'normal_zero' &&
+      scope.collectionStatus === 'complete' && scope.unresolvedRows === 0;
   });
   const hasStats = rows.some(row => row.range);
   const name = tradeNames[active] ?? '거래';
-  const emptyText = verifiedZero.includes(active) ? '적용한 범위에서 ' + name + ' 거래가 0건으로 확인됐습니다.' :
-    rows.length || own.length ? '현재 자료로 ' + name + ' 비교 가격을 산출할 수 없습니다.' : '현재 자료로 주변 실거래 가격을 비교할 수 없습니다.';
+  const emptyText = hasEligibleCandidates(active)
+    ? '거래가 확인된 단지 후보가 있습니다. 직선거리 순위가 보류되어 비교 단지의 통계를 표시하지 못했습니다.'
+    : verifiedZero.includes(active) ? '적용한 범위에서 ' + name + ' 거래가 0건으로 확인됐습니다.'
+      : rows.length || own.length ? '현재 자료로 ' + name + ' 비교 가격을 산출할 수 없습니다.' : '현재 자료로 주변 실거래 가격을 비교할 수 없습니다.';
   return `<section class="panel market-panel" aria-label="주변 실거래 비교">
     <div class="market-head"><div class="panel-title">${icon('chart-no-axes-combined')}<h2>주변 실거래 비교</h2></div>${rows.length ? `<span class="small muted">비교 단지 ${rows.length}곳</span>` : ''}</div>
     ${(rows.length || own.length) && kinds.length ? `<div class="segmented trade-selector" aria-label="거래 유형" role="group" data-choice-group>${kinds.map(k => `<button type="button" data-trade-kind="${k}" aria-pressed="${k === active}" tabindex="${k === active ? 0 : -1}">${tradeNames[k]}</button>`).join('')}</div>` : ''}
     ${rangeChart(price, rows)}
+    ${hasStats && rankPending ? '<p class="scope-note">직선거리 순위는 보류했습니다. 아래 표에서 근거가 확인된 거래의 단지별 통계를 볼 수 있습니다.</p>' : ''}
     ${rows.some(r => r.range && r.stat.status === 'provisional') ? `<p class="scope-note">${icon('circle-pause')}잠정 통계에는 근거를 확인한 거래만 포함합니다. 추가 확인에 따라 값과 순위가 달라질 수 있습니다.</p>` : ''}
     ${!hasStats ? `<p class="market-empty">${icon(verifiedZero.includes(active) ? 'circle-minus' : 'circle-pause')}${esc(emptyText)}</p>` : ''}
     ${rows.length ? `<div class="table-heading"><h3>단지별 거래 통계</h3><span>단위 만 원</span></div>${statsTable(rows, records, name + ' 단지별 통계', price, isAreaClass)}` : ''}
