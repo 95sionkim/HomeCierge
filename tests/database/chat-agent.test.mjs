@@ -727,3 +727,40 @@ test('message, chat, and account deletion cascade chat_agent_replies and block i
   assert.equal(leftA.n, 0);
   assert.equal(leftB.n, 1);
 });
+
+test('a large historical directory remains complete in the owner API and partial within the worker context budget', async () => {
+  const owner = await createOwner();
+  await configureSources();
+  const idx = makeSyntheticDirectory();
+  const current = { ...idx.notices[0], models: [], sourceIds: ['applyhome_apt'] };
+  const closedTitle = '합성 오래된 모집 공고 '.repeat(12).trim();
+  idx.publicationScope = 'all_available';
+  idx.publicationWindow.start = '2020-01-01';
+  idx.coverage.sources[1].status = 'empty';
+  idx.notices = [
+    ...Array.from({ length: 3500 }, (_, index) => ({
+      ...current, title: closedTitle, noticeNo: String(9_900_100_000 + index), edition: '2020-01-01',
+      application: { start: '2020-01-02', end: '2020-01-03' },
+    })),
+    current,
+  ];
+  await as('service_role');
+  await rpc('publish_notice_directory', json(idx),
+    json({ '11200': '서울특별시 성동구', '11215': '서울특별시 광진구' }));
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const published = await rpc('read_notice_directory_index');
+  assert.equal(published.notices.length, idx.notices.length);
+  assert.equal(published.coverage.status, 'complete');
+  assert.equal(published.publicationScope, 'all_available');
+  const chat = (await rpc('create_chat', randomUUID(), '합성 전체 목록 대화')).chat;
+  const sent = await rpc('post_chat_message', chat.chatId, randomUUID(), '공고를 찾아줘', 'help', null, null);
+  await as('service_role');
+  const job = await rpc('claim_chat_agent_reply', 180, sent.agentReply.id);
+  const context = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+  assert.ok(context.recommendationRegions.length > 4000);
+  assert.ok(Buffer.byteLength(JSON.stringify(context), 'utf8') < 4 * 1024 * 1024);
+  assert.equal(context.directoryIndex.coverage.status, 'partial');
+  assert.ok(context.directoryIndex.notices.length < idx.notices.length);
+  assert.ok(context.directoryIndex.notices.some(notice => notice.noticeNo === current.noticeNo));
+});

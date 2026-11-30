@@ -1,6 +1,6 @@
 import { ApiError } from './http-input.js';
 import { isDate, isPublicLabel, isTimestamp, koreaDate } from './public-fields.js';
-import { applicationStatus, readIndex } from './notice-search.js';
+import { applicationStatus, maxDirectoryNotices, readIndex } from './notice-search.js';
 import type { ApplicationStatus, CollectionSource, DateRange, Notice, ReasonCode, SourceId } from './notice-search.js';
 
 // 예산·지역 없이 게시된 공고 색인에서 오늘(KST)의 접수 상태만 판정한다. 호실·가격·문서 근거는 싣지 않는다.
@@ -126,7 +126,7 @@ export function noticeRegionOptions(value: unknown) {
 
 export function readDirectoryIndex(value: unknown) {
   const split = splitRegionNames(value);
-  const index = readIndex(split.index);
+  const index = readIndex(split.index, 'directory');
   return { ...index, names: readRegionNames(split.names, index.regionCodes) };
 }
 
@@ -153,7 +153,7 @@ function decodeCursor(value: string): Cursor | null {
   if (keys.length !== 6 || !['v', 'o', 'd', 'c', 'n', 'k'].every(key => Object.hasOwn(cursor, key))) return null;
   const { v, o, d, c, n, k } = cursor as Record<string, unknown>;
   if (v !== 1 || !isTimestamp(o) || !isDate(d) || typeof c !== 'boolean'
-    || typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > 1000
+    || typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > maxDirectoryNotices
     || typeof k !== 'string' || !noticeKeyPattern.test(k)) return null;
   return { v, o, d, c, n, k };
 }
@@ -246,7 +246,7 @@ export function evaluateNoticeDirectory(index: unknown, options: NoticeDirectory
   const cursor = query.cursor === null ? null : decodeCursor(query.cursor);
   if (query.cursor !== null && (!cursor || cursor.c !== query.includeClosed)) throw new ApiError('invalid_directory_input');
 
-  const { dataOrigin, observedAt, publicationWindow, regionCodes, names, coverage, notices } = readDirectoryIndex(index);
+  const { dataOrigin, observedAt, publicationWindow, publicationScope, regionCodes, names, coverage, notices } = readDirectoryIndex(index);
   const regions = { codes: regionCodes, names };
   const counts = { listed: 0, open: 0, upcoming: 0, closed: 0, unknown: 0, kindUnverified: 0,
     excludedClosed: 0, excludedUnsupported: 0 };
@@ -304,6 +304,7 @@ export function evaluateNoticeDirectory(index: unknown, options: NoticeDirectory
 
   return {
     contractVersion, dataOrigin, asOf, observedAt, observedKstDate, publicationWindow: { ...publicationWindow },
+    ...(publicationScope ? { publicationScope } : {}),
     coverage: { status: coverage.status, sources: coverage.sources.map(source => ({ ...source })) },
     officialPortal, appliedQuery: { includeClosed: query.includeClosed, limit: query.limit },
     scopeIssues, counts, zeroStatus: { open: zeroStatus('open'), upcoming: zeroStatus('upcoming') },

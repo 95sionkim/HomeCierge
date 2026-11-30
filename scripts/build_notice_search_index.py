@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from ingestion_notices import NOTICE_SOURCES
-from ingestion_pages import ReplayTransport, collect_pages, loads_source_json, read_page, valid_timestamp
+from ingestion_pages import MAX_PLANNED_PAGES, ReplayTransport, collect_pages, loads_source_json, read_page, valid_timestamp
 from notice_document_review import review_catalog_documents
 from notice_pdf_acquisition import OFFICIAL_ID, make_live_fetch
 from replay_ingestion import collect_notice_catalog
@@ -27,6 +27,9 @@ PDF_SOURCE = 'applyhome_notice_pdf'
 MAX_NOTICES, MAX_MODELS, MAX_ROOMS, MAX_REFS = 1000, 100, 2000, 16
 MAX_REGION_CODES = 1000
 MAX_INDEX_BYTES = 2 * 1024 * 1024
+MAX_DIRECTORY_NOTICES = 20_000
+MAX_DIRECTORY_INDEX_BYTES = 8 * 1024 * 1024
+DIRECTORY_SCOPE_DAYS = {'all_available': None, 'recent_60_days': 60, 'recent_30_days': 30}
 NONPUBLIC_LABEL = re.compile(r'://|//[a-z0-9]|www[.]|mailto:|tel:|analysis-uploads|upload[:/]|@', re.I)
 APT, REMAINDER = NOTICE_SOURCES
 SUPPORTED_KINDS = {'new_sale', 'unranked', 'remaining', 'resupply'}
@@ -568,11 +571,11 @@ def json_size(value):
     return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8'))
 
 
-def limit_index_details(index, details_in_priority_order):
+def limit_index_details(index, details_in_priority_order, max_bytes):
     # 목록은 그대로 보존하고 뒤쪽 공고의 상세만 게시 크기에 맞춰 보류한다.
     size = json_size(index)
     for candidate in reversed(details_in_priority_order):
-        if size <= MAX_INDEX_BYTES:
+        if size <= max_bytes:
             break
         if not candidate['models']:
             continue
@@ -588,7 +591,7 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
                               page_size=100, max_pages=5, max_detail_notices=10, max_detail_pages=2,
                               max_document_requests=20, document_fetch=None, document_inspect=None,
                               detail_active_only=False, details_require_complete_lists=False,
-                              model_diagnostics=False, list_diagnostics=None):
+                              model_diagnostics=False, list_diagnostics=None, directory_scope=None):
     """두 공식 목록에서 시작하고, 기술 한도 안에서 같은 공고의 주택형과 공식 PDF를 점검한다.
 
     detail_active_only는 관측일에 접수가 끝난 공고의 상세 조회를 생략한다. details_require_complete_lists는
@@ -596,7 +599,16 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
     model_diagnostics는 목록 화면에 필요한 주택형 미확인 사유를 추가한다.
     list_diagnostics에는 게시 JSON 밖에서 확인할 출처별 건수·누락 사유만 기록한다.
     """
-    scope = publication_scope(start, end)
+    if directory_scope is not None and directory_scope not in DIRECTORY_SCOPE_DAYS:
+        raise ValueError('공고 목록의 수집 기간을 확인하세요.')
+    full_directory = directory_scope == 'all_available'
+    if full_directory and (start is not None or iso_date(end) is None):
+        raise ValueError('전체 목록의 모집공고일 종료일을 확인하세요.')
+    scope = {'cond[RCRIT_PBLANC_DE::LTE]': end} if full_directory else publication_scope(start, end)
+    if directory_scope and not full_directory and (
+            date.fromisoformat(end) - date.fromisoformat(start)).days != DIRECTORY_SCOPE_DAYS[directory_scope] - 1:
+        raise ValueError('공고 목록의 선택된 수집 기간과 날짜 범위가 일치하지 않습니다.')
+    max_notices = MAX_DIRECTORY_NOTICES if directory_scope is not None else MAX_NOTICES
     if data_origin not in ('synthetic', 'collected'):
         raise ValueError('자료 출처를 확인하세요.')
     if observed_at is None:
@@ -604,7 +616,12 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
     if not valid_timestamp(observed_at):
         raise ValueError('관측 시각에는 RFC 3339 오프셋이 필요합니다.')
     today = datetime.fromisoformat(observed_at.replace('Z', '+00:00')).astimezone(SEOUL).date().isoformat()
-    for value, low, high in ((page_size, 1, 100), (max_pages, 1, 20), (max_detail_notices, 0, MAX_NOTICES),
+    if max_pages is None:
+        if directory_scope is None:
+            raise ValueError('페이지 한도를 확인하세요.')
+    elif type(max_pages) is not int or not 1 <= max_pages <= (MAX_PLANNED_PAGES if directory_scope else 20):
+        raise ValueError('페이지 한도를 확인하세요.')
+    for value, low, high in ((page_size, 1, 100), (max_detail_notices, 0, max_notices),
                              (max_detail_pages, 1, 10), (max_document_requests, 0, 100)):
         if type(value) is not int or not low <= value <= high:
             raise ValueError('페이지 또는 상세 조회의 기술 한도를 확인하세요.')
@@ -628,7 +645,7 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
                 reasons.add('notice_identity_missing')
             elif numbers in seen:
                 reasons.add('notice_identity_repeated')
-            if publication is None or not start <= publication <= end:
+            if publication is None or publication > end or (start is not None and publication < start):
                 reasons.add('publication_scope_unverified')
             if numbers is not None:
                 seen.add(numbers)
@@ -645,7 +662,8 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
     candidates, queued = [], []
     for (house, notice), group in sorted(groups.items()):
         all_facts = [facts for _, facts in group]
-        if all(facts['publication'] is not None and not start <= facts['publication'] <= end for facts in all_facts):
+        if all(facts['publication'] is not None and (facts['publication'] > end or
+               (start is not None and facts['publication'] < start)) for facts in all_facts):
             continue
         candidate = {'houseManageNo': house, 'noticeNo': notice,
                      'inventoryComplete': False, 'models': [], 'reasonCodes': set(),
@@ -655,10 +673,10 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
         if coherent and all_facts[0]['publication'] is not None and candidate['kind'] in SUPPORTED_KINDS:
             queued.append((candidate, group[0]))
 
-    if len(candidates) > MAX_NOTICES:
+    if len(candidates) > max_notices:
         priority = sorted(candidates, key=lambda candidate: search_priority(candidate, today))
-        omitted = {id(candidate) for candidate in priority[MAX_NOTICES:]}
-        omitted_sources = {source for candidate in priority[MAX_NOTICES:] for source in candidate['sourceIds']}
+        omitted = {id(candidate) for candidate in priority[max_notices:]}
+        omitted_sources = {source for candidate in priority[max_notices:] for source in candidate['sourceIds']}
         for entry in sources:
             if entry['source'] in omitted_sources:
                 entry['status'] = 'partial'
@@ -703,11 +721,18 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
         candidate['reasonCodes'] = sorted(candidate['reasonCodes'])
     coverage = ('complete' if lists_complete else
                 'unavailable' if statuses == {'failed'} else 'partial')
+    earliest = start if start is not None else min(
+        (facts['publication'] for group in groups.values() for _, facts in group
+         if facts['publication'] is not None and facts['publication'] <= end), default=end)
     index = {'contractVersion': CONTRACT_VERSION, 'dataOrigin': data_origin, 'observedAt': observed_at,
-             'publicationWindow': {'start': start, 'end': end},
+             'publicationWindow': {'start': earliest, 'end': end},
              'coverage': {'status': coverage, 'sources': sources},
              'regionCodes': list(regions.active_codes), 'notices': candidates}
-    limit_index_details(index, detailed)
+    if directory_scope is not None:
+        index['publicationScope'] = directory_scope
+        limit_index_details(index, detailed, MAX_DIRECTORY_INDEX_BYTES)
+    else:
+        limit_index_details(index, detailed, MAX_INDEX_BYTES)
     return index
 
 

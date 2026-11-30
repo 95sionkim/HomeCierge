@@ -6,7 +6,7 @@
 
 | 역할 (`--role`) | 개발 서비스 (`--environment development`, 기본) | 운영 서비스 (`--environment production`) | 처리 시점 및 동작 |
 | --- | --- | --- | --- |
-| `directory` | `kr.homecierge.development.notice-directory` | `kr.homecierge.production.notice-directory` | 매일 한국 시각 09:17부터 30초 안에 확인(대기 주기 30초). 최근 90일의 두 공고 목록을 갱신한다. 해당 시각을 놓친 날은 깨어난 뒤 한 번 실행한다. 수집이 불완전하면 최근 정상 게시본을 유지한다. |
+| `directory` | `kr.homecierge.development.notice-directory` | `kr.homecierge.production.notice-directory` | 매일 한국 시각 09:17부터 30초 안에 확인(대기 주기 30초). 두 아파트 공고 목록에서 전체 기간을 먼저 갱신하고, 60초 이상 걸린 시도마다 최근 60일과 최근 30일을 차례로 적용한다. 해당 시각을 놓친 날은 깨어난 뒤 한 번 실행한다. 수집이 불완전하면 최근 정상 게시본을 유지한다. |
 | `worker` | `kr.homecierge.development.notice-worker` | `kr.homecierge.production.notice-worker` | 대기열이 비면 5초마다 조회. 새 분석을 한 건씩 임대한다. 완료 뒤 곧바로 다음 실행을 확인한다. 실행 상태와 결과는 소유자 API에서 조회한다. |
 | `deletion` | `kr.homecierge.development.data-deletion` | `kr.homecierge.production.data-deletion` | 대기열이 비면 30초마다 조회. 접수된 소유자 파일을 정리한다. 계정 전체 삭제는 파일 부재를 확인한 뒤 Auth 계정까지 정리한다. [삭제 처리](data-deletion.md) |
 | `agent` | `kr.homecierge.development.agent-worker` | `kr.homecierge.production.agent-worker` | 대기열이 비면 5초마다 조회. 비교 대화(`private.analysis_agent_replies`)와 채팅 홈(`private.chat_agent_replies`)의 비동기 에이전트 응답을 임대·실행·검증하고 만료 임대를 `expired`로 정리한다. [에이전트 코어](agent-core.md) |

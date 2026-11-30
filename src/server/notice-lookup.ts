@@ -368,7 +368,7 @@ function projectNotice(
 export function evaluateNoticeLookup(index: unknown, query: NoticeLookupQuery, asOf: string) {
   if (!isDate(asOf)) throw new Error('invalid_notice_search_index');
   const split = splitRegionNames(index);
-  const { dataOrigin, observedAt, publicationWindow, regionCodes, coverage, notices } = readIndex(split.index);
+  const { dataOrigin, observedAt, publicationWindow, publicationScope, regionCodes, coverage, notices } = readIndex(split.index, 'directory');
   const regions = { codes: regionCodes, names: readRegionNames(split.names, regionCodes) };
 
   const compactNeedle = query.mode === 'name' ? compactSearchText(query.normalized) : '';
@@ -431,6 +431,7 @@ export function evaluateNoticeLookup(index: unknown, query: NoticeLookupQuery, a
     observedAt,
     observedKstDate,
     publicationWindow: { ...publicationWindow },
+    ...(publicationScope ? { publicationScope } : {}),
     coverage: { status: coverage.status, sources: coverage.sources.map(source => ({ ...source })) },
     officialPortal,
     scopeIssues,
@@ -824,7 +825,7 @@ export async function serveChatHome(
       const dirIndex = await deps.getNoticeSearchIndex(request.signal, 'directory');
       if (dirIndex && typeof dirIndex === 'object' && 'dataOrigin' in dirIndex && dirIndex.dataOrigin === 'collected') {
         const split = splitRegionNames(dirIndex);
-        const parsedDir = readIndex(split.index);
+        const parsedDir = readIndex(split.index, 'directory');
         regionNames = readRegionNames(split.names, parsedDir.regionCodes);
       }
     } catch {
