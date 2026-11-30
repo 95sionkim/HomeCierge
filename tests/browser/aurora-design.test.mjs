@@ -241,9 +241,13 @@ test('decorative motion stops when the system asks for reduced motion', async ()
     try {
       const page = await context.newPage();
       await page.goto(origin + '/#home');
-      const mascot = page.locator('.home-hero img.home-mascot');
-      await mascot.waitFor();
-      assert.equal(await mascot.evaluate((el) => getComputedStyle(el).animationName), expected);
+      // 세션 확인이 끝나면 홈이 다시 그려진다. 현재 문서의 캐릭터를 찾은 프레임에서 스타일도 읽는다.
+      const animation = await page.waitForFunction(() => {
+        const mascot = document.querySelector('.home-hero img.home-mascot');
+        if (!mascot || !document.querySelector('.topbar button[data-action="auth"]:enabled')) return false;
+        return getComputedStyle(mascot).animationName;
+      });
+      assert.equal(await animation.jsonValue(), expected);
     } finally {
       await context.close();
     }
