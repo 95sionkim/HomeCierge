@@ -774,13 +774,30 @@ root.addEventListener('compositionend', event => {
   setTimeout(() => { if (!composingEntry) render(); }, 0);
 });
 
+let renderedConversation = null;
+function renderWorkspace(html, conversation) {
+  if (conversation && conversation === renderedConversation) {
+    // 같은 실행에서는 브라우저가 대화의 스크롤과 입력 위치를 그대로 유지하도록 채팅을 마운트한 채 둔다.
+    const next = document.createElement('template');
+    next.innerHTML = html;
+    root.firstElementChild.className = next.content.firstElementChild.className;
+    for (const selector of ['.rail', '.topbar', '.analysis-results', '.mobile-nav'])
+      root.querySelector(selector).replaceWith(next.content.querySelector(selector));
+  } else {
+    if (renderedConversation && renderedConversation === conversationPanel.getRenderContext())
+      conversationPanel.captureScroll();
+    root.innerHTML = html;
+    conversationPanel.restoreScroll();
+  }
+  renderedConversation = conversation;
+}
+
 function render() {
   if (composingEntry && composingEntry.isConnected && document.activeElement === composingEntry) {
     renderDeferred = true;
     return;
   }
   composingEntry = null;
-  conversationPanel.captureScroll();
   const route = readRoute();
   const focus = document.activeElement;
   const previousControl = focusedControl(focus);
@@ -788,7 +805,7 @@ function render() {
     ['notice-search', 'commute-origin', 'commute-destination', 'conversation-input', 'chat-home-input', 'chat-message-input', 'lookup-query', 'chat-title-input'].includes(focus?.id)
       ? { id: focus.id, start: focus.selectionStart, end: focus.selectionEnd }
       : null;
-  let body;
+  let body, conversation = null;
   if (state.suspended || state.sessionProblem)
     body = emptyState(
       'shield-check',
@@ -868,11 +885,13 @@ function render() {
     const head = `<div class="analysis-head">${analysisJourney(route.section)}${selection}</div>`;
     const guide = state.runError ? '' : tabGuide(route.section, comparison);
     body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>${guide}` + body;
-    const chat = state.runError ? '' : conversationPanel.view();
-    if (chat) body = `<div class="analysis-workspace">${chat}<div class="analysis-results">${body}</div></div>`;
+    conversation = state.runError ? null : conversationPanel.getRenderContext();
+    if (conversation) {
+      const chat = conversation === renderedConversation ? '' : conversationPanel.view();
+      body = `<div class="analysis-workspace">${chat}<div class="analysis-results">${body}</div></div>`;
+    }
   }
-  root.innerHTML = shell(body, route);
-  conversationPanel.restoreScroll();
+  renderWorkspace(shell(body, route), conversation);
   document.title =
     (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '공유 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
       route.key

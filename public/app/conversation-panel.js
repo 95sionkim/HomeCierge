@@ -1201,6 +1201,7 @@ export function createConversationPanel({
     enter,
     reset,
     view,
+    getRenderContext: () => ctx,
     captureScroll,
     restoreScroll,
     getConditionBounds: () => conditionBounds,

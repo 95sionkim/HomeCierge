@@ -2,6 +2,13 @@
 
 로그인한 사용자가 여러 채팅을 만들고 이어서 검토하며, 채팅 안에서 공고명이나 공고번호로 같은 이름의 회차를 구분해 고르는 계약이다. 비로그인 상태에서는 탐색과 분석을 실행하지 않고 로그인으로 안내하며, 예시 화면은 합성 자료임을 표시한다. [제품 기준](../prd/01-product-prd.md) · [오늘의 청약 목록](notice-directory.md) · [분석 실행 계약](analysis-runs.md)
 
+
+## 프로필로 주택형을 추천한다
+
+로그인한 사용자가 채팅 홈을 열면 `GET /api/v1/notices/recommendations`가 공유 프로필과 청약홈 공고 목록을 읽는다. 시·도, 시·군·구, 법정 읍·면·동 중 선택한 지역에 속하고, 같은 주택형의 전용 평형과 최고분양가가 조건을 모두 만족해야 한다. 평형을 비워 두면 전체 평형을 조회한다. 청약홈의 분양최고금액은 만원 단위이며, 저장한 분양가 상한과 원 단위로 비교해 같은 금액까지 포함한다. [청약홈 분양정보 조회 서비스](https://www.data.go.kr/data/15098547/openapi.do)
+
+응답의 `status`는 조회 완료 `ready`, 일부 자료 미확인 `partial`, 프로필 설정 필요 `profile_incomplete` 중 하나다. `notices[].models`에는 선택 가능한 주택형과 `apiTopPriceWon`이 담긴다. 사용자가 **분석하러 가기**를 누르면 공고·회차·모델을 묶어 분석을 시작하고 내 분석으로 이동한다. PDF 확보와 호실 가격 비교는 분석 단계에서 진행한다.
+
 ## 1. HTTP 경로와 권한을 확인한다
 
 모든 경로는 사용자 세션의 `Authorization: Bearer <access_token>`과 publishable key를 사용해 행 수준 보안(RLS)을 유지한다. 관리 키로 사용자 요청의 권한 검사를 우회하지 않는다. 응답에는 `Cache-Control: private, no-store`와 `Vary: Authorization, Origin`을 적용한다.

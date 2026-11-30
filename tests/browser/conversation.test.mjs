@@ -346,6 +346,7 @@ for (const width of [1440, 390]) {
       }
       // 탭 전환은 같은 실행의 초안, 대화 스크롤, 내역을 보존한다.
       const thread = page.locator('.conv-thread');
+      const threadNode = await thread.elementHandle();
       await input.fill('탭 전환 전 작성한 초안');
       await thread.evaluate((el) => { el.scrollTop = 90; });
       const scrollTop = await thread.evaluate((el) => el.scrollTop);
@@ -354,11 +355,13 @@ for (const width of [1440, 390]) {
       await page.getByRole('heading', { name: '지역 뉴스', exact: true }).waitFor();
       assert.equal(await input.inputValue(), '탭 전환 전 작성한 초안');
       assert.equal(await thread.evaluate((el) => el.scrollTop), scrollTop);
+      assert.equal(await thread.evaluate((el, original) => el === original, threadNode), true);
       assert.equal(await page.getByText('기존 질문입니다', { exact: true }).count(), 1);
       await page.getByRole('link', { name: '가격 비교', exact: true }).click();
       await page.locator('.comparison-stage').waitFor();
       assert.equal(await input.inputValue(), '탭 전환 전 작성한 초안');
       assert.equal(await thread.evaluate((el) => el.scrollTop), scrollTop);
+      assert.equal(await thread.evaluate((el, original) => el === original, threadNode), true);
       assert.equal(conversationReads, 1);
       if (width === 390) {
         await toggle.click();
