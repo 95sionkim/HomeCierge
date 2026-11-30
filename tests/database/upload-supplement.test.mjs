@@ -597,6 +597,79 @@ test('upload_duplicates_official alongside accepted official PDF clears needsSup
   assert.equal(ctx.currentSupplement.uploadId, upload.id);
 });
 
+test('supplement context ignores optional supply area for current comparisons and preserves the legacy supply basis', async () => {
+  const owner = await createUser();
+  const { analysisId } = await createNoticeWorkspace(owner);
+  const run = await finishBaseNoticeRun(owner, analysisId, { docMode: 'official' });
+  await db.exec('reset role');
+  const { result } = await one('select result from private.comparison_results where run_id = $1', [run.runId]);
+  assert.equal(result.conditions.area.basis, 'exclusive_area_class');
+  result.target.supplyArea = { ...result.target.supplyArea, status: 'held', m2: null };
+  result.holds.push({ reasonCode: 'supply_area_api_mismatch', subject: 'supply_area' });
+  await db.query('update private.comparison_results set result = $2 where run_id = $1', [run.runId, json(result)]);
+  await db.query(
+    `update public.analysis_input_snapshots
+        set result_snapshot = jsonb_set(result_snapshot, '{catalog,issues}', $2::jsonb)
+      where id = $1`,
+    [run.snapshotId, json([
+      { code: 'supply_area_api_mismatch', item: 'supply_area', modelNo },
+      { code: 'sale_price_component_mismatch', item: 'sale_price', modelNo: '02' },
+      { code: 'required_options_unverified', item: 'required_options', modelNo, room: '101동 102호' },
+    ])],
+  );
+
+  await as('authenticated', owner);
+  const context = await rpc('read_upload_supplement_context', analysisId, run.runId);
+  assert.equal(context.eligible, true);
+  assert.equal(context.needsSupplement, false);
+  assert.deepEqual(context.reasonCodes, []);
+  assert.ok(context.issues.some(issue => issue.item === 'supply_area'));
+
+  await db.exec('reset role');
+  assert.deepEqual((await one('select result from private.comparison_results where run_id = $1', [run.runId])).result, result);
+  for (const basis of ['supply', null]) {
+    const legacy = structuredClone(result);
+    legacy.conditions.area = basis ? { basis, tolerancePercent: '5' } : null;
+    delete legacy.target.areaClass;
+    delete legacy.target.exclusiveAreaM2;
+    await db.exec('reset role');
+    await db.query('update private.comparison_results set result = $2 where run_id = $1', [run.runId, json(legacy)]);
+    await as('authenticated', owner);
+    const held = await rpc('read_upload_supplement_context', analysisId, run.runId);
+    assert.equal(held.needsSupplement, true);
+    assert.deepEqual(held.reasonCodes, ['supply_area_api_mismatch', 'target_supply_area_unverified']);
+  }
+});
+
+test('supplement context reports missing and conflicting schedules for the selected model, room, and price item', async () => {
+  const owner = await createUser();
+  const { analysisId } = await createNoticeWorkspace(owner);
+  const run = await finishBaseNoticeRun(owner, analysisId, { docMode: 'official' });
+  await db.exec('reset role');
+  const { schedules } = await one('select schedules from private.analysis_funding_schedule_snapshots where snapshot_id = $1', [run.snapshotId]);
+  const [sale, options] = schedules;
+  assert.equal(sale.item, 'sale_price');
+  assert.equal(options.item, 'required_options');
+  const otherModel = { ...sale, modelNo: '02', houseType: '084.0000C' };
+  const otherRoom = { ...options, room: '101동 102호' };
+  const conflictSchedule = { ...options, status: 'conflict', totalWon: null, installments: [],
+    reasons: ['payment_schedule_revision_conflict'] };
+  for (const [nextSchedules, reasons] of [
+    [[otherModel, otherRoom], ['payment_schedule_missing']],
+    [[sale, otherRoom], ['payment_schedule_missing']],
+    [[sale, conflictSchedule, otherRoom], ['payment_schedule_revision_conflict']],
+    [schedules, []],
+  ]) {
+    await db.exec('reset role');
+    await db.query('update private.analysis_funding_schedule_snapshots set schedules = $2 where snapshot_id = $1',
+      [run.snapshotId, json(nextSchedules)]);
+    await as('authenticated', owner);
+    const context = await rpc('read_upload_supplement_context', analysisId, run.runId);
+    assert.equal(context.needsSupplement, reasons.length > 0);
+    assert.deepEqual(context.reasonCodes, reasons);
+  }
+});
+
 test('official attachment hashes are recorded only from collected captures and ambiguous slots are withheld', async () => {
   const owner = await createUser();
   const { analysisId } = await createNoticeWorkspace(owner);

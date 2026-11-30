@@ -17,7 +17,7 @@ import {
 import { emptyState } from './directory-view.js';
 import { evidence } from './planning-fields.js';
 import { marketView, noticeRange, priceLabel, tradeNames } from './trade-comparison.js';
-import { priceHoldReasonTexts, priceUnitNoun } from './comparison-values.js';
+import { marketOnlyHolds, priceHoldReasonTexts, priceUnitNoun } from './comparison-values.js';
 import { complexInfoCard, priceComponentsView } from './complex-info.js';
 import { comparisonScopeView, scopeInfo } from './comparison-scope.js';
 import { evidenceChip } from './evidence-viewer.js';
@@ -197,6 +197,7 @@ function holdPanel(data) {
   const reasons = [...new Set(holds.map(h => reasonText(h.reasonCode) || subjects[h.subject] ||
     '비교에 필요한 근거 중 확인하지 못한 항목이 있습니다.'))];
   const noun = priceUnitNoun(data.noticePrice);
+  const marketOnly = marketOnlyHolds(data);
   const codes = new Set(holds.map(h => h.reasonCode));
   const needed = [];
   if (codes.has('target_area_class_unverified'))
@@ -207,6 +208,10 @@ function holdPanel(data) {
     needed.push(`같은 회차·판본에서 같은 ${noun}의 분양가와 필수 옵션을 확인할 수 있는 공고문`);
   if (codes.has('trade_link_unverified') || codes.has('comparison_evidence_unverified'))
     needed.push('거래 당시의 단지와 주택형을 연결하는 자료');
+  if (codes.has('trade_region_membership_unverified'))
+    needed.push('거래가 속한 법정동·읍·면을 확인할 수 있는 자료');
+  if (codes.has('straight_line_distance_unverified'))
+    needed.push('직선거리 계산에 필요한 단지 좌표');
   if (holds.some(h => h.subject === 'collection')) needed.push('누락된 지역·계약월의 수집 자료');
   if (codes.has('contract_period_unverified')) needed.push('양 끝 날짜가 확인된 계약 기간');
   const kept = [];
@@ -217,9 +222,13 @@ function holdPanel(data) {
   if (noticeRange(data.noticePrice)) kept.push(`근거가 확인된 ${noun} 소계`);
   if (data.target?.supplyArea?.status === 'confirmed') kept.push('확인된 공급면적(부가 정보)');
   if (data.comparables?.length) kept.push('근거가 확인된 거래 통계');
-  return `<section class="panel hold-panel"><div class="panel-title">${icon('circle-pause')}<h2>${data.completeness === 'unavailable' ? '가격 비교를 보류했습니다' : '일부 항목의 비교를 보류했습니다'}</h2></div>
+  const title = marketOnly
+    ? data.completeness === 'unavailable' ? '주변 실거래 비교를 보류했습니다' : '주변 실거래 비교를 일부 보류했습니다'
+    : data.completeness === 'unavailable' ? '가격 비교를 보류했습니다' : '일부 항목의 비교를 보류했습니다';
+  const unknownEvidence = marketOnly ? '보류된 거래·단지를 확인할 수 있는 자료' : '보류된 항목을 확인할 수 있는 수집 자료 또는 공고 근거';
+  return `<section class="panel hold-panel"><div class="panel-title">${icon('circle-pause')}<h2>${title}</h2></div>
     <div class="hold-columns"><div><h3>확인하지 못한 항목</h3><ul>${(reasons.length ? reasons : ['현재 자료로 비교에 필요한 근거를 모두 확인할 수 없습니다.']).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
-    <div><h3>다시 비교하려면</h3><ul>${(needed.length ? needed : ['보류된 항목을 확인할 수 있는 수집 자료 또는 공고 근거']).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
+    <div><h3>다시 비교하려면</h3><ul>${(needed.length ? needed : [unknownEvidence]).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
     ${kept.length ? `<div><h3>지금 확인할 수 있는 결과</h3><ul>${kept.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}</div>
     <div class="hold-actions"><button type="button" class="action secondary compact" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}비교 조건 변경</button></div></section>`;
 }
@@ -234,11 +243,23 @@ export function comparisonView(data, title, tradeKind = 'sale', samplePreset = n
   if (!data || data.contractVersion !== 'comparison/v1')
     return emptyState('circle-help', '결과를 표시할 수 없습니다.', '확인 가능한 분석 결과 형식이 필요합니다.');
   const complete = data.completeness === 'complete', partial = data.completeness === 'partial';
+  const marketOnly = marketOnlyHolds(data);
   const scope = scopeLabel(data);
   const verifiedScope = (data.appliedScope === 'priority' || scope.expanded) && scope.name !== '범위 미판정' &&
     data.regionDecision?.[data.appliedScope]?.conclusion === 'candidates_found';
-  const summary = verifiedScope && data.comparables?.length
-    ? scope.name + '에서 비교 단지 ' + data.comparables.length + '곳을 확인했습니다.'
+  const compared = verifiedScope && data.comparables?.length
+    ? scope.name + '에서 비교 단지 ' + data.comparables.length + '곳을 확인했습니다.' : '';
+  const marketChecks = [];
+  if (marketOnly && data.holds.some(hold => hold.reasonCode === 'trade_region_membership_unverified'))
+    marketChecks.push('거래의 법정동·읍·면 소속');
+  if (marketOnly && data.holds.some(hold => hold.reasonCode === 'straight_line_distance_unverified'))
+    marketChecks.push('단지의 직선거리');
+  const marketDetail = marketChecks.length
+    ? `주변 실거래 비교에서는 ${marketChecks.join('과 ')} 확인이 필요합니다.`
+    : '주변 실거래의 보류 사유는 아래에서 확인할 수 있습니다.';
+  const summary = marketOnly
+    ? `공고 가격은 확인했습니다. ${compared ? compared + ' ' : ''}${marketDetail}`
+    : compared ? compared
     : complete ? '적용한 조건으로 가격과 거래 근거를 확인했습니다.' : partial ? '확인된 값과 근거가 부족한 항목을 함께 표시합니다.' : '저장된 분석에서 확인하지 못한 항목을 살펴보세요.';
   const presetNav = samplePreset
     ? `<nav class="sample-scenario-nav" aria-label="합성 비교 예시 선택"><span class="sample-scenario-label">합성 예시</span>${sampleScenarioLinks
@@ -249,7 +270,7 @@ export function comparisonView(data, title, tradeKind = 'sale', samplePreset = n
         .join('')}</nav>`
     : '';
   const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p></div>
-    <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
+    <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : marketOnly ? '실거래 비교 보류' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
     ${presetNav}${holdPanel(data)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
   return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}">${stage}</section>`;
 }

@@ -212,8 +212,8 @@ test('a held comparison guide uses the needs-check character with the held wordi
     const guide = page.locator('.tab-guide[data-guide="comparison"]');
     await guide.waitFor();
     assert.equal(await guide.locator('img.mascot').getAttribute('data-mascot'), 'needs-check');
-    assert.match(await guide.locator('.tab-guide-detail').innerText(), /일부 비교를 보류했어요/);
-    await page.getByRole('heading', { name: '일부 항목의 비교를 보류했습니다' }).waitFor();
+    assert.match(await guide.locator('.tab-guide-detail').innerText(), /공고 가격은 확인했어요.*주변 실거래/);
+    await page.getByRole('heading', { name: '주변 실거래 비교를 일부 보류했습니다' }).waitFor();
   } finally {
     await context.close();
   }

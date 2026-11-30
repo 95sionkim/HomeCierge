@@ -2,6 +2,7 @@
 // 파일 선택·등록·비공개 저장소 업로드·보완 실행 접수·진행 상태 조회를 거쳐 새 결과로 이어진다.
 import * as api from './client.js';
 import { badge, dateText, errorText, esc, icon, reasonText, runBadge } from './display.js';
+import { confirmedNoticePrice, heldNoticeRooms } from './comparison-values.js';
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -91,6 +92,40 @@ export function unreadValueLabels(ctx) {
   return order.filter((label) => labels.has(label));
 }
 
+function unreadEvidence(ctx, comparison) {
+  const areaBasis = comparison?.conditions?.area?.basis;
+  const optionalSupply = areaBasis === 'exclusive_area_class';
+  const price = comparison?.noticePrice;
+  const priceConfirmed = confirmedNoticePrice(price);
+  const priceLabels = ['분양가', '필수 옵션', '호실 소계'];
+  const reasonCodes = new Set(ctx.reasonCodes.filter(code => {
+    const label = codeItem(code);
+    return !(optionalSupply && label === '공급면적') &&
+      !(priceConfirmed && priceLabels.includes(label));
+  }));
+  // 이전 API 응답에 사유가 빠져 있으면 같은 실행의 비교 결과에서 확인된 보류 항목만 보완한다.
+  const heldRooms = heldNoticeRooms(price);
+  if (price?.status === 'held' || heldRooms.length) {
+    const priceCodes = [...(price.reasons ?? []), ...heldRooms.flatMap(room => room.reasons ?? [])];
+    for (const code of priceCodes) {
+      if (priceLabels.includes(codeItem(code))) reasonCodes.add(code);
+    }
+    if (![...reasonCodes].some(code => priceLabels.includes(codeItem(code))))
+      reasonCodes.add('room_subtotal_unverified');
+  }
+  const supply = comparison?.target?.supplyArea;
+  if (areaBasis === 'supply' && ['held', 'unverified', 'conflict'].includes(supply?.status))
+    reasonCodes.add('target_supply_area_unverified');
+  const target = ctx.target;
+  const issues = (ctx.issues ?? []).filter(issue =>
+    reasonCodes.has(issue.code) &&
+    (!issue.modelNo || !target.modelNo || issue.modelNo === target.modelNo) &&
+    (!issue.room || !target.room || issue.room === target.room) &&
+    !(optionalSupply && issue.item === 'supply_area') &&
+    !(priceConfirmed && ['sale_price', 'required_options'].includes(issue.item)));
+  return { reasonCodes: [...reasonCodes], issues };
+}
+
 function isPdfCandidate(file, maxBytes = MAX_BYTES) {
   if (!file || typeof file.size !== 'number') return { ok: false, code: 'upload_invalid_file' };
   const name = typeof file.name === 'string' ? file.name.trim().toLowerCase() : '';
@@ -151,6 +186,7 @@ function blank() {
     loading: false,
     error: null,
     context: null,
+    comparison: null,
     selectedFile: null,
     fileError: null,
     phase: 'idle', // idle | registering | uploading | enqueuing | polling | failed | done
@@ -312,7 +348,7 @@ export function createUploadSupplementPanel({
     }
   }
 
-  function enter({ ownerId, analysisId, runId }) {
+  function enter({ ownerId, analysisId, runId, comparison = null }) {
     if (!ownerId || !analysisId || !runId) {
       reset();
       return;
@@ -325,6 +361,7 @@ export function createUploadSupplementPanel({
     s.ownerId = ownerId;
     s.analysisId = analysisId;
     s.runId = runId;
+    s.comparison = comparison;
     void loadContext();
   }
 
@@ -515,7 +552,10 @@ export function createUploadSupplementPanel({
     const ctx = s.context;
     if (!ctx || !ctx.eligible) return '';
 
-    const showForm = ctx.needsSupplement || s.phase !== 'idle';
+    const secured = documentSecuredWithUnreadValues(ctx);
+    const remaining = secured ? unreadEvidence(ctx, s.comparison) : ctx;
+    // 이전 응답의 보완 플래그는 참고용 공급면적이나 이유 없는 기록에도 켜져 있을 수 있다.
+    const showForm = (ctx.needsSupplement && (!secured || remaining.reasonCodes.length > 0)) || s.phase !== 'idle';
     const acceptedUpload = (ctx.documents ?? []).find(
       (doc) => doc.source === 'upload' && doc.status === 'accepted' && doc.originCheck === 'confirmed',
     );
@@ -524,7 +564,7 @@ export function createUploadSupplementPanel({
     const target = ctx.target ?? {};
     const busy = ['registering', 'uploading', 'enqueuing', 'polling'].includes(s.phase);
     const maxMiB = Math.round((ctx.uploadRules?.maxBytes ?? MAX_BYTES) / (1024 * 1024));
-    const reasons = [...new Set((ctx.reasonCodes ?? []).map(readableReason))];
+    const reasons = [...new Set(remaining.reasonCodes.map(readableReason))];
     const hasRetryableEnqueuedUpload = Boolean(s.pendingUpload?.uploaded && s.phase === 'failed');
 
     if (!showForm && (acceptedUpload || ctx.currentSupplement)) {
@@ -545,8 +585,8 @@ export function createUploadSupplementPanel({
         </div>
         <p class="upload-supp-lead">${
           isUploadDoc
-            ? '올려 주신 공고 PDF가 서버 공식 기록 대조와 자동 점검을 통과해 가격·면적·납부 일정에 반영되었습니다.'
-            : '업로드한 PDF와 동일한 공식 공고문이 확보되어 공식 판본의 자동 점검 결과가 가격·면적·납부 일정에 반영되었습니다.'
+            ? '올려 주신 공고 PDF를 공식 기록과 대조하고 점검에서 확인한 항목을 반영했습니다.'
+            : '업로드한 PDF와 같은 공식 공고문을 확보하고 공식 판본에서 확인한 항목을 반영했습니다.'
         }</p>
         <dl class="upload-supp-meta">
           <div><dt>출처</dt><dd>${isUploadDoc ? '사용자 업로드' : '공식 공고문 (업로드와 동일 판본)'}</dd></div>
@@ -561,9 +601,8 @@ export function createUploadSupplementPanel({
       </section>`;
     }
 
-    // 공고문은 확보했고 값만 읽지 못한 경우: 무엇을 못 읽었는지 먼저 말하고 업로드는 보조 행동으로 접어 둔다.
-    const secured = documentSecuredWithUnreadValues(ctx) && !busy && s.phase !== 'failed';
-    const unread = secured ? unreadValueLabels(ctx) : [];
+    const unread = secured ? unreadValueLabels(remaining) : [];
+    const sourceConfirmed = ctx.documents.some(doc => doc.originCheck === 'confirmed');
     const headerBadge = busy
       ? runBadge(s.activeRun?.status ?? 'running')
       : secured
@@ -572,8 +611,10 @@ export function createUploadSupplementPanel({
     const lead = secured
       ? unread.length
         ? `공고문은 확보했지만 다음 값을 읽지 못했습니다: ${unread.join(', ')}. 아래 사유는 공식 공고문을 자동 점검한 결과입니다.`
-        : '공고문은 확보했지만 일부 값을 읽지 못했습니다. 아래 사유는 공식 공고문을 자동 점검한 결과입니다.'
-      : '공식 모집공고문을 자동으로 확보하지 못했거나 문서 판본을 확인하지 못해 일부 항목이 보류되었습니다. 같은 공고·회차의 공식 PDF를 올리면 서버가 대조한 뒤 다시 점검합니다.';
+        : '공식 공고문을 확보했습니다. 이 실행의 문서와 점검 상태를 아래에서 확인할 수 있습니다.'
+      : sourceConfirmed
+        ? '출처를 확인한 문서가 있습니다. 공고에 적용할 판본이나 첨부를 추가로 확인해야 합니다. 같은 공고·회차의 공식 PDF를 올리면 서버가 대조한 뒤 다시 점검합니다.'
+        : '이 실행에서 공식 모집공고문의 확보를 확인하지 못했습니다. 같은 공고·회차의 공식 PDF를 올리면 서버가 대조한 뒤 다시 점검합니다.';
 
     return `<section class="panel upload-supp-panel${secured ? ' is-secured' : ''}" aria-labelledby="upload-supp-title" data-upload-supp-phase="${esc(s.phase)}" data-upload-supp-mode="${secured ? 'values-unread' : 'supplement'}">
       <div class="upload-supp-head">
@@ -583,12 +624,10 @@ export function createUploadSupplementPanel({
       <p class="upload-supp-lead">${esc(lead)}</p>
 
       <div class="upload-supp-grid">
-        <div class="upload-supp-box">
+        ${reasons.length ? `<div class="upload-supp-box">
           <h3>${secured ? '읽지 못한 이유' : '확보 실패·보류 사유'}</h3>
-          <ul>${(reasons.length ? reasons : ['공식 공고문 PDF 근거가 확인되지 않아 가격·면적·납부 일정이 보류되었습니다.'])
-            .map((text) => `<li>${esc(text)}</li>`)
-            .join('')}</ul>
-        </div>
+          <ul>${reasons.map((text) => `<li>${esc(text)}</li>`).join('')}</ul>
+        </div>` : ''}
         <div class="upload-supp-box">
           <h3>대상 공고·회차</h3>
           <dl class="upload-supp-dl">
@@ -603,7 +642,7 @@ export function createUploadSupplementPanel({
 
       ${renderDocumentsSummary(ctx)}
 
-      ${secured ? `<details class="upload-supp-alt"${s.selectedFile || s.fileError || s.submitError || s.pendingUpload ? ' open' : ''}><summary>${icon('file-text')}다른 판본의 공고 PDF로 다시 점검하기${icon('chevron-down')}</summary>
+      ${secured ? `<details class="upload-supp-alt"${s.phase !== 'idle' || s.selectedFile || s.fileError || s.submitError || s.pendingUpload ? ' open' : ''}><summary>${icon('file-text')}다른 판본의 공고 PDF로 다시 점검하기${icon('chevron-down')}</summary>
       <p class="upload-supp-hint">공식 공고문은 이미 확보되어 같은 파일을 다시 올려도 결과가 바뀌지 않습니다. 정정공고 등 같은 공고·회차의 다른 공식 판본이 있을 때만 올리세요.</p>` : ''}
       <div class="upload-supp-rules" role="note">
         ${icon('info')}
