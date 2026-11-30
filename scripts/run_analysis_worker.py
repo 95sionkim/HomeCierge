@@ -13,7 +13,7 @@ from compare_trades import ALLOWED_CONDITION_KEYS, MAX_COMPARABLES, compare_snap
 from ingestion_pages import loads_source_json
 from ingestion_trades import TRADE_KINDS
 from notice_run_capture import (
-    LIMITS as NOTICE_LIMITS, CaptureStopped, NoticeRunFailure, NoticeTransports,
+    LIMITS as NOTICE_LIMITS, MAX_EVIDENCE_CACHE_BYTES, CaptureStopped, NoticeRunFailure, NoticeTransports,
     NoticeWorkerConfigurationError, execute_upload_supplement_lease, live_notice_transports,
     prepare_notice_comparison,
 )
@@ -309,7 +309,7 @@ def execute_notice_lease(client, lease, selection, lease_seconds, transports, *,
     def read_cache(region_code, complex_keys):
         return client.post('read_auto_evidence_cache', {
             **lease, 'p_region_code': region_code, 'p_complex_keys': complex_keys,
-        })
+        }, limit=MAX_EVIDENCE_CACHE_BYTES)
 
     def upsert_cache(region_record, entries):
         return client.post('upsert_auto_evidence_cache', {

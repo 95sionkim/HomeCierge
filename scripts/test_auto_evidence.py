@@ -37,7 +37,7 @@ from notice_run_capture import NoticeTransports
 from replay_ingestion import ingest
 from run_analysis_worker import run_once
 from test_notice_pdf_acquisition import DETAIL, PDF, attachment, html_ok, page, pdf_ok
-from worker_rpc import WorkerRpc
+from worker_rpc import WorkerRpc, WorkerRpcResponseTooLarge
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -756,7 +756,7 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
         cls.fixture = json.loads(SYNTHETIC_FIXTURE.read_text(encoding='utf-8'))
         cls.catalog = LegalRegionCatalog.from_mois_tsv_text(cls.fixture['regionTsv'])
 
-    def _run_worker_flow(self, kind: str):
+    def _run_worker_flow(self, kind: str, *, cache_read=None):
         api_fetch, kakao_fetch, _, _, kakao_calls = make_synthetic_harness(self.fixture)
         req = self.fixture['request']
         target = req['target']
@@ -806,6 +806,8 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
                 return {'applyhomeApt': True, 'applyhomeRemainder': True, 'moisRegions': True,
                         'kakaoRuntime': True, 'kakaoStorage': False}
             if name == 'read_auto_evidence_cache':
+                if cache_read is not None:
+                    return cache_read(name, params, **kwargs)
                 return {'region': None, 'applyhome': {}, 'kakao': {}}
             if name == 'upsert_auto_evidence_cache':
                 stored['cache'] = params
@@ -872,6 +874,27 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
         )
         outcome = run_once(client, notice=transports)
         return outcome, events, stored, snap_id, kakao_calls
+
+    def test_worker_reads_large_locality_cache_or_rebuilds_oversized_cache(self):
+        # 합성 법정동 100개를 보태 구 단위 캐시가 짧은 RPC 응답의 기본 한도를 넘도록 한다.
+        extra = ''.join(f'91290{n:03}00\t경기도 합성과천시 합성{n}동\t존재\n' for n in range(140, 240))
+        catalog = LegalRegionCatalog.from_mois_tsv_text(self.fixture['regionTsv'] + extra)
+        cached = {'region': catalog.to_cache_record('91290', OBSERVED_AT), 'applyhome': {}, 'kakao': {}}
+        payload = json.dumps(cached, ensure_ascii=False).encode()
+        self.assertGreater(len(payload), 16 * 1024)
+        opener = Mock()
+        opener.open.side_effect = lambda *args, **kwargs: io.BytesIO(payload)
+        cache_rpc = WorkerRpc({'SUPABASE_URL': 'http://localhost:54321',
+                               'SUPABASE_WORKER_KEY': 'sb_secret_synthetic'}, opener=opener)
+        for kind in ('notice', 'upload_supplement'):
+            for read, cache_hits in ((cache_rpc.post, 1), (Mock(side_effect=WorkerRpcResponseTooLarge()), 0)):
+                with self.subTest(kind=kind, cache_hits=cache_hits):
+                    outcome, _, stored, _, _ = self._run_worker_flow(kind, cache_read=read)
+                    self.assertEqual(outcome['status'], 'finished')
+                    metadata = stored['finish']['p_evidence_metadata']
+                    self.assertEqual(metadata['cacheHits']['regions'], cache_hits)
+                    self.assertEqual(metadata['calls']['regions'], 1 - cache_hits)
+                    self.assertEqual(stored['finish']['p_comparison']['appliedScope'], 'priority')
 
     def test_worker_notice_upload_supplement_and_snapshot_recalculation_reuse(self):
         """공고 실행·업로드 보완 실행이 자동 근거를 원자 저장하고, 이후 스냅샷 재계산은 외부 조회 없이 저장 근거를 재사용한다."""
