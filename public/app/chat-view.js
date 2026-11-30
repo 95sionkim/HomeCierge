@@ -696,7 +696,7 @@ function renderChatRecommendations(reply, s) {
 function renderAgentReplyMarkup(reply, s) {
   if (!reply || typeof reply !== 'object') return '';
   if (reply.status === 'queued' || reply.status === 'leased') {
-    return `<div class="chat-agent-pending" data-agent-reply="${esc(reply.status)}" data-reply-id="${esc(reply.id)}" role="status">
+    return `<div class="chat-agent-pending" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="${esc(reply.status)}" data-reply-id="${esc(reply.id)}" role="status">
       ${icon('loader-circle', 'spin')}
       <span>AI 응답 작성 중</span>
       <code class="chat-agent-model">${esc(reply.model)}</code>
@@ -718,7 +718,7 @@ function renderAgentReplyMarkup(reply, s) {
       </div>`
     : '';
 
-  return `<article class="chat-agent-card" data-agent-reply="answered" data-reply-id="${esc(reply.id)}" aria-label="AI 응답">
+  return `<article class="chat-agent-card" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="answered" data-reply-id="${esc(reply.id)}" aria-label="AI 응답">
     <header class="chat-agent-meta">
       <div class="chat-agent-title-group">
         <span class="chat-agent-badge">AI 응답</span>
@@ -770,7 +770,7 @@ function timelineItemMarkup(item, awaitingReply = false) {
       m.content.startsWith('공고명이나 10자리 공고번호를 입력하시면 게시된 청약홈 공유 색인에서')
       ? '지역과 분양가 예산을 알려 주면 조건에 맞는 공고를 찾아볼 수 있습니다. 공고명이나 번호로도 찾을 수 있습니다.'
       : m.content;
-    return `<article class="chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-assistant'}">
+    return `<article class="chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-assistant'}" data-chat-item="message:${esc(m.id)}">
       <header class="chat-bubble-meta">
         <strong>${isUser ? '나' : 'HomeCierge'}</strong>
         <time datetime="${esc(m.createdAt)}">${esc(formatStamp(m.createdAt, true))}</time>
@@ -785,7 +785,7 @@ function timelineItemMarkup(item, awaitingReply = false) {
     a.edition ? `공고일 ${dateText(a.edition)}` : null,
     a.houseType ? analysisAreaLine(a) : a.modelNo ? `모델 ${a.modelNo}` : null,
   ].filter(Boolean);
-  return `<article class="chat-analysis-card" aria-label="연결된 분석">
+  return `<article class="chat-analysis-card" data-chat-item="analysis:${esc(a.analysisId)}" aria-label="연결된 분석">
     <div class="chat-analysis-top">
       <div>
         <span class="chat-analysis-eyebrow">${icon('building-2')}연결된 분석</span>
@@ -940,6 +940,79 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   let lookupController = null;
   let decisionController = null;
   let pollTimer = null;
+  let renderedTimeline = null;
+  let followedTurn = null;
+
+  function stopFollowingOnScroll() {
+    if (!followedTurn || renderedTimeline?.state !== s) return;
+    const { element, scrollTop } = renderedTimeline;
+    if (!element.isConnected) return;
+    const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight);
+    if (Math.abs(element.scrollTop - Math.min(scrollTop, maxScroll)) > 1) followedTurn = null;
+  }
+
+  root.addEventListener('scroll', (event) => {
+    if (event.target === renderedTimeline?.element) stopFollowingOnScroll();
+  }, true);
+
+  function captureTimeline() {
+    if (renderedTimeline?.state !== s || !renderedTimeline.element.isConnected) return null;
+    stopFollowingOnScroll();
+    const { element } = renderedTimeline;
+    const top = element.getBoundingClientRect().top;
+    const item = [...element.children].find((child) => child.dataset.chatItem && child.getBoundingClientRect().bottom > top);
+    return {
+      state: s,
+      scrollTop: element.scrollTop,
+      anchor: item?.dataset.chatItem,
+      offset: item ? item.getBoundingClientRect().top - top : 0,
+    };
+  }
+
+  function restoreTimeline(snapshot) {
+    const element = root.querySelector('#chat-timeline');
+    if (!element) {
+      renderedTimeline = null;
+      return;
+    }
+    const itemFor = (key) => key && element.querySelector(`[data-chat-item="${CSS.escape(key)}"]`);
+    const top = element.getBoundingClientRect().top;
+    if (snapshot?.state === s) {
+      const anchor = itemFor(snapshot.anchor);
+      if (anchor) element.scrollTop += anchor.getBoundingClientRect().top - top - snapshot.offset;
+      else element.scrollTop = snapshot.scrollTop;
+    } else {
+      // 새로 열면 저장된 최신 질문부터 본다. 다른 채팅의 위치나 추적 상태를 가져오지 않는다.
+      const userIndex = s.messages.findLastIndex((message) => message.role === 'user');
+      const assistant = s.messages[userIndex + 1];
+      followedTurn = userIndex < 0 ? null : {
+        userId: s.messages[userIndex].id,
+        assistantId: assistant?.role === 'assistant' ? assistant.id : null,
+        shown: false,
+      };
+    }
+    if (followedTurn?.userId) {
+      const question = itemFor('message:' + followedTurn.userId);
+      const reply = s.messages.find((message) => message.id === followedTurn.userId)?.agentReply;
+      const pending = reply?.status === 'queued' || reply?.status === 'leased' ||
+        (followedTurn.loadingRecommendations && !reply?.recommendations);
+      if (question && (!followedTurn.shown || !pending)) {
+        const answer = (reply && itemFor('reply:' + reply.id)) ||
+          (followedTurn.assistantId && itemFor('message:' + followedTurn.assistantId));
+        const questionTop = question.getBoundingClientRect().top;
+        const answerRect = answer?.getBoundingClientRect();
+        const firstCardTitle = answer?.querySelector('.home-recommendation h3');
+        // 첫 공고 제목을 보이게 하는 데 필요한 만큼만 이동해 질문과 답변을 최대한 함께 표시한다.
+        const introBottom = firstCardTitle ? firstCardTitle.getBoundingClientRect().bottom + 8 :
+          answerRect ? answerRect.top + Math.min(answerRect.height, 160, element.clientHeight / 2) : questionTop;
+        const revealTop = Math.max(questionTop, introBottom - element.clientHeight);
+        element.scrollTop += revealTop - top;
+        followedTurn.shown = true;
+      }
+      if (!pending) followedTurn = null;
+    }
+    renderedTimeline = { element, state: s, scrollTop: element.scrollTop };
+  }
 
   function syncKeyboardViewport() {
     const viewport = window.visualViewport;
@@ -999,6 +1072,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     ++generation;
     abortAll();
     s = initialState();
+    followedTurn = null;
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -1351,6 +1425,9 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     s.sendingMessage = true;
     s.messageError = '';
     s.pendingMessageKey ??= crypto.randomUUID();
+    const follow = { userId: null, assistantId: null, shown: false };
+    followedTurn = follow;
+    if (renderedTimeline?.state === s) renderedTimeline.scrollTop = renderedTimeline.element.scrollTop;
     render();
     try {
       const reply = await api.sendChatMessage(s.chat.chatId, {
@@ -1370,6 +1447,10 @@ export function createChatView({ root, render, announce, user, navigate, openAut
         : null;
       appendUnique(userMsg);
       appendUnique(reply.assistantMessage);
+      follow.userId = userMsg?.id ?? null;
+      follow.assistantId = reply.assistantMessage?.id ?? null;
+      follow.loadingRecommendations = userMsg?.agentReply?.status === 'answered' &&
+        userMsg.agentReply.intent === 'recommendations' && !userMsg.agentReply.recommendations;
       if (reply.assistantMessage?.createdAt) {
         s.chat = { ...s.chat, lastActivityAt: reply.assistantMessage.createdAt, messageCount: s.messages.length };
       }
@@ -1379,12 +1460,15 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       onChatsChanged?.();
       announce('응답을 기록했습니다.');
       render();
-      if (userMsg?.agentReply?.status === 'answered' && userMsg.agentReply.intent === 'recommendations' &&
-        !userMsg.agentReply.recommendations) void loadChatDetail(s.chat.chatId, { silent: true });
-      else scheduleAgentPoll();
+      if (follow.loadingRecommendations) {
+        void loadChatDetail(s.chat.chatId, { silent: true }).finally(() => {
+          if (followedTurn === follow) followedTurn = null;
+        });
+      } else scheduleAgentPoll();
     } catch (error) {
       if (token !== generation || user()?.id !== ownerId) return;
       s.sendingMessage = false;
+      if (followedTurn === follow) followedTurn = null;
       if (error?.code !== 'backend_unavailable') s.pendingMessageKey = null;
       s.messageError = errorText(error);
       render();
@@ -1439,6 +1523,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     ++generation;
     abortAll();
     s = initialState();
+    followedTurn = null;
     s.routeKind = kind;
     s.chatId = chatId;
     s.lookupChatId = linkedLookup?.chatId ?? null;
@@ -1641,6 +1726,8 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   });
 
   return {
+    captureTimeline,
+    restoreTimeline,
     enter,
     reset,
     refresh() {

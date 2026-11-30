@@ -17,6 +17,13 @@ const AS_OF = '2026-11-22';
 const OBSERVED_AT = '2026-11-22T00:17:00+09:00';
 const PUB_WINDOW = { start: '2026-09-24', end: '2026-11-22' };
 const RECOMMEND_QUERY = '성동구에서 분양가 7억 5천만 원 이하인 접수 중 청약 찾아줘';
+const BROAD_QUERY = '서울과 경기도에서 분양가 7억 5천만 원 이하인 접수 중 청약 찾아줘';
+const SEOUL_FOLLOW_UP = '서울만 다시 보여줘';
+const SEOUL_INTRO = [
+  '서울만 남겨서 다시 살펴봤어요. 앞에서 비교했던 경기 지역을 빼고, 같은 분양가 예산과 같은 전용면적 범위를 적용했어요. 현재 접수 중이라고 확인된 서울 공고는 한 곳입니다.',
+  '아래에서 같은 단지의 주택형별 최고분양가를 비교할 수 있어요. 가격은 발코니 확장비와 선택 옵션을 제외한 금액이에요. 접수일은 청약홈에서 확인한 일정을 함께 표시해 두었어요.',
+  '관심 있는 공고라면 먼저 접수 기간을 확인하고 주택형을 골라 보세요. 주택형을 선택한 뒤에는 공고문과 주변 실거래의 근거를 분석 화면에서 더 자세히 확인할 수 있어요.',
+].join('\n');
 const CONFIGURED_PROFILE = {
   contractVersion: 'shared-profile/v1', revision: 2, updatedAt: '2026-11-21T09:00:00Z', destination: null,
   conditions: { region_codes: ['11200'], sale_price_budget_max_won: '750000000',
@@ -222,7 +229,7 @@ function createInMemoryStore() {
           }
           const userMessage = { id: randomUUID(), role: 'user', content: op.message, createdAt: nextIso() };
           const assistantMessage = { id: randomUUID(), role: 'assistant', content: assistantReplyFor(op), createdAt: nextIso() };
-          if (op.message === RECOMMEND_QUERY) {
+          if ([RECOMMEND_QUERY, BROAD_QUERY, SEOUL_FOLLOW_UP].includes(op.message)) {
             userMessage.agentReply = {
               id: randomUUID(), status: 'queued', model: 'gpt-6.2-sol',
               assistantMessageId: assistantMessage.id, answer: null, citations: [], completedAt: null,
@@ -304,13 +311,31 @@ function createInMemoryStore() {
     setRecommendationIndexAvailable(available) {
       recommendationIndexAvailable = available;
     },
+    addTimelineNotices() {
+      const base = index.notices.find(notice => notice.title === '합성 가람 아파트');
+      const additional = Array.from({ length: 9 }, (_, i) => {
+        const id = String(9900000200 + i);
+        return { ...base, houseManageNo: id, noticeNo: id, regionCode: '41135', title: `합성 경기 단지 ${i + 1}` };
+      });
+      index.regionCodes.push('41135');
+      index.regionNames['41135'] = '경기도 성남시 분당구';
+      index.notices.push(...additional);
+      return () => {
+        index.notices.splice(-additional.length);
+        index.regionCodes.pop();
+        delete index.regionNames['41135'];
+      };
+    },
     settleRecommendations(chatId) {
       for (const message of messages.get(chatId) ?? []) {
         if (message.agentReply?.status !== 'queued') continue;
+        const regions = message.content === BROAD_QUERY ? ['11', '41'] :
+          message.content === SEOUL_FOLLOW_UP ? ['11'] : ['11200'];
         Object.assign(message.agentReply, {
-          status: 'answered', intent: 'recommendations', answer: '조건에 맞는 접수 중 청약 공고를 확인해 볼게요.',
+          status: 'answered', intent: 'recommendations',
+          answer: message.content === SEOUL_FOLLOW_UP ? SEOUL_INTRO : '조건에 맞는 접수 중 청약 공고를 확인해 볼게요.',
           recommendationConditions: {
-            regionCodes: ['11200'], salePriceBudgetMaxWon: '750000000',
+            regionCodes: regions, salePriceBudgetMaxWon: '750000000',
             exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 84 }, applicationStatuses: ['open'],
           },
           completedAt: nextIso(),
@@ -536,6 +561,104 @@ test('a first home message yields read-only recommendations in its saved chat an
     await context.close();
   }
 });
+
+for (const width of [1440, 390]) {
+  test(`a follow-up reveals the new recommendation and polling preserves the reader's position at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 844 } });
+    const removeNotices = store.addTimelineNotices();
+    try {
+      await attachAuthAdapter(context, OWNER_A);
+      await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      await page.goto(origin + '/#home');
+
+      const homeInput = page.locator('#chat-home-input');
+      await homeInput.fill(BROAD_QUERY);
+      await homeInput.press('Enter');
+      await page.waitForFunction(() => location.hash.startsWith('#chat/'));
+      const chatUrl = page.url();
+      const chatId = new URL(chatUrl).hash.slice('#chat/'.length);
+      const timeline = page.getByRole('region', { name: '채팅 기록' });
+      const questions = timeline.locator('.chat-bubble-user');
+      const pending = timeline.getByText('AI 응답 작성 중');
+      const lists = timeline.getByRole('region', { name: '추천 청약' });
+      const input = page.getByRole('textbox', { name: '채팅 메시지 입력' });
+      const insideTimeline = locator => locator.evaluate(node => {
+        const item = node.getBoundingClientRect();
+        const viewport = node.closest('#chat-timeline').getBoundingClientRect();
+        return item.top >= Math.max(viewport.top, 0) - 1 && item.bottom <= Math.min(viewport.bottom, innerHeight) + 1;
+      });
+
+      await pending.waitFor();
+      store.settleRecommendations(chatId);
+      const broadCards = lists.first().getByRole('article');
+      await broadCards.nth(9).waitFor();
+      assert.equal(await broadCards.count(), 10);
+      assert.equal(await insideTimeline(questions.first().locator('.chat-bubble-body')), true);
+      assert.equal(await insideTimeline(broadCards.first().locator('h3')), true);
+      assert.equal(await insideTimeline(broadCards.last().locator('h3')), false);
+
+      await input.fill(SEOUL_FOLLOW_UP);
+      await input.press('Enter');
+      await pending.waitFor();
+      assert.equal(await insideTimeline(questions.nth(1)), true);
+      assert.equal(await insideTimeline(pending), true);
+      store.settleRecommendations(chatId);
+
+      const seoulCards = lists.nth(1).getByRole('article');
+      await seoulCards.first().getByText('서울특별시 성동구 · 신규 분양').waitFor();
+      assert.equal(await seoulCards.count(), 1);
+      assert.equal(await insideTimeline(seoulCards.first().locator('h3')), true);
+      assert.equal(await insideTimeline(questions.first()), false);
+      if (width === 1440) {
+        assert.equal(await insideTimeline(questions.nth(1).locator('.chat-bubble-body')), true);
+        assert.equal(await insideTimeline(timeline.locator('.chat-agent-card').nth(1).locator('.chat-bubble-body')), true);
+      }
+
+      await input.fill(SEOUL_FOLLOW_UP);
+      await input.press('Enter');
+      await pending.waitFor();
+      assert.equal(await insideTimeline(questions.nth(2)), true);
+      await timeline.hover();
+      await page.mouse.wheel(0, -20000);
+      await page.waitForFunction(() => document.querySelector('#chat-timeline').scrollTop === 0);
+      await page.mouse.wheel(0, 120);
+      await page.waitForFunction(() => {
+        const { scrollTop } = document.querySelector('#chat-timeline');
+        return scrollTop >= 100 && scrollTop < 200;
+      });
+      const earlierCardTitle = broadCards.first().locator('h3');
+      assert.equal(await insideTimeline(earlierCardTitle), true);
+      const earlierCardOffset = await earlierCardTitle.evaluate(node =>
+        node.getBoundingClientRect().top - node.closest('#chat-timeline').getBoundingClientRect().top);
+      store.settleRecommendations(chatId);
+      const newest = lists.nth(2).getByRole('article', { name: '합성 가람 아파트' });
+      await newest.waitFor();
+      assert.equal(await insideTimeline(earlierCardTitle), true);
+      assert.equal(await insideTimeline(newest.locator('h3')), false);
+      assert.equal(await earlierCardTitle.evaluate(node =>
+        node.getBoundingClientRect().top - node.closest('#chat-timeline').getBoundingClientRect().top), earlierCardOffset);
+
+      // 재진입 시 이전 읽기 위치를 상속하지 않는다.
+      await page.goto(origin + '/#home');
+      await page.locator('[data-chat-home="new-chat"]').first().click();
+      await input.waitFor();
+      assert.equal(await questions.count(), 0);
+      assert.equal(await timeline.evaluate(node => node.scrollTop), 0);
+      await page.goto(chatUrl);
+      await newest.waitFor();
+      assert.equal(await insideTimeline(newest.locator('h3')), true);
+
+      await page.evaluate(next => window.__setSyntheticUser(next), OWNER_B);
+      await page.waitForFunction(() => location.hash === '#home');
+      assert.equal(await timeline.count(), 0);
+    } finally {
+      removeNotices();
+      await context.close();
+    }
+  });
+}
 
 test('the first profile prompt appears once for missing settings after confirmed profile lookup', async () => {
   const context = await browser.newContext();
