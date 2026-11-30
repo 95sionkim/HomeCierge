@@ -33,7 +33,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.work = {'conditions': {'ingestion_target': dict(self.target, noticeSource='applyhome_apt'),
                                     'comparison': {'modelNo': '01', 'room': '101동 101호'}},
                      'evidence': None, 'ingestion': None, 'selectionBindingIssue': None,
-                     'useSyntheticFixture': False, 'noticeCapture': {'asOf': '2026-11-10',
+                     'useSyntheticFixture': False, 'noticeCapture': {'tradeKinds': ['sale'], 'asOf': '2026-11-10',
                                                                       'requestRegionCodes': ['99999'],
                                                                       'allowOfficialPdf': False}}
         self.job = {'runId': str(uuid4()), 'generation': 1, 'leaseToken': str(uuid4()), 'input': self.selection}
@@ -147,12 +147,12 @@ class NoticeAnalysisWorkerTests(TestCase):
         finish, = self.calls('finish_analysis_comparison')
         self.assertEqual(finish['p_input'], {'noticeSource': 'applyhome_apt', 'target': self.target,
                                              'asOf': '2026-11-10', 'requestRegionCodes': ['99999'],
-                                             'tradeKinds': ['sale', 'presale_right', 'occupancy_right'], 'pageSize': 100})
+                                             'tradeKinds': ['sale'], 'pageSize': 100})
         expected_filter = {'cond[HOUSE_MANAGE_NO::EQ]': '9900000001', 'cond[PBLANC_NO::EQ]': '9900000042'}
         calls = self.calls('api')
         self.assertEqual(calls[:2], [('applyhome_apt', expected_filter, 1, 100),
                                      ('applyhome_apt_model', expected_filter, 1, 100)])
-        self.assertEqual(len(calls), 28)
+        self.assertEqual([source for source, *_ in calls[2:]], ['apt_trade'] * 13)
         self.assertEqual([scope['DEAL_YMD'] for source, scope, _, _ in calls[2:] if source == 'apt_trade'],
                          ['202511', '202512', *['2026%02d' % n for n in range(1, 12)]])
         self.assertTrue(all(scope['LAWD_CD'] == '99999' for _, scope, _, _ in calls[2:]))
@@ -163,7 +163,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.assertEqual(comparison['regionDecision'], {'priority': None, 'expansion': None, 'reasonCode': None})
         self.assertEqual(self.calls('pdf'), [])
         self.assertNotIn('synthetic raw API marker', json.dumps(finish))
-        self.assertGreater(self.seconds, 5)
+        self.assertGreaterEqual(self.seconds, (len(calls) - 1) * 0.2)
 
     def test_official_pdf_is_checked_only_when_allowed_and_raw_bytes_are_discarded(self):
         self.work['noticeCapture']['allowOfficialPdf'] = True
@@ -232,11 +232,21 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.assertEqual([source for source, *_ in self.calls('api')], ['applyhome_apt', 'applyhome_apt_model'])
         self.assertNotIn('synthetic private error payload', json.dumps(self.events))
 
+    def test_pinned_legacy_request_retries_with_original_kinds_and_invalid_pin_never_fetches(self):
+        self.work['noticeCapture']['tradeKinds'] = ['sale', 'presale_right', 'occupancy_right']
+        self.assertEqual(self.run_job(), self.finished)
+        self.assertIn('apt_rights', [source for source, *_ in self.calls('api')])
+        self.events.clear()
+        self.work['noticeCapture']['tradeKinds'] = ['occupancy_right']
+        self.run_job()
+        self.assert_failed('notice_selection_unverified')
+        self.assertEqual(self.calls('api'), [])
+
     def test_trade_feed_business_error_is_preserved_as_failed_coverage(self):
-        self.business_error = 'apt_rights'
+        self.business_error = 'apt_trade'
         self.assertEqual(self.run_job(), self.finished)
         finish, = self.calls('finish_analysis_comparison')
-        captures = [batch['record'] for batch in finish['p_result']['tradeBatches'] if batch['record']['source'] == 'apt_rights']
+        captures = [batch['record'] for batch in finish['p_result']['tradeBatches'] if batch['record']['source'] == 'apt_trade']
         self.assertEqual(len(captures), 13)
         self.assertTrue(all((record['status'], record['error']['code']) == ('failed', 'upstream_business_error')
                             for record in captures))
@@ -389,7 +399,7 @@ class NoticeAnalysisWorkerTests(TestCase):
             'saveRetryReasons': ['statement_timeout', 'http_503'],
         })
         # 외부 API·PDF 수집은 한 번만 수행하고 같은 수집본으로 저장 RPC만 3회(최초 1회 + 재시도 2회) 호출한다.
-        self.assertEqual(len(self.calls('api')), 28)
+        self.assertEqual(len(self.calls('api')), 15)
         self.assertEqual(self.calls('pdf'), [DETAIL, self.attachment])
         finishes = self.calls('finish_notice_with_funding')
         self.assertEqual(len(finishes), 3)
@@ -410,7 +420,7 @@ class NoticeAnalysisWorkerTests(TestCase):
             'leaseActive': False,
         }
         self.assertEqual(self.run_job(), self.finished)
-        self.assertEqual(len(self.calls('api')), 28)
+        self.assertEqual(len(self.calls('api')), 15)
         self.assertEqual(len(self.calls('finish_analysis_comparison')), 1)
         self.assertEqual(len(self.calls('read_analysis_run_status')), 1)
         self.assertEqual(self.calls('fail_notice_analysis_run'), [])

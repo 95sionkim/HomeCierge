@@ -166,6 +166,7 @@ export function createBackend(config: BackendConfig): Backend {
         }
       }
       if (error?.code === 'PT404') throw new ApiError('run_not_found');
+      if (error?.code === 'PT409' && error.message === 'analysis_snapshot_sale_unavailable') throw new ApiError('snapshot_sale_unavailable');
       if (error?.code === 'PT409') throw new ApiError('run_conflict');
       if (error?.code === '22023') throw new ApiError('invalid_run_input');
       if (operation.action === 'enqueue' && error?.code === 'PT429') throw new ApiError('run_rate_limited');

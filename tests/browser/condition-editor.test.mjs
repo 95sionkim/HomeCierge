@@ -366,3 +366,43 @@ test('active manual replacement excludes base slots from other dropdowns and cha
     await ctx.close();
   }
 });
+
+test('collected sale results show only sales in the market, scope and condition editor, while saved mixed results keep their tabs', async () => {
+  const ctx = await browser.newContext();
+  try {
+    const page = await ctx.newPage();
+    await page.goto(origin);
+    const historic = pooledComparison();
+    historic.dataOrigin = 'collected'; // 운영 결과 계약을 재현하는 합성 자료
+    const result = structuredClone(historic);
+    result.conditions.tradeKinds = ['sale'];
+    result.tradeKinds = { sale: historic.tradeKinds.sale };
+    result.comparables = historic.comparables.filter(row => row.tradeStats.sale);
+    result.collections = historic.collections.filter(row => row.source === 'apt_trade');
+    const views = await page.evaluate(async ({ result, historic, bounds }) => {
+      const { marketView } = await import('/app/trade-comparison.js');
+      const { comparisonScopeView } = await import('/app/comparison-scope.js');
+      const { createConditionEditor } = await import('/app/condition-editor.js');
+      const el = document.createElement('section');
+      const dialog = document.body.appendChild(document.createElement('dialog'));
+      const editor = createConditionEditor({ dialog, announce() {}, onSubmit() {} });
+      editor.open({ comparison: result, bounds: { ...bounds, tradeKinds: ['sale'] } });
+      const conditionText = dialog.innerText;
+      editor.close();
+      el.innerHTML = marketView(result, 'occupancy_right') + comparisonScopeView(result);
+      const current = el.textContent;
+      const kinds = [...el.querySelectorAll('[data-kind-verdict]')].map(row => row.dataset.kindVerdict);
+      el.innerHTML = marketView(historic, 'presale_right');
+      const oldTabs = [...el.querySelectorAll('[data-trade-kind]')].map(row => row.dataset.tradeKind);
+      result.conditions.tradeKinds = [];
+      result.tradeKinds = {};
+      return { conditionText, current, kinds, oldTabs, held: comparisonScopeView(result) };
+    }, { result, historic, bounds });
+    assert.match(views.conditionText, /아파트 매매/);
+    assert.doesNotMatch(views.conditionText + views.current + views.held, /분양권|입주권/);
+    assert.deepEqual(views.kinds, ['sale']);
+    assert.deepEqual(views.oldTabs, ['sale', 'presale_right', 'occupancy_right']);
+  } finally {
+    await ctx.close();
+  }
+});

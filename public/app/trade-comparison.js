@@ -73,7 +73,7 @@ function rowsFor(candidates, kind, role, isAreaClass) {
 export function marketView(data, kind) {
   const criterion = comparisonAreaCriterion(data);
   const isAreaClass = criterion.basis === 'exclusive_area_class';
-  const configured = Array.isArray(data.conditions?.tradeKinds) ? data.conditions.tradeKinds : Object.keys(tradeNames);
+  const configured = Array.isArray(data.conditions?.tradeKinds) ? data.conditions.tradeKinds : Object.keys(data.tradeKinds ?? {});
   const kinds = Object.keys(tradeNames).filter(key => configured.includes(key));
   const active = kinds.includes(kind) ? kind : kinds[0];
   const rows = rowsFor(data.comparables, active, 'comparable', isAreaClass);

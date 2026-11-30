@@ -103,19 +103,20 @@ const deleteData = (scope, receiptId, targetId = undefined) => (
     : rpc('delete_personal_data', scope, receiptId, targetId)
 );
 
-function runCompare(ingestion, selection, evidence = fixtureEvidence, comparisonPeriod = null) {
+function runCompare(ingestion, selection, evidence = fixtureEvidence, comparisonPeriod = null,
+  conditions = ingestion.dataOrigin === 'collected' ? { tradeKinds: ['sale'] } : null) {
   const python = `
 import json, sys
 sys.path.insert(0, 'scripts')
 from compare_trades import compare_snapshot
 
-ingestion, selection, evidence, period = json.load(sys.stdin)
-print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_period=period), ensure_ascii=False))
+ingestion, selection, evidence, period, conditions = json.load(sys.stdin)
+print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_period=period, comparison_conditions=conditions), ensure_ascii=False))
 `;
   return JSON.parse(execFileSync('python3', ['-B', '-c', python], {
     cwd: root,
     encoding: 'utf8',
-    input: JSON.stringify([ingestion, selection, evidence, comparisonPeriod]),
+    input: JSON.stringify([ingestion, selection, evidence, comparisonPeriod, conditions]),
   }));
 }
 
@@ -396,7 +397,7 @@ async function approveAndFinishPeriodTurn(userId, analysisId, baseRunId, {
       work.ingestion,
       work.conditions.comparison ?? { modelNo },
       work.evidence,
-      work.comparisonPeriod,
+      work.comparisonPeriod, work.comparisonConditions,
     );
     await rpc('finish_analysis_comparison', job.runId, job.generation, job.leaseToken, null, null, json(comparison));
   }

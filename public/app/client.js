@@ -45,6 +45,7 @@ const publicErrors = new Set([
   'run_rate_limited',
   'run_not_found',
   'run_conflict',
+  'snapshot_sale_unavailable',
   'comparison_not_available',
   'comparison_source_restricted',
   'not_found',

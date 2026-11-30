@@ -39,7 +39,7 @@ from test_auto_evidence import make_synthetic_harness
 
 fixture = json.loads(Path('tests/fixtures/auto-evidence-gwacheon-synthetic.json').read_text(encoding='utf-8'))
 api_fetch, _, _, _, _ = make_synthetic_harness(fixture)
-req = dict(fixture['request'])
+req = dict(fixture['request'], tradeKinds=['sale'])
 req.pop('start', None)
 req.pop('end', None)
 cap = ingest(
@@ -70,7 +70,7 @@ fixture = json.loads(Path('tests/fixtures/auto-evidence-gwacheon-synthetic.json'
 catalog = LegalRegionCatalog.from_mois_tsv_text(fixture['regionTsv'])
 api_fetch, kakao_fetch, _, _, _ = make_synthetic_harness(fixture)
 
-req = dict(fixture['request'])
+req = dict(fixture['request'], tradeKinds=['sale'])
 req.pop('start', None)
 req.pop('end', None)
 spec = fixture['pdfReviewEvidence']

@@ -49,6 +49,7 @@ const errorStatuses = {
   comparison_source_restricted: 403,
   run_not_found: 404,
   run_conflict: 409,
+  snapshot_sale_unavailable: 409,
   comparison_not_available: 409,
   invalid_conversation_input: 400,
   conversation_period_unavailable: 409,

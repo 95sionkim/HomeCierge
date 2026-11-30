@@ -11,7 +11,6 @@ const koreanDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' });
 const noticeFeeds = ['applyhome_apt', 'applyhome_remainder'];
 const sourceIds = [...noticeFeeds, ...noticeFeeds.map(feed => `${feed}_model`),
   'mois_legal_region_codes', 'apt_trade', 'apt_rights', 'applyhome_notice_pdf'];
-const tradeKinds = ['sale', 'presale_right', 'occupancy_right'];
 const regionCode = '99999';
 const modelNo = '01';
 const houseType = '084.0000A';
@@ -108,7 +107,7 @@ async function start(owner, index = listing(), basisDate = null) {
 
 function capture(input, captureWork, { pdf = false, failedTrade = false, period = {} } = {}) {
   const { kind, modelNo, noticeSource, ...target } = input;
-  const { asOf, requestRegionCodes } = captureWork.noticeCapture;
+  const { asOf, requestRegionCodes, tradeKinds } = captureWork.noticeCapture;
   const request = { noticeSource, target, asOf, requestRegionCodes, tradeKinds, pageSize: 100, ...period };
   const python = `
 import json
@@ -215,7 +214,7 @@ test('a verified owner pins the chosen remainder notice and model on an unlinked
   assert.deepEqual(job.input, input);
   assert.deepEqual(captureWork, { conditions: pinned, ingestion: null, evidence: null,
     useSyntheticFixture: false, selectionBindingIssue: null, noticeCapture: {
-      asOf: koreanDate.format(new Date(run.submittedAt)), requestRegionCodes: [regionCode], allowOfficialPdf: false,
+      tradeKinds: ['sale'], asOf: koreanDate.format(new Date(run.submittedAt)), requestRegionCodes: [regionCode], allowOfficialPdf: false,
     } });
   await as('authenticated', owner.userId);
   assert.deepEqual(await analysisRow(owner), { status: 'running', latest_run_id: run.runId, conditions_snapshot: pinned });
@@ -345,7 +344,7 @@ test('the fresh capture is checked against the frozen request and the real notic
     { ...valid.request, target: { ...valid.request.target, edition: '2000-01-01' } },
     { ...valid.request, noticeSource: noticeFeeds[1] },
     { ...valid.request, requestRegionCodes: ['99998'] },
-    { ...valid.request, tradeKinds: ['sale'] },
+    { ...valid.request, tradeKinds: ['sale', 'presale_right', 'occupancy_right'] },
     { ...valid.request, start: '2000-01-01', end: '2000-01-02' },
   ]) {
     await assert.rejects(finish(job, request, valid.result), invalid);
@@ -549,9 +548,11 @@ test('source revocation is checked at lease read, atomic save, reuse, and owner 
   const { request, result, comparison } = capture(input, captureWork, { pdf: true });
   assert.equal(captureWork.noticeCapture.allowOfficialPdf, true);
   await setPermission('apt_rights', 'storage_permission', 'unknown');
+  assert.deepEqual(await work(job), captureWork);
+  await setPermission('apt_trade', 'storage_permission', 'unknown');
   await assert.rejects(work(job), restricted);
   await assert.rejects(finish(job, request, result), restricted);
-  await setPermission('apt_rights', 'storage_permission', 'allowed');
+  await setPermission('apt_trade', 'storage_permission', 'allowed');
   await setPermission('mois_legal_region_codes', 'reuse_permission', 'denied');
   await assert.rejects(work(job), restricted);
   await assert.rejects(finish(job, request, result), restricted);
@@ -639,4 +640,42 @@ test('refused notice selection rolls back both drafts and requires a verified au
   await assert.rejects(open({ ...input, modelNo:'02' }), { code:'PT409' });
   const counts = await one('select (select count(*)::int from public.chats) as chats, (select count(*)::int from public.analyses) as analyses');
   assert.deepEqual(counts, { chats:1, analyses:1 });
+});
+
+test('a previously queued mixed capture retains its history and a new snapshot run compares only sales', async () => {
+  const owner = await createAnalysis();
+  const { input, run, job } = await start(owner, listing(), fixtureBasis);
+  const historicKinds = ['sale', 'presale_right', 'occupancy_right'];
+  // 마이그레이션 전에 접수해 세 종류로 고정됐던 합성 작업을 재현한다.
+  await db.exec('reset role');
+  await db.query("update private.analysis_runs set notice_request=jsonb_set(notice_request,'{tradeKinds}',$2::jsonb) where id=$1",
+    [run.runId, JSON.stringify(historicKinds)]);
+  await as('service_role');
+  const original = capture(input, await work(job));
+  assert.deepEqual(original.request.tradeKinds, historicKinds);
+  const finished = await finishComparison(job, original);
+  await as('authenticated', owner.userId);
+  const saved = await getComparison(owner, run);
+  const reuse = await enqueue(owner, { kind: 'snapshot', snapshotId: finished.snapshotId });
+  await as('service_role');
+  const next = await claim(reuse);
+  const nextWork = await work(next);
+  assert.deepEqual(nextWork.comparisonConditions, { tradeKinds: ['sale'] });
+  const python = `
+import json, sys
+sys.path.insert(0, 'scripts')
+from run_analysis_worker import prepare_comparison
+print(json.dumps(prepare_comparison(*json.load(sys.stdin))[2]))
+`;
+  const comparison = JSON.parse(execFileSync('python3', ['-c', python], {
+    cwd: root, encoding: 'utf8', input: JSON.stringify([next.input, nextWork]),
+  }));
+  assert.deepEqual(comparison.conditions.tradeKinds, ['sale']);
+  assert.deepEqual([...new Set(comparison.collections.map(row => row.source))], ['apt_trade']);
+  await assert.rejects(finishComparison(next, { request: null, result: null, comparison: saved.result }), { code: '22023' });
+  await finishComparison(next, { request: null, result: null, comparison });
+  await as('authenticated', owner.userId);
+  assert.deepEqual((await getComparison(owner, reuse)).result, comparison);
+  assert.deepEqual((await getComparison(owner, run)).result, saved.result);
+  assert.deepEqual(saved.result.conditions.tradeKinds, historicKinds);
 });

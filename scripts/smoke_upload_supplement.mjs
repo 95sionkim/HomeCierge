@@ -42,7 +42,7 @@ request = {
     'target': target,
     'asOf': '2026-11-10',
     'requestRegionCodes': ['99999'],
-    'tradeKinds': ['sale', 'presale_right', 'occupancy_right'],
+    'tradeKinds': ['sale'],
     'pageSize': 100,
 }
 notice = dict(sample['pages'][0]['body']['data'][0], HOUSE_MANAGE_NO=target['houseManageNo'],
@@ -441,8 +441,8 @@ export async function checkUploadSupplement({
           method: 'POST',
           body: {
             requestId: randomUUID(),
-            message: '매매만 비교해줘',
-            conditions: { tradeKinds: ['sale'] },
+            message: '10월 매매만 비교해줘',
+            conditions: { period: { start: '2026-10-01', end: '2026-10-31' } },
           },
         }),
         200,

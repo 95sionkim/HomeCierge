@@ -204,6 +204,21 @@ def _matches(value, pattern):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
+def _pinned_capture(capture):
+    if not isinstance(capture, dict) or set(capture) - {'tradeKinds'} != CAPTURE_KEYS:
+        raise NoticeRunFailure('notice_selection_unverified')
+    regions = capture['requestRegionCodes']
+    # Q-55 이전 DB는 세 종류를 고정했고 이 필드를 보내지 않았다. 새 DB는 접수 때 고정한 값을 보낸다.
+    kinds = capture.get('tradeKinds', list(TRADE_KINDS))
+    if (type(capture['allowOfficialPdf']) is not bool or not isinstance(regions, list)
+            or len(regions) != 1 or not _matches(regions[0], LAWD)
+            or kinds not in (['sale'], list(TRADE_KINDS))):
+        raise NoticeRunFailure('notice_selection_unverified')
+    trade_period(capture['asOf'])
+    return {'asOf': capture['asOf'], 'requestRegionCodes': list(regions), 'tradeKinds': list(kinds),
+            'pageSize': PAGE_SIZE}
+
+
 def notice_plan(selection, work):
     """큐 선택과 DB가 고정한 조건·수집 범위를 대조한다."""
     if (not isinstance(selection, dict) or set(selection) != SELECTION_KEYS or selection['kind'] != 'notice'
@@ -213,12 +228,7 @@ def notice_plan(selection, work):
         raise NoticeRunFailure('notice_selection_unverified')
     date.fromisoformat(selection['edition'])
     capture, conditions = work['noticeCapture'], work['conditions']
-    regions = capture.get('requestRegionCodes') if isinstance(capture, dict) else None
-    if (not isinstance(capture, dict) or set(capture) != CAPTURE_KEYS
-            or type(capture['allowOfficialPdf']) is not bool or not isinstance(regions, list)
-            or len(regions) != 1 or not _matches(regions[0], LAWD)):
-        raise NoticeRunFailure('notice_selection_unverified')
-    trade_period(capture['asOf'])  # 잘못된 기준일은 외부 요청 전 거부한다.
+    pinned = _pinned_capture(capture)
     evidence = work['evidence']
     if (not isinstance(conditions, dict) or work['useSyntheticFixture'] is not False or work['ingestion'] is not None
             or (evidence is not None and not isinstance(evidence, dict))):
@@ -237,9 +247,7 @@ def notice_plan(selection, work):
     official_revisions = work.get('officialRevisions', [])
     if not isinstance(official_revisions, list):
         raise NoticeRunFailure('notice_selection_unverified')
-    request = {'noticeSource': source, 'target': target,
-               'asOf': capture['asOf'], 'requestRegionCodes': list(regions), 'tradeKinds': list(TRADE_KINDS),
-               'pageSize': PAGE_SIZE}
+    request = {'noticeSource': source, 'target': target, **pinned}
     return {'request': request, 'modelNo': selection['modelNo'], 'allowOfficialPdf': capture['allowOfficialPdf'],
             'comparison': comparison, 'evidence': evidence, 'officialRevisions': list(official_revisions)}
 
@@ -292,11 +300,7 @@ def upload_supplement_plan(selection, work):
     capture, conditions = work.get('noticeCapture'), work.get('conditions')
     upload = work.get('upload')
     official_index = work.get('officialIndex')
-    regions = capture.get('requestRegionCodes') if isinstance(capture, dict) else None
-    if (not isinstance(capture, dict) or set(capture) != CAPTURE_KEYS
-            or type(capture['allowOfficialPdf']) is not bool or not isinstance(regions, list)
-            or len(regions) != 1 or not _matches(regions[0], LAWD)):
-        raise NoticeRunFailure('notice_selection_unverified')
+    pinned = _pinned_capture(capture)
     if (not isinstance(upload, dict) or set(upload) != {'uploadId', 'objectPath'}
             or upload.get('uploadId') != upload_id
             or not _matches(upload.get('objectPath'), UPLOAD_OBJECT_PATH)
@@ -304,7 +308,6 @@ def upload_supplement_plan(selection, work):
         raise NoticeRunFailure('upload_unavailable')
     if not isinstance(official_index, list):
         raise NoticeRunFailure('notice_selection_unverified')
-    trade_period(capture['asOf'])
     evidence = work.get('evidence')
     if (not isinstance(conditions, dict) or work.get('useSyntheticFixture') is not False
             or (evidence is not None and not isinstance(evidence, dict))):
@@ -324,9 +327,7 @@ def upload_supplement_plan(selection, work):
     official_revisions = work.get('officialRevisions', [])
     if not isinstance(official_revisions, list):
         raise NoticeRunFailure('notice_selection_unverified')
-    request = {'noticeSource': source, 'target': target,
-               'asOf': capture['asOf'], 'requestRegionCodes': list(regions), 'tradeKinds': list(TRADE_KINDS),
-               'pageSize': PAGE_SIZE}
+    request = {'noticeSource': source, 'target': target, **pinned}
     return {
         'request': request, 'modelNo': selection['modelNo'], 'allowOfficialPdf': capture['allowOfficialPdf'],
         'comparison': comparison, 'evidence': evidence, 'baseRunId': base_run_id,
