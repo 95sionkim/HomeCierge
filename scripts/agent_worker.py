@@ -18,6 +18,8 @@ else:
 
 
 MAX_AGENT_CONTEXT_BYTES = 4 * 1024 * 1024
+# 분석 근거를 확인한 뒤 웹 검색을 이어가는 턴까지 같은 작업자가 완료할 수 있도록 한다.
+AGENT_LEASE_SECONDS = 240
 
 
 def _lease_identity(job):
@@ -37,7 +39,7 @@ def _lease_identity(job):
         raise WorkerRpcError() from None
 
 
-def process_chat_once(client, provider_factory, *, lease_seconds=60, reply_id=None):
+def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None):
     """채팅 홈 에이전트 응답 대기열에서 만료된 임대를 정리한 뒤 한 건을 처리한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
@@ -62,19 +64,51 @@ def process_chat_once(client, provider_factory, *, lease_seconds=60, reply_id=No
 
         provider = provider_factory(context.get('model') or model)
         result = run_chat_turn(context['message'], context, provider)
-        completed = client.post('complete_chat_agent_reply', {
+        completion = {
             **lease,
-            'p_status': result['status'],
-            'p_intent': result['intent'],
             'p_answer': result['answer'],
             'p_citations': result['citations'],
-            'p_search_proposal': result['searchProposal'],
-            'p_profile_proposal': result['profileProposal'],
-            'p_lookup_query': result['lookupQuery'],
             'p_usage': result['usage'],
             'p_validation': result['validation'],
             'p_prompt_version': result['promptVersion'],
-        })
+        }
+        recommendation = result['recommendationConditions']
+        if recommendation is not None:
+            try:
+                completed = client.post('complete_chat_recommendation_reply', {
+                    **completion, 'p_conditions': recommendation,
+                })
+            except WorkerRpcError as exc:
+                if exc.code not in ('PT403', '22023'):
+                    raise
+                # 서버가 조건을 거절했고 커밋되지 않았으므로 같은 임대로 결과를 마무리한다.
+                source_restricted = exc.code == 'PT403'
+                status = 'answered' if source_restricted else 'rejected'
+                result = {
+                    'status': status,
+                    'intent': 'help' if source_restricted else None,
+                    'searchProposal': None,
+                    'profileProposal': None,
+                    'lookupQuery': None,
+                }
+                completion.update({
+                    'p_answer': '공식 지역 목록을 확인할 수 없어 추천 공고를 조회하지 못했습니다.' if source_restricted else None,
+                    'p_citations': [],
+                    'p_validation': {
+                        'status': 'passed' if source_restricted else 'rejected',
+                        'reasons': ['profile_regions_unavailable' if source_restricted else 'invalid_chat_recommendation_conditions'],
+                    },
+                })
+                recommendation = None
+        if recommendation is None:
+            completed = client.post('complete_chat_agent_reply', {
+                **completion,
+                'p_status': result['status'],
+                'p_intent': result['intent'],
+                'p_search_proposal': result['searchProposal'],
+                'p_profile_proposal': result['profileProposal'],
+                'p_lookup_query': result['lookupQuery'],
+            })
         if not isinstance(completed, dict) or completed.get('status') not in ('answered', 'rejected'):
             raise WorkerRpcError()
         return {'status': completed['status'], 'replyId': claimed_id, 'queue': 'chat'}
@@ -92,7 +126,7 @@ def process_chat_once(client, provider_factory, *, lease_seconds=60, reply_id=No
         raise
 
 
-def process_once(client, provider_factory, *, lease_seconds=60, reply_id=None):
+def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None):
     """대기열에서 만료된 임대를 정리한 뒤 에이전트 응답 작업 한 건을 처리한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
@@ -152,7 +186,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--once', action='store_true', help='작업을 한 건까지 처리하고 종료 (기본)')
     mode.add_argument('--watch', action='store_true', help='중지할 때까지 대기열을 처리')
-    parser.add_argument('--lease-seconds', type=int, default=60, help='DB 임대 유효 시간(1~300초)')
+    parser.add_argument('--lease-seconds', type=int, default=AGENT_LEASE_SECONDS, help='DB 임대 유효 시간(1~300초)')
     args = parser.parse_args()
     if not 1 <= args.lease_seconds <= 300:
         parser.error('--lease-seconds는 1~300 범위여야 합니다.')

@@ -1,7 +1,7 @@
 import * as api from './client.js';
 import { esc, icon, badge, runLabels, errorText, won, houseTypeArea } from './display.js';
 import { mascot } from './mascot.js';
-import { recommendationId, recommendationsMarkup, selectedRecommendationModel } from './home-recommendations.js';
+import { recommendationId, recommendationInput, recommendationsMarkup } from './home-recommendations.js';
 
 const kstStamp = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -125,7 +125,7 @@ function promptCardsMarkup(pdfOpen, signedIn) {
       <button type="button" class="chat-start-card" data-home-prompt="conditions">
         <span class="chat-start-icon">${icon('search')}</span>
         <strong>내 조건에 맞는 청약을 찾고 싶어요</strong>
-        <span>지역·예산·희망 평형을 말하면 확인한 뒤 검색해요.</span>
+        <span>지역과 분양가 예산을 말하면 접수 중이거나 예정된 공고를 찾아요.</span>
         <small class="chat-start-go">입력창에 예시 채우기</small>
       </button>
       <button type="button" class="chat-start-card" data-chat-home="start-name">
@@ -176,9 +176,9 @@ function heroMarkup({ composer, after = '' }) {
 function guestView(s) {
   const composer = `<form id="chat-home-form" class="chat-composer-card home-composer" novalidate>
       <label class="sr-only" for="chat-home-input">공고명 또는 공고번호 입력</label>
-      <textarea id="chat-home-input" name="message" rows="2" placeholder="로그인 후 공고명·10자리 공고번호 또는 지역·예산 조건을 입력하세요." autocomplete="off">${esc(s.composerText)}</textarea>
+      <textarea id="chat-home-input" name="message" rows="2" placeholder="예: ${esc(CONDITION_EXAMPLE)}" autocomplete="off">${esc(s.composerText)}</textarea>
       <div class="chat-composer-foot">
-        <span class="small muted">로그인한 뒤 공고명·공고번호 찾기와 채팅 저장을 시작합니다.</span>
+        <span class="small muted">로그인하면 조건에 맞는 공고를 찾아 채팅에서 살펴볼 수 있어요.</span>
         <button type="submit" class="action primary compact">${icon('log-in')}로그인하고 시작</button>
       </div>
     </form>`;
@@ -281,9 +281,9 @@ function signedInView(s) {
   const profile = summarizeProfile(s.profile);
   const composer = `<form id="chat-home-form" class="chat-composer-card home-composer" novalidate>
       <label class="sr-only" for="chat-home-input">공고명, 공고번호 또는 탐색 조건 입력</label>
-      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="예: ${esc(CONDITION_EXAMPLE)} · 공고명 · 10자리 공고번호" ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
+      <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="예: ${esc(CONDITION_EXAMPLE)}" ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
       <div class="chat-composer-foot">
-        <span class="small muted">${profile ? `확인된 프로필 v${profile.revision}${profile.pending ? ` · 변경안 ${profile.pending}건 대기` : ''}` : '공고명·공고번호 또는 지역·예산 조건을 입력하면 새 채팅에서 확인 후 검색합니다.'}</span>
+        <span class="small muted">희망 지역, 분양가 예산 또는 공고명·공고번호를 입력해 보세요.</span>
         <button type="submit" class="action primary compact" ${s.busy ? 'disabled' : ''}>${icon('send')}${s.busy ? '시작 중' : '채팅 시작'}</button>
       </div>
     </form>`;
@@ -475,15 +475,13 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     if (!ownerId || s.busy) return;
     const notice = recommendationFor(id);
     if (!notice) return;
-    const { noticeSource, houseManageNo, noticeNo, edition } = notice;
-    const { modelNo } = selectedRecommendationModel(notice, s.recommendationModels);
     const token = generation;
     s.busy = true;
     s.recommendationStarting = id;
     s.recommendationStartError = '';
     render();
     try {
-      await onStartRecommendation({ kind: 'notice', noticeSource, houseManageNo, noticeNo, edition, modelNo });
+      await onStartRecommendation(recommendationInput(notice, s.recommendationModels));
     } catch (error) {
       if (token === generation && user()?.id === ownerId) s.recommendationStartError = errorText(error);
     } finally {
@@ -548,7 +546,7 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     }
     const text = s.composerText.trim();
     if (!text) {
-      s.submitError = '공고명 또는 공고번호를 입력해 주세요.';
+      s.submitError = '희망 지역과 분양가 예산 또는 공고명·공고번호를 입력해 주세요.';
       render();
       return;
     }
@@ -579,7 +577,7 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
       s.pendingQuickMessageKey = null;
       s.composerText = '';
       s.busy = false;
-      announce('새 채팅에서 공고 찾기를 실행했습니다.');
+      announce('새 채팅에 메시지를 보냈습니다.');
       onOpenChat(created.chat.chatId, { lookup: reply.lookup ?? null, lookupError: reply.lookupError ?? null });
       navigate('#chat/' + created.chat.chatId);
     } catch (error) {
@@ -596,7 +594,7 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
 
   root.addEventListener('click', (event) => {
     const start = event.target.closest('[data-recommendation-start]');
-    if (start) {
+    if (start && !start.dataset.recommendationReply) {
       void startRecommendation(start.dataset.recommendationStart);
       return;
     }
@@ -647,7 +645,7 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
 
   root.addEventListener('change', (event) => {
     const id = event.target.dataset.recommendationModel;
-    if (!id) return;
+    if (!id || event.target.dataset.recommendationReply) return;
     const modelNo = event.target.value;
     if (recommendationFor(id)?.models.some(model => model.modelNo === modelNo)) {
       s.recommendationModels.set(id, modelNo);

@@ -5,7 +5,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 if __package__:
-    from .agent_llm import LLMBadResponseError, merge_usage_records
+    from .agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
+    from .agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from .agent_prompts import (
         AGENT_TURN_OUTPUT_SCHEMA,
         ALLOWED_INTENTS,
@@ -35,7 +36,8 @@ if __package__:
         parse_iso_date,
     )
 else:
-    from agent_llm import LLMBadResponseError, merge_usage_records
+    from agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
+    from agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from agent_prompts import (
         AGENT_TURN_OUTPUT_SCHEMA,
         ALLOWED_INTENTS,
@@ -943,7 +945,7 @@ def _check_status_consistency(answer, context):
     return reasons
 
 
-def validate_turn_output(raw_output, context):
+def validate_turn_output(raw_output, context, *, allow_external_only=False):
     """LLM 구조화 출력을 검증한다. 하나라도 실패하면 답변·제안을 버리고 rejected를 반환한다."""
     reasons = []
     forbidden_matches = []
@@ -967,7 +969,9 @@ def validate_turn_output(raw_output, context):
 
     # 2) 답변 문자열 기본 검증
     answer = raw_output.get('answer')
-    if (not isinstance(answer, str) or not answer.strip()
+    if allow_external_only and answer == '' and raw_output.get('citations') == []:
+        answer_clean = ''
+    elif (not isinstance(answer, str) or not answer.strip()
             or len(answer.strip()) > MAX_ANSWER_CHARS
             or re.search(r'[\x00-\x09\x0b-\x1f\x7f]', answer)):
         reasons.append('invalid_answer_text')
@@ -1066,6 +1070,56 @@ def _prepare_context(context):
     return prepared
 
 
+_PRIVATE_QUERY = re.compile(
+    r'(?:[가-힣0-9]+(?:대로|로|길)\s*\d+(?:-\d+)?(?:번길)?|'
+    r'[가-힣]+(?:동|리|가)\s+(?:산\s*)?\d+-\d+|\d+\s*동\s*\d+\s*호|'
+    r'(?:예산|연봉|월급|소득|잔고|계좌|자산|보유\s*현금)\s*(?:은|는|이|가|약)?\s*[\d,]+(?:\s*(?:원|만|억|천)|[-\s]\d+)|'
+    r'(?:api[_ -]?key|servicekey|bearer|access[_ -]?token|주민등록번호|계좌번호|비밀번호)|'
+    r'(?<![0-9])[0-9][0-9-]{12,}(?![0-9])|[a-f0-9]{8}-[a-f0-9-]{27,})', re.I)
+_NO_WEB = re.compile(r'(?:외부\s*검색|웹\s*검색|인터넷\s*검색|검색)(?:은|을|는)?\s*(?:없이|하지\s*(?:말|마)|금지)')
+_NO_WEB_RESULT = '외부 검색에서 이 질문을 뒷받침할 공개 출처를 확인하지 못했습니다.'
+_WEB_UNAVAILABLE = '외부 검색에 연결하지 못했습니다. 잠시 후 다시 질문해 주세요.'
+
+
+def _answer_with_web(internal, internal_citations, passages, fallback):
+    """검색 도구가 인용한 문장만 추가한다. 웹의 수치를 분석 결과나 제안의 검증에 쓰지 않는다."""
+    citations = []
+    source_numbers = {}
+    lines = []
+    for passage in passages:
+        snippet = passage.get('text') if isinstance(passage, dict) else None
+        if (not isinstance(snippet, str) or not 1 <= len(snippet.strip()) <= 400
+                or re.search(r'[\x00-\x1f\x7f]|\[\d+\]|https?://', snippet, re.I)
+                or any(rule.search(snippet) for _, rule in FORBIDDEN_RULES)):
+            continue
+        refs = []
+        for source in passage.get('citations') or []:
+            if not isinstance(source, dict):
+                continue
+            url = safe_web_citation_url(source.get('reference'))
+            label = safe_web_citation_label(source.get('label'), url) if url else None
+            if label and url not in (ref['reference'] for ref in refs):
+                refs.append({'kind': 'external_web', 'reference': url, 'label': label})
+        if not refs:
+            continue
+        markers = []
+        for ref in refs[:3]:
+            url = ref['reference']
+            if url not in source_numbers:
+                source_numbers[url] = len(citations) + 1
+                citations.append(ref)
+            markers.append(f'[{source_numbers[url]}]')
+        lines.append(snippet.strip() + ' ' + ''.join(markers))
+        if len(lines) == 4:
+            break
+    supplement = ('외부 검색\n' + '\n'.join(lines)) if lines else fallback
+    budget = MAX_ANSWER_CHARS - len(supplement) - 2
+    if len(internal) > budget:
+        # 두 부분을 함께 담을 때 문장을 중간에서 잘라 의미를 바꾸지 않는다.
+        internal = re.sub(r'[^.!?。！？\n]*\Z', '', internal[:budget]).rstrip()
+    return '\n\n'.join(filter(None, (internal, supplement))), (internal_citations[:20-len(citations)] if internal else []) + citations
+
+
 def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens=1200):
     """한 대화 턴을 실행하고 검증 결과와 사용량을 포함한 구조화 딕셔너리를 반환한다."""
     if not _valid_message(message):
@@ -1108,7 +1162,34 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
     if raw_parsed is None:
         raise LLMBadResponseError('llm_tool_loop_exhausted', '도구 호출 한도 안에 최종 응답을 받지 못했습니다.')
 
-    passed, normalized, validation = validate_turn_output(raw_parsed, prepared_context)
+    web_query = raw_parsed.get('externalQuery') if isinstance(raw_parsed, dict) else None
+    needs_web = isinstance(web_query, str) and bool(web_query.strip())
+    passed, normalized, validation = validate_turn_output(raw_parsed, prepared_context, allow_external_only=needs_web)
+    if (not passed and needs_web and raw_parsed.get('proposal') is None
+            and all(reason.startswith('ungrounded_') for reason in validation['reasons'])):
+        # 검증되지 않은 내부 수치는 전부 버리고, 따로 요청한 공개 정보만 출처와 함께 답한다.
+        passed, normalized, validation = validate_turn_output(
+            {**raw_parsed, 'answer': '저장된 분석에서는 해당 수치를 확인할 수 없습니다.', 'citations': []},
+            prepared_context)
+    if passed and needs_web:
+        passages = []
+        fallback = _NO_WEB_RESULT
+        query = safe_public_web_query(web_query)
+        if _NO_WEB.search(message):
+            fallback = '저장된 분석 자료에서 이 질문의 답을 확인할 수 없습니다.'
+        elif query is None or _PRIVATE_QUERY.search(query):
+            fallback = '개인정보를 검색어에서 제외하기 위해, 확인할 공개 지역명이나 제도명을 알려 주세요.'
+        else:
+            try:
+                search = provider.search_public_web(query)
+                usages.append(search['usage'])
+                passages = search['passages']
+                tool_trace.append({'name': 'search_public_web', 'ok': True})
+            except AgentLLMError:
+                fallback = _WEB_UNAVAILABLE
+                tool_trace.append({'name': 'search_public_web', 'ok': False})
+        normalized['answer'], normalized['citations'] = _answer_with_web(
+            normalized['answer'], normalized['citations'], passages, fallback)
     return {
         'intent': normalized['intent'],
         'proposal': normalized['proposal'],
@@ -1124,6 +1205,17 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
 
 
 # ── 채팅 홈(S-01) 총괄 에이전트 실행·근거 일치·안전 검증기 ─────────────────────────
+
+if __package__:
+    from .agent_chat_recommendations import (
+        continues_recommendations, empty_recommendation_request, resolve_chat_recommendation_request,
+        wants_recommendations,
+    )
+else:
+    from agent_chat_recommendations import (
+        continues_recommendations, empty_recommendation_request, resolve_chat_recommendation_request,
+        wants_recommendations,
+    )
 
 _CHAT_UNCONFIRMED_EXEC_RE = re.compile(
     r'(?:'
@@ -1672,6 +1764,7 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         'searchProposal': None,
         'profileProposal': None,
         'lookupQuery': None,
+        'recommendationConditions': None,
     }
 
     if not isinstance(raw_output, dict):
@@ -1688,8 +1781,19 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         reasons.append('invalid_intent')
         intent = None
 
+    raw_recommendation = raw_output.get('recommendationRequest')
+    if (intent in ('search_confirm', 'search_clarify') and isinstance(context.get('recommendationRegions'), list)
+            and context.get('originalAction') == 'help' and raw_output.get('profileProposal') is None
+            and (wants_recommendations(message) or continues_recommendations(message, context.get('recentMessages') or []))):
+        # 이전 출력 형식으로 돌아온 추천 요청도 서버의 새 조건으로 검증한다.
+        intent = 'recommendations'
+        raw_output = {**raw_output, 'searchProposal': None}
+        raw_recommendation = empty_recommendation_request()
+
     answer = raw_output.get('answer')
-    if (not isinstance(answer, str) or not answer.strip()
+    if intent == 'recommendations':
+        answer_clean = ''
+    elif (not isinstance(answer, str) or not answer.strip()
             or len(answer.strip()) > MAX_ANSWER_CHARS
             or re.search(r'[\x00-\x09\x0b-\x1f\x7f]', answer)):
         reasons.append('invalid_answer_text')
@@ -1699,7 +1803,10 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
 
     raw_citations = raw_output.get('citations')
     citations = []
-    if not isinstance(raw_citations, list) or len(raw_citations) > 20:
+    if intent == 'recommendations':
+        # 모델의 공고명·건수·판정을 전달할 수 없도록 추천에는 서버 안내만 사용한다.
+        pass
+    elif not isinstance(raw_citations, list) or len(raw_citations) > 20:
         reasons.append('invalid_citations')
     else:
         for item in raw_citations:
@@ -1757,6 +1864,19 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
             norm_lookup, l_err = _validate_chat_lookup_query(raw_lookup)
             reasons.extend(l_err)
 
+    recommendation = None
+    if intent == 'recommendations':
+        recommendation, recommendation_answer, recommendation_errors = resolve_chat_recommendation_request(
+            raw_recommendation, message, context,
+        )
+        reasons.extend(recommendation_errors)
+        if recommendation_answer:
+            answer_clean = recommendation_answer
+        if recommendation is None:
+            intent = 'search_clarify'
+    elif raw_recommendation is not None:
+        reasons.append('unexpected_recommendation_request')
+
     # 4) 금지 표현 및 확인 전 실행·불완전 수집 0건 단정 검증
     if answer_clean:
         for code, pattern in FORBIDDEN_RULES:
@@ -1780,7 +1900,7 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
                 forbidden_matches.append({'code': 'status_false_normal_zero', 'text': match.group(0)})
 
     # 5) 숫자·금액·면적·날짜·건수·지역명 근거 일치 검증 (A-58)
-    if answer_clean:
+    if answer_clean and intent != 'recommendations':
         grounded = _collect_chat_grounding_sets(
             message, context, norm_search, norm_profile, norm_lookup, tool_results, intent,
         )
@@ -1806,6 +1926,7 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         'searchProposal': norm_search,
         'profileProposal': norm_profile,
         'lookupQuery': norm_lookup,
+        'recommendationConditions': recommendation,
     }, validation
 
 
@@ -1826,6 +1947,8 @@ def _prepare_chat_context(context):
             'newsExcluded': True,
         },
     }
+    if isinstance(context.get('recommendationRegions'), list):
+        prepared['recommendationRegions'] = context['recommendationRegions']
     # 방어적으로 네이버 뉴스 키는 절대 문맥에 남기지 않는다(Q-42).
     for forbidden_key in ('regionalNews', 'news', 'newsArticles', 'naverNews'):
         prepared.pop(forbidden_key, None)
@@ -1889,6 +2012,7 @@ def run_chat_turn(message, context, provider, *, max_tool_rounds=3, max_output_t
         'searchProposal': normalized['searchProposal'],
         'profileProposal': normalized['profileProposal'],
         'lookupQuery': normalized['lookupQuery'],
+        'recommendationConditions': normalized['recommendationConditions'],
         'toolCalls': tool_trace,
         'usage': merge_usage_records(usages),
         'validation': validation,

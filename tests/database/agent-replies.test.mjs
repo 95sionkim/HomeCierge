@@ -29,6 +29,7 @@ const forbidden = { code: '42501' };
 const runNotFound = { code: 'PT404', message: 'analysis_run_not_found' };
 const replyNotFound = { code: 'PT404', message: 'agent_reply_not_found' };
 const staleLease = { code: 'PT409', message: 'agent_reply_stale_lease' };
+const invalidCompletion = { code: '22023', message: 'invalid_agent_completion' };
 
 let db;
 let syntheticIngestion;
@@ -170,6 +171,13 @@ test('private agent tables enable RLS with zero grants, store no raw prompt/resu
   assert.ok(!cols.includes('prompt_text'));
   assert.ok(!cols.includes('raw_result'));
   assert.ok(!cols.includes('comparison_result'));
+  for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
+    const urlValidator = await one(
+      "select has_function_privilege($1, 'private.valid_agent_external_url(text)', 'EXECUTE') as allowed",
+      [role],
+    );
+    assert.equal(urlValidator.allowed, false, role);
+  }
 
   const owner = await createOwner();
   for (const role of ['anon', 'authenticated']) {
@@ -292,12 +300,80 @@ test('queue, lease, answer/reject/fail, lease expiration, and cross-account 404 
   await as('service_role');
   await assert.rejects(rpc('read_agent_reply_context', claimed2.replyId, claimed2.generation, claimed2.leaseToken), staleLease);
   await assert.rejects(rpc('complete_agent_reply', claimed2.replyId, claimed2.generation, claimed2.leaseToken, 'rejected'), staleLease);
+  await assert.rejects(rpc('complete_agent_reply', claimed2.replyId, claimed2.generation, claimed2.leaseToken,
+    'answered', 'help', '만료 뒤 도착한 합성 답변',
+    json([{ kind: 'external_web', reference: 'https://example.org/notice', label: '합성 출처' }])), staleLease);
   await assert.rejects(rpc('fail_agent_reply', claimed2.replyId, claimed2.generation, claimed2.leaseToken, 'llm_timeout'), staleLease);
   assert.equal(await rpc('expire_stale_agent_replies'), 1);
 
   await db.exec('reset role');
   const expiredRow = await one('select status, lease_token, failure_code from private.analysis_agent_replies where id = $1', [claimed2.replyId]);
   assert.deepEqual(expiredRow, { status: 'expired', lease_token: null, failure_code: 'lease_expired' });
+});
+
+test('external citations keep the legacy shape, accept public HTTPS references, and fail closed on bad data', async () => {
+  const owner = await createOwner();
+  const peer = await createOwner();
+  const { runId } = await finishSyntheticRun(owner);
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner.userId);
+  const turn = await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), '외부 자료를 알려줘', 'help');
+  await as('service_role');
+  await assert.rejects(rpc('claim_agent_reply', 301), { code: '22023', message: 'invalid_agent_lease' });
+  const claimed = await rpc('claim_agent_reply', 300);
+  assert.equal(claimed.turnId, turn.turns[0].id);
+  const expiry = await one("select extract(epoch from $1::timestamptz - clock_timestamp())::float as seconds", [claimed.leaseExpiresAt]);
+  assert.ok(expiry.seconds > 295 && expiry.seconds <= 300);
+  const complete = citations => rpc(
+    'complete_agent_reply',
+    claimed.replyId, claimed.generation, claimed.leaseToken,
+    'answered', 'help', '공식 안내의 관련 설명입니다.', json(citations),
+  );
+  const cite = (reference, label = '합성 출처 제목') => ({ kind: 'external_web', reference, label });
+  const valid = 'HTTPS://media.example.org:443/청약/%ED%91%9C?document=부록%20A%26B#신청';
+  const root = 'https://example.org/';
+  const urls = [
+    'http://example.org/표', 'javascript:alert(1)', 'https:example.org', 'https:///example.org',
+    'https://user:pass@example.org/', 'https://example.org:444/', 'https://example.org:/',
+    'https://localhost/', 'https://the-app.internal/', 'https://data.invalid/',
+    'https://home.arpa/', 'https://127.0.0.1/', 'https://8.8.8.8/', 'https://[::1]/', 'https://127.0x000001/',
+    'https://intranet.test/', 'https://news.naver.com/article', 'https://naver.me/',
+    'https://example.a/', 'https://example.ab-1/', 'https://example.org/<문서>', 'https://example.org/a"b',
+    'https://example.org/a\\b', 'https://example.org/a b', 'https://example.org/a\u200Bb', 'https://example.org/a\nb',
+    'https://example.org/a%00', 'https://example.org/a%0D%0A', 'https://example.org/a%5Cb',
+    'https://example.org/a%E2%80%AEb', 'https://example.org/a%E2%80%A8b',
+    'https://example.org/a%6', 'https://example.org/a%EF', 'https://example.org/a%ED%A0%80',
+    root + 'x'.repeat(2049 - root.length),
+  ];
+  for (const url of urls) await assert.rejects(complete([cite(url)]), invalidCompletion, url);
+  for (const bad of [
+    { record: cite(valid) }, [null], [cite(valid, '제목'.repeat(61))], [cite(valid, '😀'.repeat(61))],
+    [cite(valid, ' https://example.org/ ')], [{ kind: 'external_web', reference: valid, other: '합성 제목' }],
+    [{ ...cite(valid), rawBody: '합성 원문' }], [{ ...cite(valid), reference: { payload: '합성 원문' } }],
+    Array.from({ length: 21 }, () => cite(valid)),
+  ]) await assert.rejects(complete(bad), invalidCompletion);
+  const stored = [
+    cite(valid),
+    cite('https://blog.naver.com/synthetic-public-office/100', '합성 기관 안내'),
+    cite(root + 'x'.repeat(2048 - root.length)),
+    cite('https://example.xn--3e0b707e/법령'),
+    { kind: 'comparison', reference: 'comparison/v1', label: '기존 내부 근거' },
+  ];
+  assert.equal((await complete(stored)).status, 'answered');
+
+  await as('authenticated', owner.userId);
+  const history = await rpc('read_analysis_conversation', owner.analysisId, runId);
+  assert.equal(history.turns[0].agentReply.status, 'answered');
+  assert.deepEqual(history.turns[0].agentReply.citations, stored);
+  await as('authenticated', peer.userId);
+  await assert.rejects(rpc('read_analysis_conversation', owner.analysisId, runId), runNotFound);
+  await as('authenticated', owner.userId);
+  await rpc('delete_personal_data', 'turn', randomUUID(), claimed.turnId);
+  await db.exec('reset role');
+  assert.equal(await one('select citations from private.analysis_agent_replies where id = $1', [claimed.replyId]), undefined);
+  await as('service_role');
+  await assert.rejects(complete(stored), replyNotFound);
 });
 
 test('read_agent_reply_context enforces source_registry.llm_permission = allowed and excludes restricted sources', async () => {
@@ -483,7 +559,15 @@ test('turn deletion cascade via resolve_turn_deletion_scope and account deletion
 
   // 계정 전체 삭제 시에도 해당 계정의 에이전트 응답이 전부 삭제되고 타 계정은 보존된다.
   await as('authenticated', owner.userId);
-  await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), '계정 삭제 전 질문', 'help');
+  const preDelete = await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), '계정 삭제 전 질문', 'help');
+  await db.exec('reset role');
+  const preDeleteReply = await one('select id from private.analysis_agent_replies where turn_id = $1', [preDelete.turns[0].id]);
+  await as('service_role');
+  const claim = await rpc('claim_agent_reply', 180, preDeleteReply.id);
+  await rpc('complete_agent_reply', claim.replyId, claim.generation, claim.leaseToken,
+    'answered', 'help', '계정 삭제로 정리될 합성 답변',
+    json([{ kind: 'external_web', reference: 'https://example.org/notice', label: '합성 출처' }]));
+  await as('authenticated', owner.userId);
   await rpc('request_account_deletion', randomUUID());
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_agent_replies where user_id = $1', [owner.userId])).n, 0);

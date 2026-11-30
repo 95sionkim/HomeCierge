@@ -7,6 +7,8 @@ import type {
 } from './notice-search.js';
 import { parseAnalysisRun } from './analysis-runs.js';
 import type { AnalysisRun } from './analysis-runs.js';
+import { readDirectoryIndex } from './notice-directory.js';
+import { evaluateDirectoryRecommendations, readChatRecommendationConditions } from './home-recommendations.js';
 
 // 공유 공고 색인에서 공고명·공고번호로 회차를 구분해 찾고, 채팅 홈·메시지 API 입력을 검증한다.
 const lookupContractVersion = 'notice-lookup/v1';
@@ -592,6 +594,48 @@ export type ChatRouteTarget = {
   replyId?: string;
 };
 
+function isRecommendationReply(value: unknown): value is Record<string, unknown> {
+  return isDataRecord(value) && value.status === 'answered' && value.intent === 'recommendations';
+}
+
+// 소유자 대화에서 확인한 일회성 조건으로 현재 접수 일정을 다시 평가한다. 색인은 응답당 한 번만 읽는다.
+async function withChatRecommendations(data: unknown, asOf: string, signal: AbortSignal,
+  readIndex: (signal: AbortSignal, purpose: 'directory') => Promise<unknown>) {
+  if (!isDataRecord(data)) return data;
+  const messages: unknown[] = Array.isArray(data.messages) ? data.messages : [data.userMessage];
+  if (!isRecommendationReply(data.agentReply) && !messages.some(m => isDataRecord(m) && isRecommendationReply(m.agentReply))) return data;
+  let index: ReturnType<typeof readDirectoryIndex> | null = null;
+  try {
+    const authorized = await readIndex(signal, 'directory');
+    if (isDataRecord(authorized) && authorized.dataOrigin === 'collected') index = readDirectoryIndex(authorized);
+  } catch {
+    signal.throwIfAborted();
+  }
+  const unavailable = { contractVersion: 'home-recommendations/v1', status: 'unavailable', asOf, notices: [] };
+  const results = new Map<string, ReturnType<typeof evaluateDirectoryRecommendations>>();
+  function decorate(reply: unknown) {
+    if (!isRecommendationReply(reply)) return reply;
+    const request = readChatRecommendationConditions(reply.recommendationConditions);
+    if (!request || !index) return { ...reply, recommendations: unavailable };
+    const key = JSON.stringify(reply.recommendationConditions);
+    let result = results.get(key);
+    if (!result) {
+      result = evaluateDirectoryRecommendations(index, request.conditions, asOf, request.applicationStatuses);
+      results.set(key, result);
+    }
+    return { ...reply, recommendations: result };
+  }
+  function decorateMessage(message: unknown) {
+    return isDataRecord(message) && isRecommendationReply(message.agentReply)
+      ? { ...message, agentReply: decorate(message.agentReply) } : message;
+  }
+  return { ...data,
+    ...(Array.isArray(data.messages) ? { messages: messages.map(decorateMessage) } : {}),
+    ...(isDataRecord(data.userMessage) ? { userMessage: decorateMessage(data.userMessage) } : {}),
+    ...(isRecommendationReply(data.agentReply) ? { agentReply: decorate(data.agentReply) } : {}),
+  };
+}
+
 export async function serveChatHome(
   request: Request,
   headers: Headers,
@@ -638,7 +682,8 @@ export async function serveChatHome(
 
   if (!target.sub) {
     if (request.method === 'GET') {
-      return respond(await deps.chatHome({ action: 'detail', chatId }, request.signal), 200);
+      const detail = await deps.chatHome({ action: 'detail', chatId }, request.signal);
+      return respond(await withChatRecommendations(detail, deps.asOf, request.signal, deps.getNoticeSearchIndex), 200);
     }
     const body = await readJsonRequest(request, 'invalid_chat_input');
     if (!isDataRecord(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'title')) {
@@ -701,7 +746,7 @@ export async function serveChatHome(
       }
     }
 
-    return respond({ ...saved, lookup, lookupError }, 200);
+    return respond(await withChatRecommendations({ ...saved, lookup, lookupError }, deps.asOf, request.signal, deps.getNoticeSearchIndex), 200);
   }
 
   if (target.sub === 'replyDecision') {

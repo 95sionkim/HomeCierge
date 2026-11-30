@@ -10,6 +10,8 @@ const incompleteDetails: ReasonCode[] = ['source_restricted', 'model_unverified'
   'detail_budget_exhausted', 'detail_page_limit_reached'];
 
 type Conditions = { regions: Set<string>; budget: bigint; area: { min: number; max: number } | null };
+type OpenStatus = 'open' | 'upcoming';
+const openStatuses: OpenStatus[] = ['open', 'upcoming'];
 type ModelMatch = { modelNo: string; houseType: string; areaClass: number; apiTopPriceWon: string };
 type Recommendation = {
   houseManageNo: string; noticeNo: string; edition: string; title: string;
@@ -64,7 +66,28 @@ export function emptyRecommendations() {
 }
 
 export function evaluateHomeRecommendations(value: unknown, conditions: Conditions, asOf: string) {
-  const { dataOrigin, observedAt, publicationWindow, regionCodes, names, coverage, notices } = readDirectoryIndex(value);
+  return evaluateDirectoryRecommendations(readDirectoryIndex(value), conditions, asOf);
+}
+
+export function readChatRecommendationConditions(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { regionCodes, salePriceBudgetMaxWon, exclusiveArea, applicationStatuses } = value as Record<string, unknown>;
+  if (!Array.isArray(applicationStatuses) || !applicationStatuses.length || applicationStatuses.length > 2
+      || new Set(applicationStatuses).size !== applicationStatuses.length
+      || !applicationStatuses.every((s): s is OpenStatus => s === 'open' || s === 'upcoming')) return null;
+  if (exclusiveArea !== null && (!exclusiveArea || typeof exclusiveArea !== 'object' || !('basis' in exclusiveArea)
+      || exclusiveArea.basis !== 'exclusive_area_class' || !('min' in exclusiveArea) || !('max' in exclusiveArea))) return null;
+  const conditions = readRecommendationConditions({ conditions: {
+    region_codes: regionCodes, sale_price_budget_max_won: salePriceBudgetMaxWon,
+    ...(exclusiveArea && 'min' in exclusiveArea && 'max' in exclusiveArea
+      ? { exclusive_area_class_min: exclusiveArea.min, exclusive_area_class_max: exclusiveArea.max } : {}),
+  } });
+  return conditions && { conditions, applicationStatuses };
+}
+
+export function evaluateDirectoryRecommendations(index: ReturnType<typeof readDirectoryIndex>, conditions: Conditions,
+  asOf: string, statuses: OpenStatus[] = openStatuses) {
+  const { dataOrigin, observedAt, publicationWindow, regionCodes, names, coverage, notices } = index;
   if (dataOrigin !== 'collected') throw new Error('invalid_search_index');
   const results: Recommendation[] = [];
   let incomplete = coverage.status !== 'complete' || asOf !== koreaDate.format(new Date(observedAt));
@@ -78,6 +101,7 @@ export function evaluateHomeRecommendations(value: unknown, conditions: Conditio
       incomplete = true;
       continue;
     }
+    if (!statuses.includes(scheduling.applicationStatus)) continue;
     const projected = projectDirectoryNotice(notice, kind, scheduling.applicationStatus,
       { codes: regionCodes, names }, publicationWindow);
     if (!notice.models.length || incompleteDetails.some(reason => reasonCodes.includes(reason))) {

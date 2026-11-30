@@ -122,6 +122,22 @@ let signedOutReceipt = null;
 // 사이드바 '새 대화': 채팅 홈으로 이동한 뒤 입력창에 초점을 둔다(빈 채팅을 미리 만들지 않는다).
 let pendingComposerFocus = false;
 let profileCheck = null, profileConfigured = null, profilePromptShownFor = null;
+
+async function startRecommendedAnalysis(input, chatId = null) {
+  const account = epoch, version = routeVersion;
+  const ownerId = state.session?.id;
+  const route = readRoute();
+  if (!ownerId || state.suspended || state.sessionProblem ||
+    (chatId ? route.key !== 'chat' || route.chatId !== chatId : route.key !== 'home')) return;
+  const result = await api.startNoticeAnalysis(input, { chatId, ownerId });
+  if (account !== epoch) return;
+  void loadHistory();
+  if (version === routeVersion) {
+    navigate('#run/' + result.analysisId + '/' + result.runId);
+    announce('분석을 접수했습니다.');
+  }
+}
+
 const searchPage = createSearchPage({ root, render, user: () => state.session, selectNotice: selectSearchNotice });
 const chatHome = createChatHome({
   root,
@@ -130,17 +146,7 @@ const chatHome = createChatHome({
   user: () => state.session,
   navigate,
   readProfile: readWorkspaceProfile,
-  async onStartRecommendation(input) {
-    const account = epoch, version = routeVersion;
-    if (!state.session || state.suspended || readRoute().key !== 'home') return;
-    const result = await api.startNoticeAnalysis(input, { ownerId: state.session.id });
-    if (account !== epoch) return;
-    void loadHistory();
-    if (version === routeVersion) {
-      navigate('#run/' + result.analysisId + '/' + result.runId);
-      announce('분석을 접수했습니다.');
-    }
-  },
+  onStartRecommendation: startRecommendedAnalysis,
   openAuth() {
     openDialog(authDialog(), '#auth-email');
   },
@@ -154,6 +160,7 @@ const chatView = createChatView({
   announce,
   user: () => state.session,
   navigate,
+  onStartRecommendation: startRecommendedAnalysis,
   openAuth() {
     openDialog(authDialog(), '#auth-email');
   },

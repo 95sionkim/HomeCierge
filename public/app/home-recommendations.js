@@ -1,4 +1,4 @@
-import { badge, errorText, esc, icon, won } from './display.js';
+import { badge, errorText, esc, icon, isoDate, won } from './display.js';
 
 const kindLabels = {
   new_sale: '신규 분양',
@@ -7,17 +7,19 @@ const kindLabels = {
   resupply: '재공급',
 };
 
-export function recommendationId(notice) {
-  return `${notice.houseManageNo}-${notice.noticeNo}-${notice.edition}`;
+export function recommendationId(notice, replyId = '') {
+  const noticeId = `${notice.houseManageNo}-${notice.noticeNo}-${notice.edition}`;
+  return replyId ? `${replyId}-${noticeId}` : noticeId;
 }
 
-export function selectedRecommendationModel(notice, selected) {
-  return notice.models.find(model => model.modelNo === selected.get(recommendationId(notice))) ?? notice.models[0];
+export function selectedRecommendationModel(notice, selected, replyId = '') {
+  return notice.models.find(model => model.modelNo === selected.get(recommendationId(notice, replyId))) ?? notice.models[0];
 }
 
-function card(notice, selected, busy, starting) {
-  const id = recommendationId(notice);
-  const model = selectedRecommendationModel(notice, selected);
+export function recommendationCard(notice, selected, busy, starting, replyId = '') {
+  const id = recommendationId(notice, replyId);
+  const reply = replyId ? ` data-recommendation-reply="${esc(replyId)}"` : '';
+  const model = selectedRecommendationModel(notice, selected, replyId);
   const label = `${model.areaClass}㎡형 · ${model.houseType}`;
   const open = notice.applicationStatus === 'open';
   const { start, end } = notice.application;
@@ -30,15 +32,39 @@ function card(notice, selected, busy, starting) {
     </div>
     <p class="recommendation-period small muted">접수 ${esc(period)}</p>
     ${notice.models.length > 1 ? `<label class="recommendation-model" for="recommendation-model-${esc(id)}">주택형
-      <select id="recommendation-model-${esc(id)}" data-recommendation-model="${esc(id)}"${busy ? ' disabled' : ''}>
+      <select id="recommendation-model-${esc(id)}" data-recommendation-model="${esc(id)}"${reply}${busy ? ' disabled' : ''}>
         ${notice.models.map(item => `<option value="${esc(item.modelNo)}"${item.modelNo === model.modelNo ? ' selected' : ''}>${esc(`${item.areaClass}㎡형 · ${item.houseType}`)}</option>`).join('')}
       </select></label>` : `<p class="recommendation-model"><span>주택형</span><strong>${esc(label)}</strong></p>`}
     <div class="recommendation-price"><div>최고분양가 <span>(옵션 제외)</span></div><strong>${esc(won(model.apiTopPriceWon))}</strong></div>
     <button type="button" class="action primary compact recommendation-start" id="recommendation-start-${esc(id)}"
-      data-recommendation-start="${esc(id)}" aria-labelledby="recommendation-start-${esc(id)} recommendation-title-${esc(id)}"${busy ? ' disabled' : ''}>
+      data-recommendation-start="${esc(id)}"${reply} aria-labelledby="recommendation-start-${esc(id)} recommendation-title-${esc(id)}"${busy ? ' disabled' : ''}>
       ${starting === id ? '분석 접수 중' : '분석하러 가기'} ${icon('arrow-right')}
     </button>
   </article>`;
+}
+
+export function recommendationInput(notice, selected, replyId = '') {
+  const { noticeSource, houseManageNo, noticeNo, edition } = notice;
+  const { modelNo } = selectedRecommendationModel(notice, selected, replyId);
+  return { kind: 'notice', noticeSource, houseManageNo, noticeNo, edition, modelNo };
+}
+
+export function isChatRecommendationResult(data) {
+  return data?.contractVersion === 'home-recommendations/v1' &&
+    ['ready', 'partial', 'unavailable'].includes(data.status) && isoDate(data.asOf) &&
+    Array.isArray(data.notices) && (data.status !== 'unavailable' || data.notices.length === 0) &&
+    data.notices.every(notice => notice &&
+      typeof notice.title === 'string' && typeof notice.edition === 'string' &&
+      /^\d{10}$/.test(notice.houseManageNo) && /^\d{10}$/.test(notice.noticeNo) &&
+      ['applyhome_apt', 'applyhome_remainder'].includes(notice.noticeSource) &&
+      ['open', 'upcoming'].includes(notice.applicationStatus) && isoDate(notice.application?.start) &&
+      isoDate(notice.application?.end) && notice.application.start <= notice.application.end &&
+      Array.isArray(notice.models) && notice.models.length > 0 &&
+      notice.models.every(model => model && /^\d{1,20}$/.test(model.modelNo) &&
+        typeof model.houseType === 'string' && Number.isInteger(model.areaClass) &&
+        model.areaClass >= 1 && model.areaClass <= 999 && typeof model.apiTopPriceWon === 'string' &&
+        /^[1-9]\d{0,19}$/.test(model.apiTopPriceWon))) &&
+    new Set(data.notices.map(notice => recommendationId(notice))).size === data.notices.length;
 }
 
 export function recommendationsMarkup(s) {
@@ -62,7 +88,7 @@ export function recommendationsMarkup(s) {
       <button class="text-button" type="button" data-chat-home="reload-recommendations">다시 조회</button></p>` : ''}
     ${s.recommendationStartError ? `<p class="plan-error" role="alert">${esc(s.recommendationStartError)}</p>` : ''}
     ${items.length ? `<p class="small muted recommendation-source">청약홈 API · 저장한 프로필 조건을 적용했습니다.</p>
-      <div class="chat-list-grid">${items.map(item => card(item, s.recommendationModels, s.busy, s.recommendationStarting)).join('')}</div>` : ''}
+      <div class="chat-list-grid">${items.map(item => recommendationCard(item, s.recommendationModels, s.busy, s.recommendationStarting)).join('')}</div>` : ''}
     ${partial ? '<p class="small muted">확인된 공고만 보여 드립니다. 일정·지역·주택형·최고분양가가 미확인인 공고가 있거나 수집 자료가 최신이 아닐 수 있어요.</p>' : ''}
     ${s.recommendations?.status === 'ready' && !items.length ? '<p class="small muted">확인한 접수 중·예정 공고 중 프로필 조건에 맞는 주택형이 없습니다.</p>' : ''}
   </section>`;

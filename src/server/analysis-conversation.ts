@@ -1,4 +1,5 @@
 import type { ComparisonSnapshot } from './analysis-runs.js';
+import { isExternalWebTitle, isExternalWebUrl } from '../../public/app/external-web-citation.js';
 import { ApiError, isUuid, readJsonRequest } from './http-input.js';
 import { isDate, isPublicLabel, isTimestamp } from './public-fields.js';
 
@@ -947,11 +948,15 @@ function readAgentReply(value: unknown): AgentReply | null {
     }
     for (const item of raw.citations) {
       const c = object(item);
-      if (typeof c.kind !== 'string' || !citationKinds.has(c.kind)
-        || !isPublicLabel(c.reference, 120) || !isPublicLabel(c.label, 120)) {
+      if (c.kind === 'external_web') {
+        if (!isExternalWebUrl(c.reference) || !isExternalWebTitle(c.label)) throw new Error('invalid_conversation_response');
+        parsedCitations.push({ kind: c.kind, reference: c.reference, label: c.label });
+      } else if (typeof c.kind === 'string' && citationKinds.has(c.kind)
+        && isPublicLabel(c.reference, 120) && isPublicLabel(c.label, 120)) {
+        parsedCitations.push({ kind: c.kind, reference: c.reference, label: c.label });
+      } else {
         throw new Error('invalid_conversation_response');
       }
-      parsedCitations.push({ kind: c.kind, reference: c.reference, label: c.label });
     }
   }
 

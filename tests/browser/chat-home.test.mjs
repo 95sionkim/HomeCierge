@@ -14,6 +14,7 @@ const OWNER_B = { id: 'b2000000-0000-4000-8000-000000000002', email: 'beta@examp
 const AS_OF = '2026-11-22';
 const OBSERVED_AT = '2026-11-22T00:17:00+09:00';
 const PUB_WINDOW = { start: '2026-08-25', end: '2026-11-22' };
+const RECOMMEND_QUERY = '성동구에서 분양가 7억 5천만 원 이하인 접수 중 청약 찾아줘';
 const CONFIGURED_PROFILE = {
   contractVersion: 'shared-profile/v1', revision: 2, updatedAt: '2026-11-21T09:00:00Z', destination: null,
   conditions: { region_codes: ['11200'], sale_price_budget_max_won: '750000000',
@@ -96,6 +97,7 @@ function createInMemoryStore() {
   const msgReqKeys = new Map();
   const runReqKeys = new Map();
   const index = makeSyntheticIndex();
+  let recommendationIndexAvailable = true;
   let tick = Date.parse('2026-11-22T01:00:00Z');
   const nextIso = () => new Date((tick += 1000)).toISOString();
 
@@ -144,7 +146,10 @@ function createInMemoryStore() {
       getUser: async () => (owner ? { id: owner.id, isAnonymous: false } : null),
       getProfile: async () => null,
       getUploadContent: async () => null,
-      getNoticeSearchIndex: async () => index,
+      getNoticeSearchIndex: async () => {
+        if (!recommendationIndexAvailable) throw new ApiError('backend_unavailable');
+        return index;
+      },
       readSearchProfile: async () => CONFIGURED_PROFILE,
       runAnalysis: async (op) => {
         if (op.action === 'get') {
@@ -214,6 +219,12 @@ function createInMemoryStore() {
           }
           const userMessage = { id: randomUUID(), role: 'user', content: op.message, createdAt: nextIso() };
           const assistantMessage = { id: randomUUID(), role: 'assistant', content: assistantReplyFor(op), createdAt: nextIso() };
+          if (op.message === RECOMMEND_QUERY) {
+            userMessage.agentReply = {
+              id: randomUUID(), status: 'queued', model: 'gpt-6.2-sol',
+              assistantMessageId: assistantMessage.id, answer: null, citations: [], completedAt: null,
+            };
+          }
           messages.get(chat.chatId).push(userMessage, assistantMessage);
           chat.updatedAt = assistantMessage.createdAt;
           msgReqKeys.set(rk, { userMessage, assistantMessage });
@@ -285,7 +296,25 @@ function createInMemoryStore() {
     createBackend: createBackendFor,
   });
 
-  return { handler };
+  return {
+    handler,
+    setRecommendationIndexAvailable(available) {
+      recommendationIndexAvailable = available;
+    },
+    settleRecommendations(chatId) {
+      for (const message of messages.get(chatId) ?? []) {
+        if (message.agentReply?.status !== 'queued') continue;
+        Object.assign(message.agentReply, {
+          status: 'answered', intent: 'recommendations', answer: '조건에 맞는 접수 중 청약 공고를 확인해 볼게요.',
+          recommendationConditions: {
+            regionCodes: ['11200'], salePriceBudgetMaxWon: '750000000',
+            exclusiveArea: { basis: 'exclusive_area_class', min: 59, max: 84 }, applicationStatuses: ['open'],
+          },
+          completedAt: nextIso(),
+        });
+      }
+    },
+  };
 }
 
 async function attachAuthAdapter(context, initialUser, { profile = CONFIGURED_PROFILE, profileError = null } = {}) {
@@ -394,6 +423,111 @@ test('home recommends matching API models and starts the selected analysis only 
       edition: '2026-11-10', modelNo: '02',
     }]);
   } finally {
+    await context.close();
+  }
+});
+
+test('a first home message yields read-only recommendations in its saved chat and starts the selected linked analysis', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const starts = [];
+  let chatId, delayedDetail, releaseDelayedDetail;
+  try {
+    await attachAuthAdapter(context, OWNER_A);
+    await context.route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (request.method() === 'POST' && url.pathname === '/api/v1/chats/' + chatId + '/analyses') {
+        starts.push({ path: url.pathname, body: request.postDataJSON() });
+      }
+      if (delayedDetail && request.method() === 'GET' && url.pathname === '/api/v1/chats/' + chatId &&
+        request.headers().authorization === 'Bearer ' + OWNER_A.token) {
+        const { started, release } = delayedDetail;
+        delayedDetail = null;
+        const response = await route.fetch();
+        started();
+        await release;
+        await route.fulfill({ response }).catch(() => {});
+        return;
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(origin + '/#home');
+    const composer = page.locator('#chat-home-input');
+    await composer.fill(RECOMMEND_QUERY);
+    await composer.press('Enter');
+    await page.waitForFunction(() => location.hash.startsWith('#chat/'));
+    chatId = await page.evaluate(() => location.hash.slice('#chat/'.length));
+    const pending = page.getByText('AI 응답 작성 중');
+    await pending.waitFor();
+    assert.equal(await page.locator('.chat-recommendations').count(), 0);
+    assert.equal(await page.getByText(/개인 청약 자격 판정이나 가격 전망은 제공하지 않습니다/).count(), 0);
+
+    store.setRecommendationIndexAvailable(false);
+    store.settleRecommendations(chatId);
+    const retry = page.getByRole('button', { name: '추천 공고 다시 조회' });
+    await retry.waitFor();
+    assert.deepEqual(starts, []);
+    store.setRecommendationIndexAvailable(true);
+    await retry.click();
+    const recommendations = page.getByRole('region', { name: '추천 청약' });
+    const cards = recommendations.getByRole('article', { name: '합성 가람 아파트' });
+    const firstCard = cards.first();
+    await firstCard.getByText('서울특별시 성동구 · 신규 분양').waitFor();
+    await firstCard.getByText('접수 2026-11-20 ~ 2026-11-24').waitFor();
+    const models = firstCard.getByRole('combobox', { name: '주택형' });
+    await models.selectOption('02');
+    await firstCard.getByText('6억 5,000만 원', { exact: true }).waitFor();
+
+    const input = page.locator('#chat-message-input');
+    await input.fill(RECOMMEND_QUERY);
+    await input.press('Enter');
+    await pending.waitFor();
+    store.settleRecommendations(chatId);
+    await cards.nth(1).waitFor();
+    const titleIds = await cards.evaluateAll(elements => elements.map(node => node.getAttribute('aria-labelledby')));
+    assert.equal(new Set(titleIds).size, 2);
+    assert.equal(await models.inputValue(), '02');
+    assert.equal(await cards.nth(1).getByRole('combobox', { name: '주택형' }).inputValue(), '01');
+    assert.equal(await page.getByRole('region', { name: '탐색 조건 확인 카드' }).count(), 0);
+    assert.equal(await page.getByText(/공고명이나 10자리 공고번호를 입력하시면/).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.deepEqual(starts, []);
+
+    await firstCard.getByRole('button', { name: /분석하러 가기/ }).click();
+    await page.waitForFunction(() => location.hash.startsWith('#run/'));
+    assert.equal(starts.length, 1);
+    assert.deepEqual(starts[0].body.input, {
+      kind: 'notice', noticeSource: 'applyhome_apt', houseManageNo: '9900000101', noticeNo: '9900000101',
+      edition: '2026-11-10', modelNo: '02',
+    });
+    assert.equal(starts[0].path, '/api/v1/chats/' + chatId + '/analyses');
+
+    await page.goto(origin + '/#chat/' + chatId);
+    await cards.nth(1).waitFor();
+    await page.getByRole('article', { name: '연결된 분석' }).getByText('합성 가람 아파트 · 059.0000C', { exact: true }).waitFor();
+    await page.goto(origin + '/#home');
+    let detailStarted;
+    const started = new Promise(resolve => { detailStarted = resolve; });
+    const release = new Promise(resolve => { releaseDelayedDetail = resolve; });
+    delayedDetail = { started: detailStarted, release };
+    await page.goto(origin + '/#chat/' + chatId);
+    await started;
+    await page.evaluate(next => window.__setSyntheticUser(next), OWNER_B);
+    await page.waitForFunction(() => location.hash === '#home');
+    releaseDelayedDetail();
+    assert.equal(await page.locator('.chat-recommendations').count(), 0);
+    await page.goto(origin + '/#chat/' + chatId);
+    await page.getByRole('heading', { name: '채팅을 찾을 수 없습니다.' }).waitFor();
+    assert.equal(await page.locator('.chat-recommendations').count(), 0);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    store.setRecommendationIndexAvailable(true);
+    releaseDelayedDetail?.();
     await context.close();
   }
 });

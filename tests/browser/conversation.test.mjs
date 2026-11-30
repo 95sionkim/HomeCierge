@@ -943,7 +943,7 @@ test('browser UI integrates end-to-end with real createHandler conversation rout
   }
 });
 
-test('comparison conversation renders AI explanation with model alongside rule-based answer and hides pending indicator on rejected/failed/expired/null', async () => {
+async function verifyCitedConversation(width) {
   const aid = 'f1000000-0000-4000-8000-000000000001';
   const rid = 'f1000000-0000-4000-8000-000000000002';
   const snap = 'f1000000-0000-4000-8000-000000000003';
@@ -953,13 +953,18 @@ test('comparison conversation renders AI explanation with model alongside rule-b
   const tFailed = 'f1000000-0000-4000-8000-000000000012';
   const tExpired = 'f1000000-0000-4000-8000-000000000013';
   const tNone = 'f1000000-0000-4000-8000-000000000014';
+  const tLegacy = 'f1000000-0000-4000-8000-000000000015';
+  const webUrl1 = 'https://example.org/교통?transport=bus&city=sample#안내';
+  const webUrl2 = 'https://example.com/transit';
+  const webTitle1 = '합성 교통 "자료" <img src=x onerror="window.__aiXss=3">';
+  const webTitle2 = '합성 노선 안내';
 
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width, height: 900 } });
   await installMockAuth(ctx, owner, [
     { id: aid, latest_run_id: rid, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-11-10T01:00:00Z' },
   ]);
 
-  let pollCount = 0;
+  let pollCount = 0, invalidWebUrl = false;
   await ctx.route('**/*', async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -979,8 +984,13 @@ test('comparison conversation renders AI explanation with model alongside rule-b
           : {
               status: 'answered',
               model: 'gpt-6.2-sol',
-              answer: '가람동에서 공급면적 ±5% 기준으로 주변 단지 2곳을 확인했습니다. <img src=x onerror="window.__aiXss=1">',
-              citations: [{ kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' }],
+              answer: '가람동에서 주변 단지 2곳을 확인했습니다. 내부 표시 [1]\n\n외부 검색\n합성 교통과 노선 안내 [1][2] <img src=x onerror="window.__aiXss=1">\n같은 웹 출처 [1], 연결되지 않은 표기 [3]',
+              citations: [
+                { kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' },
+                { kind: 'external_web', reference: invalidWebUrl ? 'https://@example.org/transit' : webUrl1, label: webTitle1 },
+                { kind: 'condition', reference: 'period', label: '비교 기간' },
+                { kind: 'external_web', reference: webUrl2, label: webTitle2 },
+              ],
               completedAt: '2026-11-10T01:02:00Z',
             };
       return route.fulfill({
@@ -1040,6 +1050,15 @@ test('comparison conversation renders AI explanation with model alongside rule-b
               proposal: null,
               agentReply: null,
             },
+            {
+              id: tLegacy, runId: rid, message: '이전에 저장한 질문', intent: 'help',
+              createdAt: '2026-11-10T01:08:00Z', answer: '규칙 기반: 기존 답변입니다.', proposal: null,
+              agentReply: {
+                status: 'answered', model: 'gpt-6.2-sol', answer: '기존 문장의 일반 번호 표기 [1]',
+                citations: [{ kind: 'comparison', reference: 'comparison/v1', label: '이전 비교 결과 요약' }],
+                completedAt: '2026-11-10T01:08:03Z',
+              },
+            },
           ],
         },
       });
@@ -1051,6 +1070,7 @@ test('comparison conversation renders AI explanation with model alongside rule-b
     const page = await ctx.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(`${origin}/#run/${aid}/${rid}`);
+    if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
 
     // 최초 응답에서 규칙 기반 답변이 바로 보이고, queued 턴에만 'AI 설명 작성 중'이 표시된다.
     const turn1 = page.locator(`[data-turn-id="${tAnswered}"]`);
@@ -1073,11 +1093,49 @@ test('comparison conversation renders AI explanation with model alongside rule-b
     await aiBlock.getByText('AI 설명').waitFor();
     await aiBlock.getByText('gpt-6.2-sol').waitFor();
     await aiBlock.getByText('비교 결과 요약').waitFor();
+    const external = aiBlock.locator('.conv-ai-web-answer');
+    const inline = external.getByRole('link');
+    assert.deepEqual(await inline.allTextContents(), ['[1]', '[2]', '[1]']);
+    assert.deepEqual(await inline.evaluateAll(links => links.map(link => link.getAttribute('href'))), [webUrl1, webUrl2, webUrl1]);
+    assert.equal(await aiBlock.locator('.conv-msg-body > p a').count(), 0);
+    await external.getByText(/연결되지 않은 표기 \[3\]/).waitFor();
+    const titleLinks = aiBlock.getByRole('region', { name: '웹 출처' }).getByRole('link');
+    assert.deepEqual(await titleLinks.evaluateAll(links => links.map(link => link.getAttribute('href'))), [webUrl1, webUrl2]);
+    await titleLinks.first().getByText(webTitle1, { exact: false }).waitFor();
+    for (const link of [...await inline.all(), ...await titleLinks.all()]) {
+      assert.equal(await link.getAttribute('target'), '_blank');
+      assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    }
+    assert.equal(await aiBlock.locator('img').count(), 0);
     await turn1.locator('.conv-msg-agent').getByText('규칙 기반: 비교표에 포함된 주변 단지는 2곳입니다.').waitFor();
     assert.equal(await page.locator('.conv-ai-pending').count(), 0);
     assert.equal(pollCount, 2);
     assert.equal(await page.evaluate(() => window.__aiXss ?? null), null);
+    const legacy = page.locator(`[data-turn-id="${tLegacy}"] .conv-msg-ai`);
+    await legacy.getByText('기존 문장의 일반 번호 표기 [1]', { exact: true }).waitFor();
+    await legacy.getByText('이전 비교 결과 요약', { exact: true }).waitFor();
+    assert.equal(await legacy.getByRole('link').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.goto(`${origin}/#analyses`);
+    await page.getByRole('heading', { name: '내 분석', exact: true }).waitFor();
+    await page.goto(`${origin}/#run/${aid}/${rid}`);
+    if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
+    await titleLinks.first().waitFor();
+    assert.equal(await titleLinks.first().getAttribute('href'), webUrl1);
+    assert.equal(pollCount, 3);
+
+    if (width === 1440) {
+      invalidWebUrl = true;
+      await page.reload();
+      await page.locator('.conversation-panel .conv-inline-error').waitFor();
+      assert.equal(await page.locator('.conv-ai-inline-cite, .conv-ai-web-sources').count(), 0);
+    }
   } finally {
     await ctx.close();
   }
-});
+}
+
+for (const width of [1440, 390]) {
+  test(`comparison conversation preserves web citations, scopes links and retains old replies at ${width}px`, () => verifyCitedConversation(width));
+}
