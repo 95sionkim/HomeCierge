@@ -8,7 +8,7 @@
 python3 scripts/run_analysis_worker.py --demo
 ```
 
-예시는 2026년 10월 10일부터 31일까지로 사용자가 지정한 기간을 사용한다. 공고 주택형(`084.0000A`)의 대상 평형은 `84㎡형`(전용면적 정수부 `84`)이며 확인된 공고 공급면적은 참고용 `112.400㎡`다. 101호의 분양가와 필수 옵션 소계는 7억 1천만 원이고, 102호의 필수 옵션은 미확인이다. 비교 A(`excluUseAr` `84.00㎡`, 참고 공급면적 `112.50㎡`)와 B(`excluUseAr` `84.50㎡`, 참고 공급면적 `110.00㎡`) 모두 같은 법정동(`가람동`)의 `84㎡형` 거래로 확인 좌표 간 직선거리순으로 A, B 순으로 표시한다. B의 분양권과 입주권은 따로 읽는다. 이 예시의 위치·거래·면적 대응은 모두 합성이다. [수집 입력](../../tests/fixtures/ingestion-v0.json) · [단지·면적 대응 근거](../../tests/fixtures/comparison-evidence-v1.json)
+이전 세 거래 종류의 저장 형식을 보여 주는 합성 예시는 2026년 10월 10일부터 31일까지로 사용자가 지정한 기간을 사용한다. 공고 주택형(`084.0000A`)의 대상 평형은 `84㎡형`(전용면적 정수부 `84`)이며 확인된 공고 공급면적은 참고용 `112.400㎡`다. 101호의 분양가와 필수 옵션 소계는 7억 1천만 원이고, 102호의 필수 옵션은 미확인이다. 비교 A(`excluUseAr` `84.00㎡`, 참고 공급면적 `112.50㎡`)와 B(`excluUseAr` `84.50㎡`, 참고 공급면적 `110.00㎡`) 모두 같은 법정동(`가람동`)의 `84㎡형` 거래로 확인 좌표 간 직선거리순으로 A, B 순으로 표시한다. B의 분양권과 입주권은 따로 읽는다. 이 예시의 위치·거래·면적 대응은 모두 합성이다. [수집 입력](../../tests/fixtures/ingestion-v0.json) · [단지·면적 대응 근거](../../tests/fixtures/comparison-evidence-v1.json)
 
 ## 결과를 조회한다
 
@@ -31,7 +31,7 @@ python3 scripts/run_analysis_worker.py --demo
 | --- | --- |
 | `target`, `conditions`, `noticePrice` | 선택 주택형·대상 평형(`target.exclusiveAreaM2`, `target.areaClass`, 표시 `84㎡형`)·참고 공고 공급면적(`target.supplyArea`)·비교 기준(`conditions.area`: `{"basis":"exclusive_area_class","class":84}`)·기간과 분양가+필수 옵션 소계를 읽는다. 확인된 호실·가격 구간만 가격 계산에 사용한다. 이전에 저장된 공급면적 ±5% 결과(`conditions.area.basis = "supply"`)도 읽기 호환을 유지한다. |
 | `regionDecision`, `appliedScope`, `collections` | 같은 법정동·읍·면을 먼저 판정한다. 필요한 범위·월·출처의 조회와 후보 판별이 끝나 대상 평형 주변 후보 0개를 입증한 때만 구 또는 구 없는 시·군으로 넓힌다. 수집 실패·부분 수집·전용면적 미확인·단지 식별 미확인·지역 미확인 거래는 정상 0개 근거가 아니다. |
-| `comparables`, `tradeKinds` | 매매·분양권·입주권을 합쳐 고유 주변 최대 5단지다. 단지 안의 같은 평형(`areaClass`) 거래는 전용면적 소수점이 달라도 한 묶음으로 종류별 건수·최소·중위·최대로 읽는다. 1~2건은 적은 표본으로 표시한다. 단지 순서는 확인 좌표 간 직선거리순(`selectionReason`: `"straight_line_distance"` / `"straight_line_rank_pending"` / `"manual_replacement"`)이다. `supplyAreaReference`(`status`: `"single"` | `"range"` | `"unavailable"`, `m2`, `minM2`, `maxM2`, `evidence` 또는 `reasonCode`)는 참고 표시 전용이며 포함 여부·순위에 쓰지 않는다. |
+| `comparables`, `tradeKinds` | 새 분석(Q-55)은 매매 고유 주변 최대 5단지다. 이전 저장 결과는 당시 선택한 거래 종류를 따른다. 단지 안의 같은 평형(`areaClass`) 거래는 전용면적 소수점이 달라도 한 묶음으로 종류별 건수·최소·중위·최대로 읽는다. 1~2건은 적은 표본으로 표시한다. 단지 순서는 확인 좌표 간 직선거리순(`selectionReason`: `"straight_line_distance"` / `"straight_line_rank_pending"` / `"manual_replacement"`)이다. `supplyAreaReference`(`status`: `"single"` | `"range"` | `"unavailable"`, `m2`, `minM2`, `maxM2`, `evidence` 또는 `reasonCode`)는 참고 표시 전용이며 포함 여부·순위에 쓰지 않는다. |
 | `candidatePool` | 적용 범위 판정에 사용한 주변 단지 후보 목록이다. 현재 적용 지역과 같은 평형 기준을 통과한 후보(`eligible: true`, `areaClass`, `supplyAreaReference`, `distanceMeters`)와 범위 밖(`outside_applied_region`)·다른 평형(`outside_area_class`)·미확인 후보(`eligible: false`, `reasonCode`)를 구분해 O-1 단지 교체 편집과 대화 안내에 사용한다. |
 | `rankingComplete` | 수집이나 동률·좌표 미확인 판정이 남으면 `false`다. 확인한 후보를 보여주되 최종 순위로 안내하지 않는다. |
 | `targetReferences`, `holds`, `exclusions` | 대상 단지 자체 거래(`target_complex_trade`), 결론을 유보한 관측과 사유(`target_area_class_unverified`, `trade_link_unverified`, `trade_complex_identity_unverified`, `straight_line_distance_tie`, `straight_line_distance_unverified` 등), 근거를 갖춰 제외한 관측(`outside_area_class`, `cancelled_trade`, `outside_contract_period`, `outside_applied_region` 등)을 구분한다. |
@@ -44,7 +44,7 @@ python3 scripts/run_analysis_worker.py --demo
 
 ## 입력과 결과를 보관한다
 
-현재 실행 API는 분석 초안에 지정한 호실·교체 요청을 읽는다. 기존 수집본으로 다시 실행하면 그때의 조건을 재사용한다. 완료된 실행의 비교 대화와 O-1 비교 조건 편집 패널에서는 계약 기간·거래 종류·단지 직접 교체를 제안할 수 있다(공급면적 허용 범위 변경은 Q-52로 폐지). 사용자가 승인한 변경은 같은 수집본으로 접수하는 해당 분석의 새 실행에만 적용하며 공유 프로필은 바꾸지 않는다. [조건 변경 개발 순서](../development-plan.md)
+현재 실행 API는 분석 초안에 지정한 호실·교체 요청을 읽는다. 기존 실수집본으로 다시 실행하면 매매만 사용한다(Q-55). 매매를 수집하지 않은 자료는 공고에서 새 분석을 시작한다. 완료된 실행의 비교 대화와 O-1 비교 조건 편집 패널에서는 계약 기간·단지 직접 교체를 제안할 수 있다(공급면적 허용 범위 변경은 Q-52로 폐지). 사용자가 승인한 변경은 같은 수집본으로 접수하는 해당 분석의 새 실행에만 적용하며 공유 프로필은 바꾸지 않는다. [조건 변경 개발 순서](../development-plan.md)
 
 수집한 자료와 지역·단지·면적을 대조한 근거는 별개다. 사용자의 분석 조건은 모델과 호실 등을 선택하는 데 사용한다. 작업자는 서버에서 등록한 근거, 출처·페이지·행 위치와 식별 정보를 해당 수집본에 대조한다. 공고 실행(`kind = "notice"`)과 업로드 보완 실행(`kind = "upload_supplement"`)에서 대상 주택형의 평형(`HOUSE_TY` 전용면적 정수부)과 계약 기간이 확인되고 기존 등록 근거가 없으면, 작업자는 행정안전부 법정동코드·청약홈 공고/주택형 참고 공급면적(Q-38·Q-52)·카카오 로컬 도로명주소 좌표(Q-39)로 `comparison-evidence/v1`을 자동 구성해 `finish_notice_with_evidence`로 수집본·비교 결과와 원자 저장한다. 저장된 근거는 같은 수집본의 기간·조건 변경 재계산(`kind = "snapshot"`)에서 외부 재조회 없이 그대로 재사용한다. 카카오 좌표의 저장·재사용이 `source_registry`에 허용되지 않은 상태에서는 원좌표를 저장하거나 캐시하지 않고 실행 중에만 직선거리를 계산한다. 합성 데모의 대응 자료는 그 버전으로 만든 수집본에만 재사용한다. 실자료 판단에는 출처별 이용 범위와 조사 기록을 적용한다. [자동 비교 근거 계약](auto-comparison-evidence.md) · [대표 단지 실자료 검증](be-05-real-case.md)
 
@@ -87,7 +87,7 @@ python3 scripts/run_analysis_worker.py --demo
 완료된 최신 실행의 비교표(S-05)에서는 O-1 비교 조건 편집 패널이나 대화 입력(“최근 6개월로 다시 비교해줘”, “매매만 비교해줘”, “합성 비교 A를 합성 비교 C로 바꿔줘” 등)으로 조건 변경을 제안할 수 있다. 제안은 `intent = "change_conditions"`와 `proposal.kind = "conditions"`(`previous`, `proposed`, `effective`, `status`, `resultRunId`)로 기존 분석 대화 턴(`private.analysis_chat_turns`)에 저장되므로 기존 개별·계정 삭제 범위(‘메시지·비교 대화 한 건’)가 그대로 적용된다. 모든 응답에는 `Cache-Control: private, no-store`를 적용하고, 다른 계정의 조회·제출·결정은 404를 반환한다.
 
 - **비교 평형 기준 고정 (Q-52)**: 비교 대상은 선택한 주택형과 같은 평형(`exclusive_area_class`, 전용면적 정수부)으로 고정하며 공급면적 허용 범위(`areaTolerancePercent`) 변경은 지원하지 않는다(`conditionBounds.areaEditable = false`). 구조화 요청에 `areaTolerancePercent`가 들어오면 400(DB `22023`)으로 거부하고, 자연어 면적 범위 변경 요청에는 같은 평형 기준을 안내하며 제안을 만들지 않는다. 과거 ±5% 결과와 턴 기록은 계속 읽을 수 있으며, 과거 ±5% 기준 실행 위에서 기간·거래 종류·단지 교체를 승인하면 새 Q-52 평형 결과로 재계산한다.
-- **거래 종류 (`tradeKinds`)**: 현재 수집본에 포함된 거래 종류(`sale`, `presale_right`, `occupancy_right`)의 비어 있지 않은 부분집합만 선택할 수 있다. 수집하지 않은 거래 종류를 요청하거나 적용 조건을 확인할 수 없으면 `409 conversation_condition_unavailable`을 반환한다.
+- **거래 종류 (`tradeKinds`)**. 새 실수집 비교는 `["sale"]`로 고정한다(Q-55). 이전 매매·권리 혼합 수집본에서도 매매만 재계산한다. 저장 결과 조회는 당시 거래 종류를 복원한다. 매매 자료가 없는 수집본을 재계산하면 `409 snapshot_sale_unavailable`로 새 공고 분석을 안내한다.
 - **비교 단지 직접 지정·교체 (`replacements`)**: 현재 적용 지역(같은 동·읍·면 또는 자동 확대된 구·시·군)과 같은 평형 기준을 통과한 후보(`candidatePool`의 `eligible: true`)만 기존 비교 단지와 교체해 고유 주변 단지 5개 이하를 유지한다. 범위 밖·다른 평형(`outside_area_class`)·미확인 후보는 사유를 표시하고 비교표에 넣지 않으며, 교체할 기존 단지가 불명확하면 임의로 빼지 않고 확인을 요청한다.
 - **승인과 작업자 검증**: 거절·취소·미응답은 기존 조건을 유지하며 공유 프로필은 변경하지 않는다. 승인 시 `read_comparison_work`가 승인된 조건(`comparisonConditions` 및 기간 포함 시 `comparisonPeriod`)을 작업자에게 전달하고, `finish_analysis_comparison`은 저장 결과가 승인된 기간·대상 평형(`exclusive_area_class` 및 관측 전용면적 정수부 일치)·거래 종류·`manual_replacement` 선정 이유(교체된 기존 단지 배제 및 적용 지역 소속 포함)와 일치하는지 DB에서 검사해 불일치 결과를 거부한다.
 

@@ -1035,7 +1035,7 @@ export function createConversationPanel({
         </div>
         <form id="conversation-form" class="conv-composer" novalidate>
           <label class="sr-only" for="conversation-input">비교 결과에 대해 질문하기</label>
-          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="왜 이 거래만 포함됐어? 또는 기간·거래 종류·단지 교체를 요청해 보세요" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
+          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="왜 이 거래만 포함됐어? 또는 계약 기간 변경이나 단지 교체를 요청해 보세요" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
           <div class="conv-composer-bar">
             <span id="conversation-hint" class="conv-hint"><span id="conversation-count" class="num${over ? ' is-over' : ''}">${trimmedCount} / ${MAX_CODE_POINTS}</span> · Enter 전송 · Shift+Enter 줄바꿈</span>
             <button type="submit" id="conversation-send-btn" class="action primary compact conv-send" aria-label="보내기"${sendDisabled ? ' disabled' : ''}>${icon(sending ? 'loader-circle' : 'send', sending ? 'spin' : '')}<span>보내기</span></button>

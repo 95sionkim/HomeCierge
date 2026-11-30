@@ -53,16 +53,16 @@ async function rpc(name, ...params) {
 
 const json = value => (value === null ? null : JSON.stringify(value));
 
-function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null) {
+function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null, conditions = null) {
   const python = `
 import json, sys
 sys.path.insert(0, 'scripts')
 from compare_trades import compare_snapshot
-ingestion, selection, evidence = json.load(sys.stdin)
-print(json.dumps(compare_snapshot(ingestion, selection, evidence), ensure_ascii=False))
+ingestion, selection, evidence, conditions = json.load(sys.stdin)
+print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_conditions=conditions), ensure_ascii=False))
 `;
   return JSON.parse(execFileSync('python3', ['-c', python], {
-    cwd: root, encoding: 'utf8', input: JSON.stringify([ingestion, selection, evidence]),
+    cwd: root, encoding: 'utf8', input: JSON.stringify([ingestion, selection, evidence, conditions]),
   }));
 }
 
@@ -112,7 +112,8 @@ async function finishCollectedRun(owner, llmAllowedSources = []) {
   const run = await rpc('enqueue_analysis_run', owner.analysisId, randomUUID(), json({ kind: 'snapshot', snapshotId }));
   await as('service_role');
   const job = await rpc('claim_analysis_run', 300, run.runId);
-  const comparison = runCompare(collectedIngestion, { modelNo: '01' }, collectedEvidence);
+  const work = await rpc('read_comparison_work', job.runId, job.generation, job.leaseToken);
+  const comparison = runCompare(work.ingestion, { modelNo: '01' }, work.evidence, work.comparisonConditions);
   const finished = await rpc('finish_analysis_comparison', job.runId, job.generation, job.leaseToken,
     null, null, json(comparison));
   return { runId: finished.runId, snapshotId, comparison };

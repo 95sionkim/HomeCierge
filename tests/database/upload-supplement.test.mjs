@@ -125,7 +125,7 @@ request = {
     'target': target,
     'asOf': '2026-11-10',
     'requestRegionCodes': ['99999'],
-    'tradeKinds': ['sale', 'presale_right', 'occupancy_right'],
+    'tradeKinds': ['sale'],
     'pageSize': 100,
 }
 notice = dict(sample['pages'][0]['body']['data'][0], HOUSE_MANAGE_NO=target['houseManageNo'],
@@ -192,6 +192,7 @@ else:
 comp_evidence = None
 if with_evidence:
     comp_evidence = dict(ev_fixture, dataOrigin='collected',
+                         tradeLinks=[link for link in ev_fixture['tradeLinks'] if link['source'] == 'apt_trade'],
                          target=dict(ev_fixture['target'], **target))
 selection = {'modelNo': '01', 'room': room} if room else {'modelNo': '01'}
 comparison = compare_snapshot(result, selection, comp_evidence)
@@ -270,7 +271,6 @@ async function finishBaseNoticeRun(userId, analysisId, { withEvidence = false, d
       [
         'applyhome_apt',
         'apt_trade',
-        'apt_rights',
         'synthetic-area-register',
         'synthetic-complex-register',
         'synthetic-coordinate-register',
@@ -794,13 +794,13 @@ test('approved condition changes on upload-supplement snapshots accept matching 
   const submitted = await rpc(
     'submit_analysis_condition_turn',
     analysisId, done1.runId, randomUUID(),
-    '매매만 비교해줘',
-    json({ tradeKinds: ['sale'] }),
+    '10월 매매만 비교해줘',
+    json({ period: { start: '2026-10-01', end: '2026-10-31' } }),
   );
   const turn = submitted.turns.at(-1);
   assert.equal(turn.intent, 'change_conditions');
   assert.equal(turn.proposal.status, 'pending');
-  assert.deepEqual(turn.proposal.effective, { tradeKinds: ['sale'] });
+  assert.deepEqual(turn.proposal.effective, { period: { start: '2026-10-01', end: '2026-10-31' } });
 
   const approved = await rpc('decide_analysis_chat_turn', analysisId, done1.runId, turn.id, 'approve');
   const r2 = approved.turns.find(t => t.id === turn.id).proposal.resultRunId;
@@ -809,7 +809,7 @@ test('approved condition changes on upload-supplement snapshots accept matching 
   await as('service_role');
   const job2 = await rpc('claim_analysis_run', 300, r2);
   const work2 = await rpc('read_comparison_work', job2.runId, job2.generation, job2.leaseToken);
-  assert.deepEqual(work2.comparisonConditions, { tradeKinds: ['sale'] });
+  assert.deepEqual(work2.comparisonConditions, { period: { start: '2026-10-01', end: '2026-10-31' } });
   assert.ok(work2.evidence !== null);
 
   const prepared2 = runWorkerPrepare(job2.input, work2).comparison;
@@ -879,8 +879,8 @@ test('approved condition changes on upload-supplement snapshots accept matching 
   const uSubmitted = await rpc(
     'submit_analysis_condition_turn',
     unpinnedAnalysisId, uDone1.runId, randomUUID(),
-    '매매만 비교해줘',
-    json({ tradeKinds: ['sale'] }),
+    '10월 매매만 비교해줘',
+    json({ period: { start: '2026-10-01', end: '2026-10-31' } }),
   );
   const uTurnId = uSubmitted.turns.at(-1).id;
   const uR2 = (await rpc('decide_analysis_chat_turn', unpinnedAnalysisId, uDone1.runId, uTurnId, 'approve'))
@@ -890,7 +890,7 @@ test('approved condition changes on upload-supplement snapshots accept matching 
   const uJob2 = await rpc('claim_analysis_run', 300, uR2);
   const uWork2 = await rpc('read_comparison_work', uJob2.runId, uJob2.generation, uJob2.leaseToken);
   assert.equal(uWork2.evidence, null);
-  assert.deepEqual(uWork2.comparisonConditions, { tradeKinds: ['sale'] });
+  assert.deepEqual(uWork2.comparisonConditions, { period: { start: '2026-10-01', end: '2026-10-31' } });
   const uPrepared2 = runWorkerPrepare(uJob2.input, uWork2).comparison;
   assert.equal(uPrepared2.collections.length > 0, true);
 

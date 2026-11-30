@@ -116,6 +116,7 @@ export function errorText(error) {
     notice_search_source_use_not_allowed: '현재 출처의 공고 목록 표시 조건을 확인 중입니다.',
     directory_page_changed: '목록을 읽는 중 기준일이나 자료가 바뀌었습니다. 다시 조회하세요.',
     run_rate_limited: '최근 분석 요청이 많습니다. 1분 뒤 다시 시도하세요.',
+    snapshot_sale_unavailable: '이 수집본에는 매매 자료가 없습니다. 공고에서 새 분석을 시작하면 매매를 수집합니다.',
     run_conflict: '공고 정보 또는 실행 상태가 달라졌습니다. 최신 목록을 다시 확인하세요.',
     comparison_not_available: '아직 저장된 비교 결과가 없습니다. 실행 상태를 확인하세요.',
     comparison_source_restricted: '이 결과에 사용된 출처의 표시 권한을 확인 중입니다.',

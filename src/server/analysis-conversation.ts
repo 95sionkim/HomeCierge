@@ -425,7 +425,7 @@ export function interpretChat(message: string, result: Result): InterpretResult 
         }
       }
     }
-    if (!nextKinds || !nextKinds.length) return explain('help');
+    if (!nextKinds || !nextKinds.length || (result.dataOrigin === 'collected' && nextKinds.some(k => k !== 'sale'))) return explain('help');
     if (sameTradeKinds(nextKinds, current)) requestedKindsSame = true;
     else patch.tradeKinds = nextKinds;
   }
@@ -668,12 +668,15 @@ function describeConditionDiff(proposal: ConditionProposal, result: Result): str
 function explainConditionGuidance(message: string, result: Result): string | null {
   const plain = message.normalize('NFC').replace(/\s+/gu, ' ');
   if (negationWords.test(plain) || profileScopeWords.test(plain)) return null;
+  if (result.dataOrigin === 'collected' && /매매|분양권|입주권|거래\s*(?:종류|유형)/u.test(plain)) {
+    return '새 비교는 아파트 매매만 사용합니다. 이전 분석에서는 저장 당시의 거래 종류를 확인할 수 있습니다.';
+  }
   if (areaChangeAction.test(plain) && /(?:공급\s*|전용\s*)?면적|허용\s*(?:범위|오차)|±|\+\/-/u.test(plain)) {
     const area = object(result.conditions.area);
     const basisNote = area.basis === 'exclusive_area_class' && integer(area.class) && area.class >= 1
       ? `${area.class}㎡형(전용면적 정수부)`
       : '같은 평형(전용면적 정수부)';
-    return `주변 실거래 비교는 선택한 주택형과 같은 ${basisNote} 기준으로 적용되며 공급면적 허용 범위(±%) 변경은 지원하지 않습니다. 계약 기간, 거래 종류, 비교 단지 교체는 변경할 수 있습니다.`;
+    return `주변 실거래 비교는 선택한 주택형과 같은 ${basisNote} 기준으로 적용되며 공급면적 허용 범위(±%) 변경은 지원하지 않습니다. 계약 기간과 비교 단지는 변경할 수 있습니다.`;
   }
   const rep = resolveReplacementIntent(plain, result);
   const currentNames = result.comparables
@@ -733,7 +736,7 @@ function answer(intent: Intent, result: Result, proposal: Proposal | null): stri
       return diff + ' 변경을 제안합니다. 승인하면 같은 수집본으로 새 비교를 계산하며, 공유 프로필은 바뀌지 않습니다.';
     }
     case 'help':
-      return '이 비교에 포함된 거래, 보류 사유, 비교 지역, 호실 가격이나 계약 기간을 물어보세요. 조건을 바꾸려면 “최근 6개월로 다시 비교해줘”, “매매만 비교해줘”처럼 요청하거나 조건 변경 패널을 여세요.';
+      return '이 비교에 포함된 거래, 보류 사유, 비교 지역, 호실 가격이나 계약 기간을 물어보세요. 조건을 바꾸려면 “최근 6개월로 다시 비교해줘”처럼 요청하거나 조건 변경 패널을 여세요.';
   }
 }
 
@@ -1019,7 +1022,9 @@ function validateStructuredConditions(conditions: ConditionPatch, result: Result
     throw new ApiError('invalid_conversation_input');
   }
   if (conditions.tradeKinds) {
-    if (!currentTradeKinds(result)) throw new ApiError('conversation_condition_unavailable');
+    if (!currentTradeKinds(result) || (result.dataOrigin === 'collected' && conditions.tradeKinds.some(k => k !== 'sale'))) {
+      throw new ApiError('conversation_condition_unavailable');
+    }
   }
   if (conditions.replacements) {
     if (result.appliedScope !== 'priority' && result.appliedScope !== 'expansion') {

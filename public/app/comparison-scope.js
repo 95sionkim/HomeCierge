@@ -397,10 +397,9 @@ export function comparisonScopeView(data) {
   const targetRefs = Array.isArray(data.targetReferences) ? data.targetReferences : [];
   const holds = Array.isArray(data.holds) ? data.holds : [];
   const exclusions = Array.isArray(data.exclusions) ? data.exclusions : [];
-  const configuredKinds = Array.isArray(data.conditions?.tradeKinds) && data.conditions.tradeKinds.length
-    ? data.conditions.tradeKinds
-    : Object.keys(tradeNames);
   const activeTradeKinds = data.tradeKinds ?? activeScopeObj?.tradeKinds ?? {};
+  const configuredKinds = (data.conditions?.tradeKinds ?? Object.keys(activeTradeKinds))
+    .filter((kind) => Object.hasOwn(tradeNames, kind));
   const priorityTradeKinds = priority?.tradeKinds ?? {};
   const holdsByReason = groupByReason(holds);
   const exclusionsByReason = groupByReason(exclusions);
@@ -486,11 +485,13 @@ export function comparisonScopeView(data) {
       activeTradeKinds[k]?.unresolvedRows === 0,
   );
   const kindFootnote =
-    !info.expanded && hasFoundKind && hasZeroKind
+    configuredKinds.length === 1 && configuredKinds[0] === 'sale'
+      ? '같은 동·읍·면의 매매를 모두 확인해 비교 대상이 0개일 때만 상위 구·시·군으로 확대합니다.'
+      : !info.expanded && hasFoundKind && hasZeroKind
       ? '한 거래 종류라도 우선 지역에 확인된 후보가 있으면 전체 범위를 유지합니다. 자료가 없는 거래 종류만 상위 지역에서 보충하지 않습니다.'
       : info.expansionHeld
         ? '모든 거래 종류의 조회·판별이 완료돼 전체 정상 0건일 때만 상위 구·시·군으로 확대합니다.'
-        : '매매·분양권·입주권은 같은 지역 범위에서 각각 분리해 판정합니다.';
+        : '선택한 거래 종류는 같은 지역 범위에서 각각 판정합니다.';
 
   // 후보 건수 요약
   const countMetrics = `<div class="scope-counts" aria-label="후보 판정 건수 요약">
@@ -599,14 +600,14 @@ export function comparisonScopeView(data) {
     </div>
     ${noticeHtml}
     ${countMetrics}
-    <div class="scope-kinds-wrap" aria-label="거래 종류별 판정">
+    ${configuredKinds.length ? `<div class="scope-kinds-wrap" aria-label="거래 종류별 판정">
       <div class="scope-subhead">
         <h3>거래 종류별 판정 상태</h3>
         <span class="small muted">${esc(info.expanded ? `${info.name} 기준` : `${info.priorityName || '현재 범위'} 기준`)}</span>
       </div>
       <div class="scope-kind-grid">${kindCards}</div>
       <p class="scope-kind-note">${icon('info')}${esc(kindFootnote)}</p>
-    </div>
+    </div>` : ''}
     ${candidateCardsHtml}
     ${targetRefHtml}
     ${breakdownHtml}

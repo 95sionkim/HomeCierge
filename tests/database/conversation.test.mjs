@@ -103,7 +103,8 @@ const submitConditions = (owner, runId, {
 const decideTurn = (owner, runId, turnId, decision) =>
   rpc('decide_analysis_chat_turn', owner.analysisId, runId, turnId, decision);
 
-function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null, period = null, conditions = null) {
+function runCompare(ingestion, selection = { modelNo: '01' }, evidence = null, period = null,
+  conditions = ingestion.dataOrigin === 'collected' ? { tradeKinds: ['sale'] } : null) {
   const python = `
 import json, sys
 sys.path.insert(0, 'scripts')
@@ -160,7 +161,7 @@ function noticeCaptureBundle(basisDate = '2026-11-10', modelNo = '01') {
     noticeSource: 'applyhome_apt',
     target: { houseManageNo: '9900000001', noticeNo: '9900000042', edition: day },
     asOf: basisDate, requestRegionCodes: ['99999'],
-    tradeKinds: ['sale', 'presale_right', 'occupancy_right'], pageSize: 100,
+    tradeKinds: ['sale'], pageSize: 100,
   };
   const python = `
 import json, sys
@@ -985,7 +986,7 @@ test('collected evidence pinning, notice-run no-escalation checks, leap-day hold
   const noticeNextJob = await claim({ runId: noticeNext });
   assert.deepEqual((await readWork(noticeNextJob)).comparisonPeriod, { start: '2026-09-01', end: '2026-10-31' });
   const noticeNarrowed = runCompare(bundle.result, { modelNo: '01' }, null, { start: '2026-09-01', end: '2026-10-31' });
-  assert.equal(noticeNarrowed.collections.length, 4);
+  assert.equal(noticeNarrowed.collections.length, 2);
   // 13개월 미필터 수집 목록이나 조작된 수집 목록은 차단한다.
   await assert.rejects(finishComparison(noticeNextJob, {
     ...noticeNarrowed, collections: bundle.comparison.collections,
@@ -1131,8 +1132,8 @@ t.setUp()
 scope = {'LAWD_CD': '99999', 'DEAL_YMD': '202610'}
 original = [item for page in t.bundle['pages'] if (page['source'], page['scope']) == (SALE, scope)
             for item in page['body']['response']['body']['items']['item']]
-extra = [('near-1', '112.2', '37.5025'), ('near-2', '112.7', '37.5030'), ('near-3', '113.0', '37.5035'), ('near-4', '113.4', '37.5040')]
-t.rows(SALE, original + [t.sale_row(name) for name, _, _ in extra])
+extra = [('near-1', '112.2', '37.5025'), ('near-2', '112.7', '37.5030'), ('near-3', '113.0', '37.5035'), ('near-4', '113.4', '37.5040'), ('near-5', '113.6', '37.5055')]
+t.rows(SALE, original + [t.sale_row(name, dealDay='27' if name == 'near-5' else '20') for name, _, _ in extra])
 for name, _, lat in extra:
     t.complex(name, latitude=lat)
 ingestion = replay(t.bundle)
@@ -1161,7 +1162,7 @@ test('condition changes validate input, keep one run per approval and bind worke
   const r1 = firstRun.runId;
   assert.deepEqual(baseComparison.comparables.map(c => c.complexId),
     ['comparison-a', 'near-1', 'near-2', 'near-3', 'near-4']);
-  const poolB = baseComparison.candidatePool.find(entry => entry.complexId === 'comparison-b');
+  const poolB = baseComparison.candidatePool.find(entry => entry.complexId === 'near-5');
   assert.equal(poolB.eligible, true);
   assert.equal(poolB.selected, false);
 
@@ -1170,7 +1171,7 @@ test('condition changes validate input, keep one run per approval and bind worke
   assert.deepEqual(opened.conditionBounds, {
     editable: true,
     period: { start: '2026-10-10', end: '2026-10-31', asOf: '2026-11-10' },
-    tradeKinds: ['sale', 'presale_right', 'occupancy_right'],
+    tradeKinds: ['sale'],
     areaToleranceMax: '5', areaEditable: false, replacementsEditable: true,
   });
 
@@ -1179,9 +1180,9 @@ test('condition changes validate input, keep one run per approval and bind worke
     null, {}, [], { other: true }, { areaTolerancePercent: '3' }, { areaTolerancePercent: '5' },
     { areaTolerancePercent: '0' }, { areaTolerancePercent: '-1' }, { areaTolerancePercent: '7' }, { areaTolerancePercent: 3 },
     { tradeKinds: [] }, { tradeKinds: ['sale', 'sale'] },
-    { tradeKinds: ['jeonse'] }, { tradeKinds: ['sale', 'presale_right', 'occupancy_right'] },
+    { tradeKinds: ['jeonse'] }, { tradeKinds: ['sale'] },
     { replacements: [] }, { replacements: [{ complexId: 'near-1', replaceComplexId: 'near-1' }] },
-    { replacements: [{ complexId: 'comparison-b' }] },
+    { replacements: [{ complexId: 'near-5' }] },
     { replacements: [{ complexId: 'x', replaceComplexId: 'near-1' }, { complexId: 'near-1', replaceComplexId: 'near-2' }] },
     { replacements: [{ complexId: 'x', replaceComplexId: 'near-1' }, { complexId: 'x', replaceComplexId: 'near-2' }] },
     { period: { start: '2026-10-10', end: '2026-10-31' } }, { period: { start: '2026-10-25', end: '2026-10-20' } },
@@ -1190,6 +1191,7 @@ test('condition changes validate input, keep one run per approval and bind worke
   }
   await assert.rejects(submitConditions(owner, r1, { conditions: { period: { start: '2026-10-09', end: '2026-10-31' } } }),
     periodUnavailable);
+  await assert.rejects(submitConditions(owner, r1, { conditions: { tradeKinds: ['sale', 'presale_right'] } }), conditionUnavailable);
   assert.equal((await readConversation(owner, r1)).turns.length, 0);
 
   // 다른 계정은 존재 여부를 알 수 없도록 404로 막는다.
@@ -1198,38 +1200,38 @@ test('condition changes validate input, keep one run per approval and bind worke
   await as('authenticated', owner.userId);
 
   // 제출은 대기 제안만 만들고 같은 요청 ID 재전송은 같은 결과, 다른 내용은 충돌이다.
-  const kindsKey = randomUUID();
-  const kindsSubmit1 = await submitConditions(owner, r1, {
-    requestId: kindsKey, message: '입주권을 빼고 매매·분양권만 비교해줘', conditions: { tradeKinds: ['presale_right', 'sale'] },
+  const periodKey = randomUUID();
+  const periodSubmit1 = await submitConditions(owner, r1, {
+    requestId: periodKey, message: '10월 11일부터 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-31' } },
   });
-  const kindsTurn1 = kindsSubmit1.turns.at(-1);
-  assert.equal(kindsTurn1.intent, 'change_conditions');
-  assert.deepEqual(kindsTurn1.proposal, {
+  const periodTurn1 = periodSubmit1.turns.at(-1);
+  assert.equal(periodTurn1.intent, 'change_conditions');
+  assert.deepEqual(periodTurn1.proposal, {
     kind: 'conditions',
-    previous: { tradeKinds: ['sale', 'presale_right', 'occupancy_right'] },
-    proposed: { tradeKinds: ['sale', 'presale_right'] },
-    effective: { tradeKinds: ['sale', 'presale_right'] },
+    previous: { period: { start: '2026-10-10', end: '2026-10-31' } },
+    proposed: { period: { start: '2026-10-11', end: '2026-10-31' } },
+    effective: { tradeKinds: ['sale'], period: { start: '2026-10-11', end: '2026-10-31' } },
     status: 'pending', resultRunId: null,
   });
   assert.deepEqual(await submitConditions(owner, r1, {
-    requestId: kindsKey, message: '입주권을 빼고 매매·분양권만 비교해줘', conditions: { tradeKinds: ['sale', 'presale_right'] },
-  }), kindsSubmit1);
+    requestId: periodKey, message: '10월 11일부터 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-31' } },
+  }), periodSubmit1);
   await assert.rejects(submitConditions(owner, r1, {
-    requestId: kindsKey, message: '입주권을 빼고 매매·분양권만 비교해줘', conditions: { tradeKinds: ['sale'] },
+    requestId: periodKey, message: '10월 11일부터 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-23' } },
   }), requestConflict);
 
   // 거절·취소는 실행을 만들지 않고 이후 다른 결정은 충돌이다.
-  const rejectSubmit = await submitConditions(owner, r1, { message: '매매만 비교해줘', conditions: { tradeKinds: ['sale'] } });
+  const rejectSubmit = await submitConditions(owner, r1, { message: '10월 23일까지 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-23' } } });
   const rejectTurnId = rejectSubmit.turns.at(-1).id;
   const rejected = await decideTurn(owner, r1, rejectTurnId, 'reject');
   assert.equal(rejected.turns.find(t => t.id === rejectTurnId).proposal.status, 'rejected');
   await assert.rejects(decideTurn(owner, r1, rejectTurnId, 'approve'), decisionConflict);
-  const cancelSubmit = await submitConditions(owner, r1, { message: '분양권만', conditions: { tradeKinds: ['presale_right'] } });
+  const cancelSubmit = await submitConditions(owner, r1, { message: '10월 11일부터 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-31' } } });
   const cancelTurnId = cancelSubmit.turns.at(-1).id;
   assert.equal((await decideTurn(owner, r1, cancelTurnId, 'cancel')).turns.find(t => t.id === cancelTurnId).proposal.status,
     'cancelled');
   await as('authenticated', stranger.userId);
-  await assert.rejects(decideTurn(owner, r1, kindsTurn1.id, 'approve'), runNotFound);
+  await assert.rejects(decideTurn(owner, r1, periodTurn1.id, 'approve'), runNotFound);
   await as('authenticated', owner.userId);
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_runs where analysis_id = $1', [owner.analysisId])).n, 1);
@@ -1237,10 +1239,10 @@ test('condition changes validate input, keep one run per approval and bind worke
   // 같은 제안을 동시에 두 번 승인해도 새 실행은 하나이고 공유 프로필은 바뀌지 않는다.
   await as('authenticated', owner.userId);
   const [approved, replay] = await Promise.all([
-    decideTurn(owner, r1, kindsTurn1.id, 'approve'), decideTurn(owner, r1, kindsTurn1.id, 'approve'),
+    decideTurn(owner, r1, periodTurn1.id, 'approve'), decideTurn(owner, r1, periodTurn1.id, 'approve'),
   ]);
   assert.deepEqual(replay, approved);
-  const r2 = approved.turns.find(t => t.id === kindsTurn1.id).proposal.resultRunId;
+  const r2 = approved.turns.find(t => t.id === periodTurn1.id).proposal.resultRunId;
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_runs where analysis_id = $1', [owner.analysisId])).n, 2);
   assert.deepEqual(await one('select search_conditions, revision from public.user_profiles where user_id = $1', [owner.userId]),
@@ -1252,17 +1254,17 @@ test('condition changes validate input, keep one run per approval and bind worke
   await as('service_role');
   const job2 = await claim({ runId: r2 });
   const work2 = await readWork(job2);
-  assert.deepEqual(work2.comparisonConditions, { tradeKinds: ['sale', 'presale_right'] });
-  assert.equal('comparisonPeriod' in work2, false);
+  assert.deepEqual(work2.comparisonConditions, { tradeKinds: ['sale'], period: { start: '2026-10-11', end: '2026-10-31' } });
+  assert.deepEqual(work2.comparisonPeriod, { start: '2026-10-11', end: '2026-10-31' });
   const prepared2 = runWorkerPrepare(job2.input, work2).comparison;
   assert.deepEqual(prepared2.conditions.area, { basis: 'exclusive_area_class', class: 84 });
   const forged = [
     baseComparison,
     { ...prepared2, conditions: { ...prepared2.conditions, area: { basis: 'exclusive_area_class', class: 59 } } },
     { ...prepared2, conditions: { ...prepared2.conditions, area: { basis: 'exclusive_area_class', class: 84, extra: 1 } } },
-    { ...prepared2, conditions: { ...prepared2.conditions, tradeKinds: ['sale'] } },
+    { ...prepared2, conditions: { ...prepared2.conditions, tradeKinds: ['sale', 'presale_right'] } },
     { ...prepared2, comparables: prepared2.comparables.map((c, i) => i === 4
-      ? { ...c, selectionReason: 'manual_replacement', replacesComplexId: 'comparison-b' } : c) },
+      ? { ...c, selectionReason: 'manual_replacement', replacesComplexId: 'near-5' } : c) },
     { ...prepared2, comparables: prepared2.comparables.map((c, i) => i === 0
       ? { ...c, tradeStats: { ...c.tradeStats, sale: { ...c.tradeStats.sale, observations: c.tradeStats.sale.observations.map(o => ({ ...o, exclusiveAreaM2: '59.90' })) } } } : c) },
   ];
@@ -1277,13 +1279,13 @@ test('condition changes validate input, keep one run per approval and bind worke
 
   // 단지 교체는 이전 승인 조건(거래 종류)을 유지한 채 적격 후보만 기존 단지 자리에 넣는다.
   const replaceSubmit = await submitConditions(owner, r2, {
-    message: '합성 near-4를 합성 비교 B로 바꿔줘',
-    conditions: { replacements: [{ complexId: 'comparison-b', replaceComplexId: 'near-4' }] },
+    message: '합성 near-4를 합성 near-5로 바꿔줘',
+    conditions: { replacements: [{ complexId: 'near-5', replaceComplexId: 'near-4' }] },
   });
   const replaceTurn = replaceSubmit.turns.at(-1);
   assert.deepEqual(replaceTurn.proposal.effective, {
-    tradeKinds: ['sale', 'presale_right'],
-    replacements: [{ complexId: 'comparison-b', replaceComplexId: 'near-4' }],
+    tradeKinds: ['sale'], period: { start: '2026-10-11', end: '2026-10-31' },
+    replacements: [{ complexId: 'near-5', replaceComplexId: 'near-4' }],
   });
   assert.deepEqual(replaceTurn.proposal.previous, { replacements: [] });
   const r3 = (await decideTurn(owner, r2, replaceTurn.id, 'approve')).turns.at(-1).proposal.resultRunId;
@@ -1292,7 +1294,7 @@ test('condition changes validate input, keep one run per approval and bind worke
   const work3 = await readWork(job3);
   const prepared3 = runWorkerPrepare(job3.input, work3).comparison;
   const manual = prepared3.comparables.find(c => c.selectionReason === 'manual_replacement');
-  assert.deepEqual([manual.complexId, manual.replacesComplexId], ['comparison-b', 'near-4']);
+  assert.deepEqual([manual.complexId, manual.replacesComplexId], ['near-5', 'near-4']);
   assert.equal(new Set(prepared3.comparables.map(c => c.complexId)).size, 5);
   // 승인된 교체를 반영하지 않거나 보류 사유도 남기지 않은 결과, 교체된 기존 단지가 동시에 남은 결과는 거부한다.
   await assert.rejects(finishComparison(job3, prepared2, null, null), invalidComparison);
@@ -1305,12 +1307,12 @@ test('condition changes validate input, keep one run per approval and bind worke
   }, null, null), invalidComparison);
   await finishComparison(job3, prepared3, null, null);
 
-  // 매매만 비교하면 교체 후보(분양·입주권만 있는 단지)는 기준을 통과하지 못해 보류로 남고 비교표에 들어가지 않는다.
+  // 기간을 줄이면 10월 27일에만 매매된 교체 후보는 기준을 통과하지 못해 보류로 남고 비교표에 들어가지 않는다.
   await as('authenticated', owner.userId);
-  const saleSubmit = await submitConditions(owner, r3, { message: '매매만 비교해줘', conditions: { tradeKinds: ['sale'] } });
+  const saleSubmit = await submitConditions(owner, r3, { message: '10월 23일까지 매매 비교', conditions: { period: { start: '2026-10-11', end: '2026-10-23' } } });
   assert.deepEqual(saleSubmit.turns.at(-1).proposal.effective, {
-    tradeKinds: ['sale'],
-    replacements: [{ complexId: 'comparison-b', replaceComplexId: 'near-4' }],
+    tradeKinds: ['sale'], period: { start: '2026-10-11', end: '2026-10-23' },
+    replacements: [{ complexId: 'near-5', replaceComplexId: 'near-4' }],
   });
   const r4 = (await decideTurn(owner, r3, saleSubmit.turns.at(-1).id, 'approve')).turns.at(-1).proposal.resultRunId;
   await as('service_role');
@@ -1318,8 +1320,8 @@ test('condition changes validate input, keep one run per approval and bind worke
   const prepared4 = runWorkerPrepare(job4.input, await readWork(job4)).comparison;
   assert.deepEqual(prepared4.conditions.tradeKinds, ['sale']);
   assert.deepEqual([...new Set(prepared4.collections.map(c => c.source))], ['apt_trade']);
-  assert.equal(prepared4.comparables.some(c => c.complexId === 'comparison-b'), false);
-  assert.equal(prepared4.holds.find(h => h.reasonCode === 'replacement_candidate_ineligible')?.complexId, 'comparison-b');
+  assert.equal(prepared4.comparables.some(c => c.complexId === 'near-5'), false);
+  assert.equal(prepared4.holds.find(h => h.reasonCode === 'replacement_candidate_ineligible')?.complexId, 'near-5');
   await assert.rejects(finishComparison(job4, { ...prepared4, holds: prepared4.holds.filter(h =>
     h.reasonCode !== 'replacement_candidate_ineligible') }, null, null), invalidComparison);
   await finishComparison(job4, prepared4, null, null);
@@ -1355,7 +1357,7 @@ test('condition edits stay unavailable without verified scope or evidence and ot
     conditions: { replacements: [{ complexId: 'comparison-b', replaceComplexId: 'comparison-a' }] },
   }), conditionUnavailable);
   // 보류된 결과에서도 승인 없이는 어떤 실행도 만들어지지 않는다.
-  const pending = await submitConditions(owner, runId, { conditions: { tradeKinds: ['sale'] } });
+  const pending = await submitConditions(owner, runId, { conditions: { period: { start: '2026-10-11', end: '2026-10-31' } } });
   assert.equal(pending.turns.at(-1).proposal.status, 'pending');
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_runs where analysis_id = $1', [owner.analysisId])).n, 1);
@@ -1371,7 +1373,7 @@ test('resetting initial draft overrides persists across follow-up changes and tu
     conditionsSnapshot: {
       comparison: {
         modelNo: '01',
-        replacements: [{ complexId: 'comparison-b', replaceComplexId: 'near-4' }],
+        replacements: [{ complexId: 'near-5', replaceComplexId: 'near-4' }],
       },
     },
   });
@@ -1404,14 +1406,14 @@ test('resetting initial draft overrides persists across follow-up changes and tu
   assert.equal(comp2.comparables.some(c => c.selectionReason === 'manual_replacement'), false);
   await finishComparison(job2, comp2, null, null);
 
-  // 2) 이어서 거래 종류만 바꿔도 초기 초안의 직접 교체가 되살아나지 않는다.
+  // 2) 이어서 계약 기간만 바꿔도 초기 초안의 직접 교체가 되살아나지 않는다.
   await as('authenticated', owner.userId);
   const followSubmit = await submitConditions(owner, r2, {
-    message: '매매만 비교해줘',
-    conditions: { tradeKinds: ['sale'] },
+    message: '10월 11일부터 매매 비교',
+    conditions: { period: { start: '2026-10-11', end: '2026-10-31' } },
   });
   assert.deepEqual(followSubmit.turns.at(-1).proposal.effective, {
-    tradeKinds: ['sale'],
+    tradeKinds: ['sale'], period: { start: '2026-10-11', end: '2026-10-31' },
     replacements: [],
   });
   const r3 = (await decideTurn(owner, r2, followSubmit.turns.at(-1).id, 'approve')).turns.at(-1).proposal.resultRunId;

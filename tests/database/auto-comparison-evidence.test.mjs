@@ -98,7 +98,7 @@ fixture = json.loads(Path('tests/fixtures/auto-evidence-gwacheon-synthetic.json'
 catalog = LegalRegionCatalog.from_mois_tsv_text(fixture['regionTsv'])
 api_fetch, kakao_fetch, default_review, _, _ = make_synthetic_harness(fixture)
 
-request = dict(fixture['request'])
+request = dict(fixture['request'], tradeKinds=['sale'])
 request.pop('start', None)
 request.pop('end', None)
 if custom_period:
@@ -470,7 +470,7 @@ from test_auto_evidence import make_synthetic_harness
 
 fixture = json.loads(Path('tests/fixtures/auto-evidence-gwacheon-synthetic.json').read_text(encoding='utf-8'))
 api_fetch, _, _, _, _ = make_synthetic_harness(fixture)
-req = dict(fixture['request'])
+req = dict(fixture['request'], tradeKinds=['sale'])
 req.pop('start', None); req.pop('end', None)
 cap = ingest(req, api_fetch, data_origin='collected')
 comp = compare_snapshot(cap, {'modelNo': '01', 'room': '101동 101호'}, None)

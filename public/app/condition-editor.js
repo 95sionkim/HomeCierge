@@ -204,7 +204,8 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
       draft: {
         periodStart: period.start,
         periodEnd: period.end,
-        tradeKinds: [...tradeKinds],
+        tradeKinds: comparison?.dataOrigin === 'collected' && effectiveBounds.editable
+          ? effectiveBounds.tradeKinds.filter((k) => k === 'sale') : [...tradeKinds],
         scopeMode: replacements.length > 0 ? 'manual' : 'auto',
         slotOverrides,
       },
@@ -405,7 +406,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
       <p class="cond-hint">현재 적용 지역(<strong>${esc(appliedScopeName(comparison))}</strong>)과 같은 비교 기준을 통과한 후보만 기존 단지와 교체할 수 있습니다. 고유 주변 단지는 5개 이하로 유지합니다.</p>
       ${
         comparables.length
-          ? `${availableExtraCount === 0 && !state.initial.replacements.length ? '<p class="cond-empty-note">현재 조건을 통과한 추가 교체 후보 단지가 없습니다. 수집된 기간이나 거래 종류를 먼저 변경해 볼 수 있습니다.</p>' : ''}
+          ? `${availableExtraCount === 0 && !state.initial.replacements.length ? '<p class="cond-empty-note">현재 조건을 통과한 추가 교체 후보 단지가 없습니다. 수집 범위 안에서 계약 기간을 변경해 볼 수 있습니다.</p>' : ''}
              <div class="cond-slot-list">${slotRows}</div>`
           : '<p class="cond-empty-note">현재 비교표에 교체할 주변 단지가 없습니다.</p>'
       }
@@ -417,6 +418,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
     if (!state) return;
     const { comparison, bounds, draft, guest } = state;
     const disabledAll = !bounds.editable;
+    const collected = comparison?.dataOrigin === 'collected';
     const hasRights = draft.tradeKinds.includes('presale_right') || draft.tradeKinds.includes('occupancy_right');
     const periodBounds = bounds.period;
     const periodPresets = periodBounds
@@ -450,7 +452,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
 
         <fieldset class="cond-section">
           <legend>거래 종류</legend>
-          <div class="cond-check-row">
+          ${collected ? `<p class="cond-hint">${disabledAll ? esc(draft.tradeKinds.map((k) => tradeNames[k]).join(' · ') || '미확인') : '새 비교에는 아파트 매매만 사용합니다.'}</p>` : `<div class="cond-check-row">
             ${TRADE_ORDER.map((kind) => {
               const available = bounds.tradeKinds.includes(kind);
               const checked = draft.tradeKinds.includes(kind);
@@ -462,7 +464,7 @@ export function createConditionEditor({ dialog, announce, onSubmit }) {
               </label>`;
             }).join('')}
           </div>
-          <p class="cond-hint" id="cond-rights-note"${hasRights ? '' : ' hidden'}>분양권·입주권은 거래신고금액 기준이며, 실제 거래가격(아파트 매매)과 구분해 표시합니다.</p>
+          <p class="cond-hint" id="cond-rights-note"${hasRights ? '' : ' hidden'}>분양권·입주권은 거래신고금액 기준이며, 실제 거래가격(아파트 매매)과 구분해 표시합니다.</p>`}
         </fieldset>
 
         <fieldset class="cond-section">

@@ -60,6 +60,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             'useSyntheticFixture': False,
             'selectionBindingIssue': None,
             'noticeCapture': {
+                'tradeKinds': ['sale'],
                 'asOf': '2026-11-10',
                 'requestRegionCodes': ['99999'],
                 'allowOfficialPdf': True,
@@ -172,6 +173,8 @@ class UploadSupplementWorkerTests(unittest.TestCase):
         finish, = self.calls('finish_notice_with_funding')
         capture = finish['p_result']
         comparison = finish['p_comparison']
+        self.assertEqual(comparison['conditions']['tradeKinds'], ['sale'])
+        self.assertEqual({b['record']['source'] for b in capture['tradeBatches']}, {'apt_trade'})
         schedules = finish['p_schedules']
 
         doc, = capture['catalog']['documents']
@@ -364,7 +367,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             'saveRetryReasons': ['statement_timeout'],
         })
         self.assertEqual(len(self.calls('upload')), 1)
-        self.assertEqual(len(self.calls('api')), 28)
+        self.assertEqual(len(self.calls('api')), 15)
         finishes = self.calls('finish_notice_with_funding')
         self.assertEqual(len(finishes), 2)
         self.assertEqual(finishes[0], finishes[1])

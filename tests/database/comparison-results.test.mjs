@@ -26,7 +26,7 @@ const comparison = {
   comparables: [{ complexId: 'SYNTHETIC_COMPLEX_1' }], targetReferences: [], holds: [], exclusions: [],
   rankingComplete: true,
 };
-const collectedComparison = { ...comparison, dataOrigin: 'collected' };
+const collectedComparison = { ...comparison, dataOrigin: 'collected', conditions: { modelNo: '01', tradeKinds: ['sale'] } };
 const invalid = { code: '22023' };
 const missing = { code: 'PT404' };
 const conflict = { code: 'PT409' };
@@ -278,6 +278,7 @@ test('submission pins evidence or its absence across late registration, duplicat
   const first = await claim(prior);
   assert.deepEqual(await work(first), {
     conditions, ingestion: result, evidence: null, useSyntheticFixture: false, selectionBindingIssue: null,
+    comparisonConditions: { tradeKinds: ['sale'] },
   });
   await rpc('fail_analysis_run', ...lease(first), true);
   await as('authenticated', owner.userId);
@@ -289,13 +290,14 @@ test('submission pins evidence or its absence across late registration, duplicat
   await assert.rejects(finish(first, collectedComparison, null, null), conflict);
   assert.deepEqual(await work(retry), {
     conditions, ingestion: result, evidence: null, useSyntheticFixture: false, selectionBindingIssue: null,
+    comparisonConditions: { tradeKinds: ['sale'] },
   });
   assert.equal((await finish(retry, collectedComparison, null, null)).snapshotId, snapshotId);
   const newJob = await claim(newRun);
   await assert.rejects(work(newJob), forbidden);
   await db.query("update public.source_registry set display_permission = 'allowed' where id = $1",
     [supplementalSources[0]]);
-  const pinnedWork = { conditions, ingestion: result, evidence, useSyntheticFixture: false, selectionBindingIssue: null };
+  const pinnedWork = { comparisonConditions: { tradeKinds: ['sale'] }, conditions, ingestion: result, evidence, useSyntheticFixture: false, selectionBindingIssue: null };
   assert.deepEqual(await work(newJob), pinnedWork);
   await rpc('fail_analysis_run', ...lease(newJob), true);
   await makeDue(newRun);
