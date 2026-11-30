@@ -120,6 +120,31 @@ class AgentChatRecommendations(unittest.TestCase):
         self.assertEqual(other['recommendationConditions']['salePriceBudgetMaxWon'], '750000000')
         self.assertEqual(other['recommendationConditions']['applicationStatuses'], ['open'])
 
+    def test_region_only_refinement_keeps_the_conditions_of_the_card_after_reopening_chat(self):
+        card = {**EXPECTED, 'salePriceBudgetMaxWon': '600000000', 'exclusiveArea': None,
+                'applicationStatuses': ['upcoming']}
+        ctx = context(previous=(QUESTION, '그럼 육억으로'))
+        ctx['recentMessages'][-1]['recommendationConditions'] = card
+        def ask(message, stub=None):
+            return agent_orchestrator.run_chat_turn(message, ctx, stub or agent_llm.StubProvider())
+
+        narrowed = ask('서울만 다시 보여줘')
+        self.assertEqual(narrowed['recommendationConditions'], {**card, 'regionCodes': ['11']})
+        self.assertEqual(ctx['sharedProfile']['conditions'], PROFILE)
+        self.assertIsNone(narrowed['profileProposal'])
+        ctx['recentMessages'].append({'role': 'user', 'content': '서울만 다시 보여줘',
+                                      'recommendationConditions': narrowed['recommendationConditions']})
+        self.assertEqual(ask('그럼 내 예산으로 다시 보여줘')['recommendationConditions'], {
+            **card, 'regionCodes': ['11'], 'salePriceBudgetMaxWon': PROFILE['sale_price_budget_max_won'],
+        })
+        fresh = ask('부산에서 접수 중인 공고를 새로 찾아줘')['recommendationConditions']
+        self.assertEqual(fresh, {**EXPECTED, 'regionCodes': ['26'], 'applicationStatuses': ['open']})
+        help_output = {'intent': 'help', 'answer': '희망 예산과 지역을 알려주세요.', 'citations': [],
+                       'searchProposal': None, 'profileProposal': None, 'lookupQuery': None,
+                       'recommendationRequest': None}
+        self.assertEqual(ask('경기만 다시 보여 줘', agent_llm.StubProvider(scripted=[help_output]))[
+            'recommendationConditions'], {**card, 'regionCodes': ['41']})
+
     def test_spoken_money_capital_region_and_followup_status_selection(self):
         capital = result('수도권에서 칠억 이하로 지금 넣을 수 있는 곳만 보여줘.')
         self.assertEqual(capital['recommendationConditions']['regionCodes'], ['11', '28', '41'])

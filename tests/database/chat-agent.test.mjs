@@ -379,6 +379,8 @@ test('chat recommendation completion persists verified filters without search ap
   assert.equal(message.agentReply.status, 'queued');
   assert.equal(message.agentReply.recommendationConditions, undefined);
   const profileBefore = await rpc('read_search_profile');
+  // 사용자가 첫 카드의 결과를 받기 전에 이미 보낸 발화.
+  const early = await rpc('post_chat_message', chat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
 
   await as('service_role');
   const job = await rpc('claim_chat_agent_reply', 180, message.agentReply.id);
@@ -446,6 +448,21 @@ test('chat recommendation completion persists verified filters without search ap
     { code: 'PT409', message: 'chat_search_proposal_missing' });
   await as('authenticated', peer);
   await assert.rejects(rpc('read_chat_detail', chat.chatId), notFound);
+
+  await as('authenticated', owner);
+  const follow = await rpc('post_chat_message', chat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
+  const otherChat = (await rpc('create_chat', randomUUID(), '합성 별도 대화')).chat;
+  const other = await rpc('post_chat_message', otherChat.chatId, randomUUID(), '서울만 다시 보여줘', 'help', null, null);
+  await as('service_role');
+  async function getEarlierCards(posted) {
+    const task = await rpc('claim_chat_agent_reply', 180, posted.agentReply.id);
+    const context = await rpc('read_chat_agent_reply_context', task.replyId, task.generation, task.leaseToken);
+    return context.recentMessages.filter(row => row.recommendationConditions)
+      .map(row => [row.role, row.content, row.recommendationConditions]);
+  }
+  assert.deepEqual(await getEarlierCards(early), []);
+  assert.deepEqual(await getEarlierCards(other), []);
+  assert.deepEqual(await getEarlierCards(follow), [['user', message.userMessage.content, recommendationConditions]]);
 
   await as('authenticated', owner);
   await rpc('delete_personal_data', 'message', randomUUID(), message.userMessage.id);
