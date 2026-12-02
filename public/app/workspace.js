@@ -59,8 +59,6 @@ const state = {
   conditionsOpen: false,
   conditionLookup: null,
   railExpanded: true,
-  // 분석 화면의 지역 칩: 공고 목록에 없는 분석은 결과의 요청 지역 코드명을 공식 지역 목록에서 읽는다.
-  regionNames: null,
   runRegionChip: '',
 };
 let epoch = 0,
@@ -78,43 +76,11 @@ let dialogNotice = null,
   sessionSubscription;
 let demoDirectory, demoComparison, demoEvidenceBundle;
 let directoryController = null;
-let regionNamesLoading = null;
-
-async function loadRegionNames() {
-  if (!state.session || state.regionNames || regionNamesLoading) return;
-  const account = epoch;
-  const task = (async () => {
-    try {
-      const data = await api.listSearchRegions();
-      if (account !== epoch || regionNamesLoading !== task) return;
-      if (data?.contractVersion !== 'notice-regions/v1' || !Array.isArray(data.regions)) throw new Error('invalid regions');
-      state.regionNames = new Map(data.regions.filter(r => typeof r?.name === 'string').map(r => [r.code, r.name]));
-    } catch {
-      if (account === epoch && regionNamesLoading === task) state.regionNames = new Map();
-    }
-    if (account === epoch) render();
-  })();
-  regionNamesLoading = task;
-}
-
-// 선택 변경과 지역 표시는 주택관리번호·공고번호·회차가 모두 일치하는 공고를 사용한다.
-function directoryIndexFor(ids) {
-  if (!ids?.houseManageNo || !ids.noticeNo || !ids.edition) return -1;
-  return state.directory?.notices?.findIndex(n => n.houseManageNo === ids.houseManageNo &&
-    n.noticeNo === ids.noticeNo && n.edition === ids.edition) ?? -1;
-}
-
-// Q-54: 같은 회차의 표시(확인 지역·주소 기준·미확인)를 그대로 쓴다.
-function analysisRegionChip(comparison) {
-  const notice = state.directory?.notices?.[directoryIndexFor(state.run?.input)];
-  if (notice) return regionChip(notice);
-  const code = comparison?.regionDecision?.priority?.requestRegionCodes?.[0] ?? comparison?.collections?.[0]?.requestRegionCode;
-  if (typeof code !== 'string' || !/^[0-9]{5}$/.test(code)) return '';
-  if (!state.regionNames) {
-    void loadRegionNames();
-    return '';
-  }
-  return regionChip({ regionName: state.regionNames.get(code) ?? `지역 코드 ${code}` });
+function analysisRegionChip() {
+  const selection = state.run?.selection;
+  return selection?.regionName || selection?.addressRegion || ['notice', 'upload_supplement'].includes(state.run?.input?.kind)
+    ? regionChip(selection)
+    : '';
 }
 let evidenceController = null,
   evidenceCacheKey = null,
@@ -490,8 +456,6 @@ function resetPrivate(keepPrivacy = false) {
   profileConfigured = null;
   profileStamp = null;
   analysisKey = null;
-  state.regionNames = null;
-  regionNamesLoading = null;
   state.conditionLookup = null;
   resultLinkFocus = null;
   originRun = null;
@@ -665,8 +629,8 @@ async function selectSearchNotice(notice, model) {
 }
 function directoryNeedsAllPages() {
   const route = readRoute().key;
-  return route === 'run' || (route === 'notices' &&
-    (state.filter !== 'all' || state.query.trim() !== '' || state.day !== null || state.view === 'calendar'));
+  return route === 'notices' &&
+    (state.filter !== 'all' || state.query.trim() !== '' || state.day !== null || state.view === 'calendar');
 }
 
 function loadDirectoryMatches() {
@@ -952,7 +916,7 @@ function render() {
   else if (route.key === 'analyses')
     body = `<section class="section-header"><h1>내 분석</h1><p>${state.session ? '계정에 저장된 분석을 최근 순으로 확인하세요.' : '합성 자료로 만든 분석에서 가격과 근거를 살펴보세요.'}</p><a href="#reports" class="action secondary">${icon('file-text')}저장 보고서 열기</a></section>${historyList()}`;
   else if (route.key === 'run') {
-    state.runRegionChip = analysisRegionChip(state.comparison);
+    state.runRegionChip = analysisRegionChip();
     body = state.authPending
       ? emptyState('loader-circle', '세션을 확인하고 있습니다.')
       : runView(
@@ -1000,14 +964,13 @@ function render() {
     const lookup = route.key === 'run' && isReference(route) ? state.conditionLookup : null;
     const canEditConditions = route.section === 'comparison' && Boolean(comparison) && !state.runError;
     const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, {
-      canEdit: canEditConditions, regionChip: route.key === 'run' ? analysisRegionChip(comparison || lookup?.data) : '',
+      canEdit: canEditConditions, regionChip: route.key === 'run' ? state.runRegionChip : '',
     });
     const summaryData = state.runError ? null : comparison || lookup?.data || null;
     const input = state.run?.input ?? null;
-    const noticeIndex = directoryIndexFor(input?.kind === 'notice' ? input : summaryData?.target);
     const recent = state.analyses.find(a => a.analysisId === route.analysisId && a.runId === route.runId);
     const selection = selectionSummary({
-      data: summaryData, input, recent, notice: state.directory?.notices?.[noticeIndex], noticeIndex,
+      data: summaryData, input, recent, selection: state.runError ? null : state.run?.selection,
     });
     const head = `<div class="analysis-head">${selection}</div>`;
     body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>` + body;
@@ -1113,7 +1076,7 @@ async function readRun(route, version = routeVersion) {
         selectedRoom:price?.scope === 'selected_room' ? price.room : null, fundingRoom:null});
     } else if (r.status === 'finished' && isReference(route)) {
       if (!uuid.test(r.snapshotId)) throw new Error('unbound snapshot');
-      const title = state.analyses.find(a => a.analysisId === r.analysisId)?.title;
+      const title = r.selection?.title || state.analyses.find(a => a.analysisId === r.analysisId)?.title;
       state.conditionLookup = {};
       loadReference(route, title || (r.input?.noticeNo ? '공고 ' + r.input.noticeNo : ''), r.snapshotId);
       if (state.conditionsOpen) void loadReferenceConditions();
@@ -1299,9 +1262,9 @@ function routeChanged(focus = false) {
   if (route.key !== 'chat') pendingChatLookup = null;
   if (route.key !== 'lookup') pendingStandaloneLookup = null;
   if (state.session && !state.suspended && !state.authPending && !state.sessionProblem) {
-    if (route.key === 'notices' || route.key === 'run') {
+    if (route.key === 'notices') {
       if (!state.directory && !state.directoryLoading && !state.dirError) void loadDirectory();
-      else if (route.key === 'notices') loadDirectoryMatches();
+      else loadDirectoryMatches();
     } else if (directoryController) {
       directoryController.abort();
       directoryController = null;

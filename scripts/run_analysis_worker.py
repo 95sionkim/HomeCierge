@@ -388,7 +388,21 @@ def execute_lease(client, lease, selection, lease_seconds, notice=None, *, retry
     return client.post('fail_analysis_run', {**lease, 'p_retryable': retryable})
 
 
-def run_once(client, *, lease_seconds=60, run_id=None, notice=None):
+def warm_finished_comparison(client, run_id):
+    """완료 확인 후 전용 RPC로 표시 근거를 준비한다. 이 단계의 실패는 저장 결과에 영향을 주지 않는다."""
+    for attempt in range(2):
+        try:
+            status = client.post('warm_analysis_comparison_evidence', {'p_run_id': run_id},
+                                 timeout=FINISH_RPC_TIMEOUT_SECONDS)
+            if status != 'busy':
+                return status if status in ('ready', 'restricted', 'unavailable') else 'deferred'
+        except WorkerRpcError as exc:
+            if attempt > 0 or exc.code == '57014' or not is_transient_save_error(exc):
+                return 'deferred'
+    return 'deferred'
+
+
+def run_once(client, *, lease_seconds=60, run_id=None, notice=None, warm_evidence=False):
     """큐 한 건을 처리한다. 공고 실행에만 주입 전송이나 전송 생성 함수를 사용한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
@@ -429,7 +443,10 @@ def run_once(client, *, lease_seconds=60, run_id=None, notice=None):
             raise ValueError
     except (KeyError, ValueError, TypeError, AttributeError):
         raise WorkerRpcError() from None
-    return with_retries({'status': status, 'runId': run_id, 'snapshotId': snapshot_id})
+    outcome = with_retries({'status': status, 'runId': run_id, 'snapshotId': snapshot_id})
+    if warm_evidence:
+        outcome['evidenceCache'] = warm_finished_comparison(client, run_id)
+    return outcome
 
 
 def main():
@@ -461,7 +478,7 @@ def main():
     notice = live_notice_transports if args.live else None
     while True:
         try:
-            outcome = run_once(client, lease_seconds=args.lease_seconds, run_id=args.run_id, notice=notice)
+            outcome = run_once(client, lease_seconds=args.lease_seconds, run_id=args.run_id, notice=notice, warm_evidence=True)
         except NoticeWorkerConfigurationError as exc:
             parser.exit(2, f'{exc}\n')
         except WorkerRpcError as exc:

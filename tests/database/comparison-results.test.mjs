@@ -109,6 +109,9 @@ async function allowSources(sources = supplementalSources) {
 before(async () => {
   ingestion = JSON.parse(execFileSync('python3', ['scripts/replay_ingestion.py', fixture], { cwd: root, encoding: 'utf8' }));
   db = await createBe03Db();
+  await db.exec(`alter table auth.users add column confirmed_at timestamptz,
+    add column is_anonymous boolean not null default false,
+    add column banned_until timestamptz, add column deleted_at timestamptz`);
 });
 beforeEach(async () => db.exec('reset role; delete from auth.users; delete from public.notices; delete from public.source_registry;'));
 after(async () => db?.close());
@@ -189,6 +192,8 @@ test('only the owner JWT reads results, and only the worker calls comparison wor
 });
 
 test('evidence projection preserves the full formatter output for sparse and over 1,000 citations in a large capture', async t => {
+  await db.exec("set work_mem = '2184kB'");
+  t.after(() => db.exec('reset work_mem'));
   const owner = await analysis();
   const large = structuredClone(ingestion);
   const [sales, rights] = large.tradeBatches;
@@ -231,9 +236,31 @@ test('evidence projection preserves the full formatter output for sparse and ove
     await as('authenticated', owner.userId);
     const run = await enqueue(owner, snapshotInput(snapshotId));
     await as('service_role');
-    await finish(await claim(run), result, null, null);
+    const job = await claim(run);
+    const finishStart = performance.now();
+    await finish(job, result, null, null);
+    const finishMs = performance.now() - finishStart;
     await as('authenticated', owner.userId);
     const projected = await getEvidence(owner, run);
+    const measure = async () => {
+      const samples = [];
+      for (let i = 0; i < 3; i++) {
+        const plan = await one('explain (analyze, buffers, format json) select octet_length(public.get_analysis_comparison_evidence($1,$2)::text)',
+          [owner.analysisId, run.runId]);
+        samples.push(plan['QUERY PLAN'][0]['Execution Time']);
+      }
+      return samples.sort((a, b) => a - b)[1];
+    };
+    const before = await measure();
+    await as('service_role');
+    const start = performance.now();
+    assert.equal(await rpc('warm_analysis_comparison_evidence', run.runId), 'ready');
+    const warmMs = performance.now() - start;
+    await as('authenticated', owner.userId);
+    assert.deepEqual(await getEvidence(owner, run), projected);
+    const after = await measure();
+    t.diagnostic(label + ' finish / independent warm / cold query / ready query (ms): '
+      + [finishMs, warmMs, before, after].map(v => v.toFixed(1)).join(' / '));
     const saved = parseComparisonSnapshot(projected.comparison, owner.analysisId, run.runId);
     assert.ok(saved);
     const expected = buildComparisonEvidenceDetail(saved, fullRow, []);
@@ -464,17 +491,28 @@ test('current collected source rights gate reads and writes without rewriting sa
   await finish(job, collectedComparison, null, null);
   await as('authenticated', owner.userId);
   const saved = await get(owner, run);
-  for (const id of ['applyhome_notice_pdf', supplementalSources[0]]) {
+  for (const [id, column, blocked, allowed] of [
+    ['applyhome_notice_pdf', 'display_permission', 'denied', 'allowed'],
+    [supplementalSources[0], 'reuse_permission', 'denied', 'allowed'],
+    [supplementalSources[0], 'storage_permission', 'denied', 'allowed'],
+    [supplementalSources[0], 'retention_days', 1, null],
+  ]) {
     await as('service_role');
-    await db.query("update public.source_registry set display_permission = 'denied' where id = $1", [id]);
+    assert.equal(await rpc('warm_analysis_comparison_evidence', run.runId), 'ready');
+    await db.query(`update public.source_registry set ${column} = $1 where id = $2`, [blocked,id]);
+    assert.equal(await rpc('warm_analysis_comparison_evidence', run.runId), 'restricted');
+    await db.exec('reset role');
+    assert.equal(await one('select run_id from private.comparison_evidence_projections where run_id=$1', [run.runId]), undefined);
     await as('authenticated', owner.userId);
     await assert.rejects(get(owner, run), { code: 'PT403', message: 'comparison_source_restricted' });
     await assert.rejects(getEvidence(owner, run), { code: 'PT403', message: 'comparison_source_restricted' });
+    await assert.rejects(one('select * from private.read_comparison_evidence_projection($1,$2)', [owner.analysisId, run.runId]),
+      { code: 'PT403', message: 'comparison_source_restricted' });
     assert.equal((await rpc('get_analysis_run', owner.analysisId, run.runId)).status, 'finished');
     await as('authenticated', stranger.userId);
     await assert.rejects(get(owner, run), missing);
     await as('service_role');
-    await db.query("update public.source_registry set display_permission = 'allowed' where id = $1", [id]);
+    await db.query(`update public.source_registry set ${column} = $1 where id = $2`, [allowed,id]);
     await as('authenticated', owner.userId);
     assert.deepEqual(await get(owner, run), saved);
   }

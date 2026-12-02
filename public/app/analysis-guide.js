@@ -13,13 +13,12 @@ export const reviewSections = Object.freeze({
 
 /**
  * 선택한 단지·평형·공급면적(부가 정보)를 한 줄로 요약한다.
- * @param {{ data: any, input?: any, recent?: any, notice?: any, noticeIndex: number }} options
+ * @param {{ data: any, input?: any, recent?: any, selection?: any }} options
  */
-export function selectionSummary({ data, input, recent, notice }) {
-  // 근거 탭의 선택 요약에는 같은 회차·모델이나 같은 실행의 목록 정보를 사용한다.
-  const modelNo = input?.modelNo || recent?.modelNo;
-  const target = data?.target ?? notice?.models?.find(m => m.modelNo === modelNo) ?? recent;
-  const name = data?.target?.name || recent?.title || notice?.title || (input?.noticeNo ? `공고 ${input.noticeNo}` : '선택한 공고');
+export function selectionSummary({ data, input, recent, selection }) {
+  const modelNo = input?.modelNo || selection?.modelNo || recent?.modelNo;
+  const target = data?.target ?? selection ?? recent;
+  const name = data?.target?.name || selection?.title || recent?.title || (input?.noticeNo ? `공고 ${input.noticeNo}` : '선택한 공고');
   const parts = [];
   if (target?.houseType || target?.areaClass) {
     const area = houseTypeArea(target.houseType, { exclusiveM2: target.exclusiveAreaM2, areaClass: target.areaClass });

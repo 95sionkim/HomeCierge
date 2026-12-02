@@ -152,6 +152,18 @@ test('snapshot enqueue, state GET and repeat cancellation send only the public R
   ]);
 });
 
+test('run status projects only the selected display metadata with one scoped RPC', async t => {
+  const selection = { title: '합성 단지', modelNo: '01', houseType: '059.9314B', regionName: '합성 지역', addressRegion: null };
+  const calls = mockRpc(t, () => Response.json({
+    ...queued, input: noticeInput, selection: { ...selection, regionCode: '99999' }, leaseToken: 'INTERNAL',
+  }));
+  const handle = createHandler({ env, createBackend });
+  const res = await handle(request(runPath, { headers: auth }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ...queued, input: noticeInput, selection });
+  assert.deepEqual(calls, [{ rpc: 'get_analysis_run', args: { p_analysis_id: analysisId, p_run_id: runId } }]);
+});
+
 test('entire JSON and cancellation body are checked before dispatching an RPC', async t => {
   const calls = mockRpc(t, () => Response.json(queued));
   const handle = createHandler({ env, createBackend });

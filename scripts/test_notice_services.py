@@ -142,7 +142,8 @@ class NoticeServiceTests(unittest.TestCase):
             self.assertIsNone(os.environ.get(ops.LLM_KEY))
             observe_pdf(usage)
 
-        def run(client, *, notice):
+        def run(client, *, notice, warm_evidence):
+            self.assertTrue(warm_evidence)
             notice()
             return {'status': 'idle'}
 
@@ -297,19 +298,21 @@ class NoticeServiceTests(unittest.TestCase):
         client = mock.Mock()
         client.post.side_effect = [job, {'conditions': {}, 'evidence': None, 'ingestion': None,
                                          'useSyntheticFixture': True, 'selectionBindingIssue': None},
-                                   {}, {'runId': job_id, 'snapshotId': snapshot, 'status': 'finished'}, None]
+                                   {}, {'runId': job_id, 'snapshotId': snapshot, 'status': 'finished'}, 'ready', None]
         with mock.patch.dict(os.environ), mock.patch.object(ops, 'WorkerRpc', return_value=client), \
                 mock.patch.object(ops.time, 'sleep', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 ops.serve(self.secrets, 'worker')
         names = [call.args[0] for call in client.post.call_args_list]
         self.assertEqual(names, ['claim_analysis_run', 'read_comparison_work', 'renew_analysis_run',
-                                 'finish_analysis_comparison', 'claim_analysis_run'])
+                                 'finish_analysis_comparison', 'warm_analysis_comparison_evidence', 'claim_analysis_run'])
+        self.assertEqual(client.post.call_args_list[4].args[1], {'p_run_id': job_id})
         finished = client.post.call_args_list[3].args[1]
         self.assertEqual(finished['p_comparison']['dataOrigin'], 'synthetic')
         state = ops.read_state(ops.state_file(self.secrets, 'worker'))
         self.assertEqual((state['lastJobStatus'], state['status']), ('finished', 'idle'))
-        self.assertEqual(set(state), {'status', 'lastJobStatus', 'checkedAt'})
+        self.assertEqual(state['lastEvidenceCache'], 'ready')
+        self.assertEqual(set(state), {'status', 'lastJobStatus', 'lastEvidenceCache', 'checkedAt'})
 
     def test_removing_directory_schedule_keeps_installed_worker(self):
         checkout = self.secrets / 'checkout'
@@ -475,7 +478,8 @@ class NoticeServiceTests(unittest.TestCase):
         # worker 역할은 실행 중에만 운영 환경 변수를 반영하고 종료 후 원복한다.
         observed_env = {}
 
-        def fake_run_once(client, *, notice=None):
+        def fake_run_once(client, *, notice=None, warm_evidence=False):
+            self.assertTrue(warm_evidence)
             for key in ('APP_ENV', 'SUPABASE_URL', ops.WORKER_KEY, ops.PROVIDER_KEY, ops.KAKAO_KEY):
                 observed_env[key] = os.environ.get(key)
             return {'status': 'idle'}

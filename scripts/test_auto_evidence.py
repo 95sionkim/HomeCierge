@@ -1104,7 +1104,8 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
             # serve()가 카카오 키를 환경에 반영했다가 키 파일 제거 시 환경에서 정리하는지 확인
             seen_kakao = []
 
-            def fake_run_once(client, *, notice=None):
+            def fake_run_once(client, *, notice=None, warm_evidence=False):
+                self.assertTrue(warm_evidence)
                 seen_kakao.append(os.environ.get(ops.KAKAO_KEY))
                 return {'status': 'idle'}
 

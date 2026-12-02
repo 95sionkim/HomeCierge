@@ -61,6 +61,23 @@ class AnalysisWorkerTests(TestCase):
         self.assertEqual(params['p_comparison']['comparables'], [])
         self.assertIsNone(params['p_comparison']['appliedScope'])
 
+    def test_optional_projection_warms_after_confirmed_commit_and_leaves_failed_warm_recoverable(self):
+        for warm_replies, cache_status in [
+            (['busy', 'ready'], 'ready'), ([WorkerRpcError(502), 'ready'], 'ready'),
+            ([WorkerRpcError(503, '57014')], 'deferred'), (['restricted'], 'restricted'),
+        ]:
+            self.client.reset_mock()
+            self.client.post.side_effect = [self.job, self.work, {}, self.finished, *warm_replies]
+            outcome = run_once(self.client, run_id=self.run_id, warm_evidence=True)
+            self.assertEqual(outcome, {**self.finished, 'evidenceCache': cache_status})
+            calls = [call.args[0] for call in self.client.post.call_args_list]
+            self.assertEqual(calls[:4], ['claim_analysis_run', 'read_comparison_work', 'renew_analysis_run', 'finish_analysis_comparison'])
+            self.assertEqual(calls[4:], ['warm_analysis_comparison_evidence'] * len(warm_replies))
+        self.client.reset_mock()
+        self.client.post.side_effect = [None]
+        self.assertEqual(run_once(self.client, warm_evidence=True), {'status': 'idle'})
+        self.assertEqual(self.client.post.call_count, 1)
+
     def test_rejected_failure_write_is_not_sent_again_in_the_same_attempt(self):
         self.client.post.side_effect = [self.job, {}, WorkerRpcError(429)]
         with self.assertRaises(WorkerRpcError):

@@ -48,7 +48,7 @@
 
 ### 상태와 오류를 표시한다
 
-세 경로는 `runId`, `analysisId`, `input`, `status`, `attempt`, `submittedAt`, `finishedAt`, `snapshotId`, `errorCode`를 같은 형태로 반환한다. 접수 시 `attempt`는 0이다. 종료 전의 `finishedAt`, 자료가 준비되기 전의 `snapshotId`, 실패 사유가 없는 `errorCode`는 모두 `null`이다.
+세 경로는 `runId`, `analysisId`, `input`, `status`, `attempt`, `submittedAt`, `finishedAt`, `snapshotId`, `errorCode`를 같은 형태로 반환한다. 접수 시 `attempt`는 0이다. 종료 전의 `finishedAt`, 자료가 준비되기 전의 `snapshotId`, 실패 사유가 없는 `errorCode`는 모두 `null`이다. 공고·실제 저장 수집본·업로드 보완 실행의 상태 조회는 가입 확인을 마친 활성 소유자에게 `selection`의 저장 제목(`title`), 모델 번호(`modelNo`), 주택형(`houseType`), 지역 표시명(`regionName`)과 주소 기준 지역(`addressRegion`)도 반환한다. 확인할 수 없거나 출처 권한이 회수된 값은 `null`이다. 계정 확인 조건을 충족하지 않으면 기존 상태 응답에서 `selection`을 생략한다.
 
 | 받은 상태 | 사용자에게 표시할 내용 |
 | --- | --- |

@@ -356,6 +356,18 @@ test('GET /evidence validates authentication, origin, HTTP method, UUID, and rej
   assert.equal((await badUuidRes.json()).error, 'invalid_run_input');
 });
 
+test('GET /evidence rechecks a warming run in a new authenticated request and honors revocation during the wait', async t => {
+  const busy = () => Response.json({ code: 'PT503', message: 'comparison_evidence_warming' }, { status: 503 });
+  const restricted = () => Response.json({ code: 'PT403', message: 'comparison_source_restricted' }, { status: 403 });
+  let attempts = 0;
+  const calls = mockSupabase(t, { rpc: () => ++attempts === 1 ? busy() : restricted() });
+  const handle = createHandler({ env, createBackend, log: () => {} });
+  const res = await handle(req(evidencePath, { headers: auth }));
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error, 'comparison_source_restricted');
+  assert.equal(calls.length, 2);
+});
+
 test('buildComparisonEvidenceDetail never emits external URLs for synthetic runs or untrusted hosts and fails closed on snapshot mismatch', async () => {
   const base = await loadSyntheticComparison();
   const parsed = parseComparisonSnapshot(

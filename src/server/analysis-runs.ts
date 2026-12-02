@@ -22,6 +22,13 @@ type RunFailureCode = 'run_internal_error' | 'run_deadline_exceeded' | typeof no
 export type AnalysisRunOperation =
   | { action: 'enqueue'; analysisId: string; idempotencyKey: string; input: EnqueueableRunInput }
   | { action: 'get' | 'cancel'; analysisId: string; runId: string };
+type AnalysisRunSelection = {
+  title: string | null;
+  modelNo: string | null;
+  houseType: string | null;
+  regionName: string | null;
+  addressRegion: string | null;
+};
 export type AnalysisRun = {
   runId: string;
   analysisId: string;
@@ -32,6 +39,7 @@ export type AnalysisRun = {
   input: AnalysisRunInput;
   snapshotId: string | null;
   errorCode: RunFailureCode | null;
+  selection?: AnalysisRunSelection;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -765,6 +773,18 @@ export function parseAnalysisRun(value: unknown): AnalysisRun | null {
     || (status === 'finished' && input.kind === 'snapshot' && snapshotId !== input.snapshotId)) {
     return null;
   }
+  let selection: AnalysisRunSelection | undefined;
+  if (value.selection !== undefined) {
+    if (!isRecord(value.selection)) return null;
+    const { title, modelNo, houseType, regionName, addressRegion } = value.selection;
+    if ((title !== null && typeof title !== 'string')
+      || (modelNo !== null && typeof modelNo !== 'string')
+      || (houseType !== null && typeof houseType !== 'string')
+      || (regionName !== null && typeof regionName !== 'string')
+      || (addressRegion !== null && typeof addressRegion !== 'string')) return null;
+    selection = { title, modelNo, houseType, regionName, addressRegion };
+  }
   // 공개 응답에는 DB가 추가로 반환한 작업자 필드가 포함되지 않는다.
-  return { runId, analysisId, status, attempt, submittedAt, finishedAt, input, snapshotId, errorCode };
+  return { runId, analysisId, status, attempt, submittedAt, finishedAt, input, snapshotId, errorCode,
+    ...(selection ? { selection } : {}) };
 }
