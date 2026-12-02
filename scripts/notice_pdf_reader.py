@@ -169,6 +169,11 @@ class _Page:
                      max(ref.box[2] for ref in chains[0]), last.box[3]))
 
     def ref(self, obj, bounds=None):
+        if isinstance(obj, _Ref):
+            # JSON 외부 응답에서는 만들 수 없는, 이 판본의 단어 좌표에서 직접 읽은 근거.
+            if obj.page != self.number or (bounds is not None and not bounds[0] <= self.line_for(obj) < bounds[1]):
+                raise _Unverified('reader_page_unverified')
+            return obj
         if not isinstance(obj, dict) or type(obj.get('page')) is not int or obj['page'] != self.number:
             raise _Unverified('reader_page_unverified')
         quote, token = obj.get('quote'), obj.get('token')
@@ -224,17 +229,20 @@ class _Page:
                 if (room is None or _in_column(ref, room)) and any(_ordered_label(ref, a, anchors) for a in anchors):
                     yield index, ref.occurrence
 
-    def option_sections(self):
+    def option_sections(self, *, include_unpriced=False):
         for i, (_, words) in enumerate(self.lines):
             title = self.line_text(words)
             if len(title) > 90 or not OPTION_HEADING.search(title) or any(s in title for s in ('납부계좌', '납부방법')):
                 continue
+            if not MARKER.match(title) and any(term in title for term in ('계약금', '중도금', '잔금')) and any(
+                    term in title for term in ('가격', '금액', '품목명')):
+                continue  # 같은 행의 품목/금액/납부 표머리는 독립된 옵션 절이 아니다.
             if MARKER.match(title) or (len(title) < 24 and not title.endswith(('공사', '합니다.'))
                                        and not ROOM_TOKEN.search(' '.join(self.text[a:b] for a, b, _ in words))):
                 end = next((j for j in range(i + 1, len(self.lines))
                             if MARKER.match(self.line_text(self.lines[j][1]))), len(self.lines))
                 bounds = (i + 1, end)
-                if self.priced_lines(bounds) or (self.room_positions(bounds) and any(
+                if (include_unpriced and MARKER.match(title)) or self.priced_lines(bounds) or (self.room_positions(bounds) and any(
                         sum(MONEY_CELL.fullmatch(self.text[a:b]) is not None for a, b, _ in self.lines[j][1]) >= 2
                         for j in range(*bounds))):
                     yield (self.number, i)
@@ -299,9 +307,16 @@ def _roles(section, scoped_ref):
         if not re.fullmatch(ROLES[role], compact(label.token), re.I):
             raise _Unverified('reader_roles_unverified')
         timing = scoped_ref(entry['timing']) if entry.get('timing') is not None else None
-        if timing is not None and (role not in STAGES or (not _in_column(label, timing)
-                and not re.search(ROLES[role].split('(?:', 1)[0], compact(timing.quote)))):
-            raise _Unverified('reader_payment_timing_unverified')
+        if timing is not None:
+            quote, token = compact(timing.quote), compact(timing.token)
+            before = quote.partition(token)[0] if token in quote else ''
+            stage_name = {'deposit': '계약금', 'interim': '중도금', 'balance': '잔금'}.get(role)
+            explicit = re.findall(r'(계약금|중도금|잔금)(?:은|는|을|를|[:：])', before)
+            headings = re.findall(r'계약금|중도금|잔금', before)
+            in_header = _in_column(label, timing) and abs(label.y - timing.y) <= 60
+            if (not stage_name or (explicit and explicit[-1] != stage_name)
+                    or (not in_header and (not headings or headings[-1] != stage_name))):
+                raise _Unverified('reader_payment_timing_unverified')
         roles[role] = (label, timing)
     return roles
 
@@ -375,7 +390,9 @@ def _verified_scope(section, page, heading):
 
 def _parse_section(section, pages, types, known_rooms, occupied):
     source = section.get('heading')
-    number = source.get('page') if isinstance(source, dict) else None
+    number = source.page if isinstance(source, _Ref) else None
+    if isinstance(source, dict):
+        number = source.get('page')
     if type(number) is not int or number not in pages:
         raise _Unverified('reader_page_unverified')
     page = pages[number]
@@ -503,7 +520,8 @@ def _amount_for_group(parsed, kind, terms, document, roles):
                 _paid(amounts, amounts['total'], 'reader_option_payment_mismatch')
             for role, value in amounts.items():
                 shown[role] = shown.get(role, 0) + value
-        elif charge == 'paid' and mandatory and label and amounts.get('total', 0) > 0 and '무상' not in source_line:
+        elif (charge == 'paid' and mandatory and label and amounts.get('total', 0) > 0
+              and '무상' not in source_line and not OPTION_CHOICE.search(source_line)):
             value = amounts['total']
             label_text = ' '.join(label.token.split())
             components.append({'key': pdf._option_component_key(label_text), 'label': label_text, 'won': str(value)})
@@ -594,21 +612,25 @@ def _group_schedule(field, document, amounts, timings, problems):
 
 
 def _merge_timing(current, more):
-    status = True
+    problems = set()
     for role, timing in more.items():
         if role not in current:
             current[role] = timing
             continue
         old = current[role]
-        if compact(old['text']) != compact(timing['text']) or any(old[k] != timing[k] for k in ('trigger', 'date', 'dateStatus')):
-            status = False
+        if not old.get('text') or not timing.get('text'):
+            if timing.get('text'):
+                current[role] = timing
+            problems.add('reader_payment_timing_missing')
+        elif compact(old['text']) != compact(timing['text']) or any(old[k] != timing[k] for k in ('trigger', 'date', 'dateStatus')):
+            problems.add('reader_payment_timing_conflict')
         else:
             evidence = {e['page']: e for e in old['evidence'] + timing['evidence']}
             old['evidence'] = [evidence[n] for n in sorted(evidence)]
-    return status
+    return problems
 
 
-def _validated(raw, response, catalog, result, document, wanted):
+def _validated(raw, response, catalog, result, document, wanted, *, source_cells=False, option_mismatches=None):
     import fitz
 
     types = [t for t in pdf._catalog_types(catalog) if t['houseType'] and any(
@@ -620,10 +642,14 @@ def _validated(raw, response, catalog, result, document, wanted):
                    and entry['modelNo'] in model_indexes}
     known_units = {entry['room']: entry.get('unit') for entry in local_fields if entry['room'] and entry.get('unit')}
     fields, payments, option_parts, grand = {}, {}, {}, {}
-    errors, occupied, option_sections = [], set(), {}
+    errors, occupied, option_sections = [], set(), set()
     with fitz.open(stream=raw, filetype='pdf') as file:
         pages = {p.number + 1: _Page(p) for p in file}
-    sections = _list(response, 'sections', MAX_SECTIONS)
+    if source_cells:
+        from notice_option_cells import sections_from_option_cells
+        sections = sections_from_option_cells(pages)
+    else:
+        sections = _list(response, 'sections', MAX_SECTIONS)
     # 옵션의 호실 연결에는 원문 본체 가격에서 독립 확인한 동일 호실·타입만 재사용한다.
     section_kind = {'supply_area': 'area', 'sale_price': 'price', 'required_options': 'options'}
     requested = {section_kind[item] for item in wanted} | {'grand_total'}
@@ -637,7 +663,7 @@ def _validated(raw, response, catalog, result, document, wanted):
             continue
         errors.extend(issues)
         if section.get('kind') == 'options' and not issues:
-            option_sections[section_id] = {room for room, *_ in groups}
+            option_sections.add(section_id)
         for room, model, parsed, kind, terms, roles, number in groups:
             try:
                 values, components, schedule = _amount_for_group(parsed, kind, terms, document, roles)
@@ -664,22 +690,25 @@ def _validated(raw, response, catalog, result, document, wanted):
                 fields[key] = field
             except _Unverified as error:
                 errors.append(str(error))
+                if option_mismatches is not None and kind == 'options' and str(error) in (
+                        'reader_option_payment_mismatch', 'reader_option_subtotal_mismatch'):
+                    option_mismatches.setdefault(('required_options', model['modelNo'], room), set()).add(str(error))
 
     # 이전 옵션 금액을 증분 확정하지 않는다. 현재 문서의 관련 표/문장 중 남은 구간이 없는 경우에만 합산한다.
-    discovered = {section for page in pages.values() for section in page.option_sections()}
+    discovered = {section for page in pages.values() for section in page.option_sections(include_unpriced=True)}
     for key, parts in option_parts.items():
         item, _, room = key
         candidate_sections = {part[1] for part in parts}
-        missing = discovered - candidate_sections
-        relevant = {section for section in missing if section not in option_sections or room in option_sections[section]}
-        if relevant or len(candidate_sections) != len(parts):
-            errors.append('reader_option_coverage_unverified')
-            continue
-        if not discovered <= option_sections.keys():
+        # 다른 호실만 나오는 절을 이 호실의 명시적 0원으로 해석하지 않는다.
+        if (not discovered <= candidate_sections or not discovered <= option_sections
+                or len(candidate_sections) != len(parts)):
             errors.append('reader_option_coverage_unverified')
             continue
         total = sum(part[2]['total'] for part in parts)
         components = [entry for part in parts for entry in part[3]]
+        if len({compact(entry['label']) for entry in components}) != len(components):
+            errors.append('reader_option_coverage_unverified')
+            continue
         field = _new_field(item, parts[0][0], room, min(s[0] for s in candidate_sections), known_units)
         field.data['evidencePages'] = sorted({s[0] for s in candidate_sections})
         field.data['classification'] = 'explicit' if total else 'explicit_zero'
@@ -688,6 +717,8 @@ def _validated(raw, response, catalog, result, document, wanted):
             detail = {'basis': 'succession_required', 'items': components}
             if price_components_problem(item, detail, field.value):
                 errors.append('reader_option_component_mismatch')
+                if option_mismatches is not None:
+                    option_mismatches.setdefault(key, set()).add('reader_option_component_mismatch')
                 continue
             field.data['components'] = detail
         amounts, timings, problems = {}, {}, []
@@ -695,14 +726,18 @@ def _validated(raw, response, catalog, result, document, wanted):
             for role in STAGES:
                 if role in values:
                     amounts[role] = amounts.get(role, 0) + values[role]
-            if not _merge_timing(timings, schedule):
-                problems.append('reader_payment_timing_conflict')
+            problems.extend(sorted(_merge_timing(timings, schedule)))
         fields[key], payments[key] = field, (amounts, timings, problems)
     return fields, payments, grand, set(errors)
 
 
 def _identity_key(entry):
     return (entry['item'], entry['modelNo'], entry.get('room'))
+
+
+def _component_signature(field):
+    items = field.data.get('components', {}).get('items', [])
+    return sorted((compact(item['label']), item['won']) for item in items)
 
 
 def _available(result, catalog):
@@ -733,21 +768,73 @@ def supplement(raw, pages, result, catalog, document, read_fields, reader_contex
             or (result.get('correction') or {}).get('detected')):
         return result
     wanted = _available(result, catalog)
-    if not wanted:
+    if not wanted or (read_fields is None and 'required_options' not in wanted):
         return result
-    outcome = result['reader'] = {'status': 'unavailable'}
-    try:
-        response = read_fields(raw, instructions=_instructions(wanted), response_schema=RESPONSE_SCHEMA)
-    except (OSError, RuntimeError, ValueError, ArithmeticError):
+    # 원문 셀과 모든 표의 호실별 납부 합계로 확인되는 값은 외부 호출이 필요 없다.
+    required = {('required_options', f['modelNo'], f['room']) for f in result['fields']
+                if f['item'] == 'sale_price' and f['status'] == 'confirmed'}
+    direct, direct_payments, option_mismatches = {}, {}, {}
+    if 'required_options' in wanted and required:
+        try:
+            direct, direct_payments, _, _ = _validated(raw, None, catalog, result, document, ['required_options'],
+                                                      source_cells=True, option_mismatches=option_mismatches)
+        except (ValueError, RuntimeError, ArithmeticError, TypeError, KeyError):
+            pass
+    complete = {key for key, field in direct.items() if field.status == 'confirmed'
+                and key in direct_payments and direct_payments[key][0] and not direct_payments[key][2]
+                and all(direct_payments[key][1].get(role, {}).get('text') for role in direct_payments[key][0])}
+    source_complete = bool(required) and required <= complete and set(wanted) == {'required_options'}
+
+    response = None
+    if read_fields is not None and not source_complete:
+        try:
+            response = read_fields(raw, instructions=_instructions(wanted), response_schema=RESPONSE_SCHEMA)
+        except (OSError, RuntimeError, ValueError, ArithmeticError):
+            pass
+    fields, payments, grand, errors = {}, {}, {}, set()
+    if response is not None:
+        try:
+            fields, payments, grand, errors = _validated(raw, response, catalog, result, document, wanted)
+        except (ValueError, RuntimeError, ArithmeticError, TypeError, KeyError):
+            errors.add('reader_response_unverified')
+
+    model_values = set(fields)
+    for key in model_values & option_mismatches.keys():
+        for reason in sorted(option_mismatches[key]):
+            fields[key].hold(reason, 'conflict')
+        errors.update(option_mismatches[key])
+    for key, candidate in direct.items():
+        if candidate.status != 'confirmed':
+            continue
+        field = fields.get(key)
+        if field is not None:
+            if field.status == 'conflict':
+                continue
+            if field.status == 'confirmed':
+                if (candidate.value != field.value or _component_signature(candidate) != _component_signature(field)
+                        or (key in payments and payments[key][0] and payments[key][0] != direct_payments[key][0])):
+                    field.hold('reader_independent_value_mismatch', 'conflict')
+                    errors.add('reader_independent_value_mismatch')
+                    continue
+        source_amounts, source_timings, source_problems = direct_payments[key]
+        if key in payments and not payments[key][2]:
+            model_timings = payments[key][1]
+            for role, timing in model_timings.items():
+                if not source_timings.get(role, {}).get('text') and timing.get('text'):
+                    source_timings[role] = timing
+                elif timing.get('text') and compact(timing['text']) != compact(source_timings[role]['text']):
+                    source_problems.append('reader_payment_timing_conflict')
+            if all(model_timings.get(role, {}).get('text') for role in source_amounts):
+                source_problems = [reason for reason in source_problems if reason != 'reader_payment_timing_missing']
+        candidate.data['provenance'] = 'pdf_option_cells_checked'
+        fields[key], payments[key] = candidate, (source_amounts, source_timings, source_problems)
+    if not fields and response is None:
+        if read_fields is not None:
+            result['reader'] = {'status': 'unavailable'}
         return result
-    if response is None:
-        return result
-    try:
-        fields, payments, grand, errors = _validated(raw, response, catalog, result, document, wanted)
-    except (ValueError, RuntimeError, ArithmeticError, TypeError, KeyError):
-        outcome['status'] = 'unverified'
-        result['issues'].append(pdf._issue(document, 'reader_response_unverified'))
-        return pdf._finish(result, document, result['status'])
+    outcome = result['reader'] = {'status': 'unverified'}
+    if any(f.data.get('provenance') == 'pdf_option_cells_checked' for f in fields.values()):
+        outcome['method'] = 'model_and_pdf_cells' if model_values else 'pdf_cells'
     local = {_identity_key(entry): entry for entry in result['fields'] if entry['status'] == 'confirmed'}
     available_payment = {_identity_key(entry): entry for entry in result['paymentSchedules'] if entry['status'] == 'confirmed'}
     conflicts = {_identity_key(entry) for entry in result['fields'] if entry['status'] == 'conflict'}
@@ -770,12 +857,14 @@ def supplement(raw, pages, result, catalog, document, read_fields, reader_contex
     for key, field in fields.items():
         if key[0] not in wanted or key in conflicts:
             continue
-        if key in cross_conflicts or (key in local and local[key]['value'] != field.value):
+        if field.status == 'conflict':
+            amend.add(key)
+        elif key in cross_conflicts or (key in local and local[key]['value'] != field.value):
             field.hold('reader_independent_value_mismatch', 'conflict')
             amend.add(key)
         elif key not in local:
             amend.add(key)
-        if key in payments and key not in available_payment:
+        if key in payments and (key not in available_payment or field.status == 'conflict'):
             schedule_amend.add(key)
     for key in cross_conflicts:
         if key not in fields:

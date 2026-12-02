@@ -2859,12 +2859,10 @@ def inspect_notice_pdf(pdf_bytes, *, target, catalog, document, read_fields=None
     result['extractor'] = extractor
     if state != 'read':
         return _finish(result, document, state, code)
-    reader_context = {} if read_fields is not None else None
+    reader_context = {}
     result = _inspect(pages, target, catalog, document, result, reader_context=reader_context)
-    if read_fields is not None:
-        from notice_pdf_reader import supplement
-        return supplement(raw, pages, result, catalog, document, read_fields, reader_context)
-    return result
+    from notice_pdf_reader import supplement
+    return supplement(raw, pages, result, catalog, document, read_fields, reader_context)
 
 
 def inspect_extracted_pages(pages, *, target, catalog, document):
