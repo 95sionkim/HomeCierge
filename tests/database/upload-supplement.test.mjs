@@ -562,7 +562,13 @@ test('bound owner upload persists snapshot, funding schedules, recomputed compar
 
   // 삭제를 접수한 소유자 업로드의 근거는 파생 스냅샷이 남아 있는 동안에도 철회한다.
   await db.exec('reset role');
+  const sourcesFor = (additional = []) => one('select private.comparison_sources($1, $2) as ids', [finished.snapshotId, additional]);
+  const activeSources = (await sourcesFor()).ids;
+  assert.ok(activeSources.includes('mois_legal_region_codes'));
+  assert.ok(!activeSources.includes('user_upload'));
+  assert.ok((await sourcesFor(['user_upload'])).ids.includes('user_upload'));
   await db.query("update public.analysis_uploads set status = 'deletion_requested' where id = $1", [upload.id]);
+  assert.ok((await sourcesFor()).ids.includes('user_upload'));
   await as('authenticated', owner);
   await assert.rejects(rpc('get_analysis_comparison_evidence', analysisId, finished.runId),
     { code: 'PT403', message: 'comparison_source_restricted' });
