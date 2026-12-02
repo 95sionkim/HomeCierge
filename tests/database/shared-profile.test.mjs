@@ -1324,6 +1324,11 @@ test('이름 있는 프로필을 복사·전환해도 선택 당시의 채팅 �
   await assert.rejects(manage('select',0,b,{}),{code:'PT404'});
   assert.deepEqual((await readProfile()).profiles,[]);
   await as('authenticated',owner);
+  const noConditions=await manage('create',selected.revision,null,{name:'새 빈 프로필'});
+  assert.deepEqual(noConditions.conditions,{});
+  const impact=await rpc('read_deletion_impact','profile',null);
+  assert.equal(impact.profileCleared,true);
+  assert.ok(impact.counts.profileChanges>=3);
   await rpc('delete_personal_data','profile',randomUUID(),null);
   assert.deepEqual((await readProfile()).profiles,[]);
   assert.deepEqual((await readProfile()).namedHistory,[]);
