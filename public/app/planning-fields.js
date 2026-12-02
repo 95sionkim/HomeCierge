@@ -8,7 +8,7 @@ export function amountInput(value, maxDigits = 20) {
   return digits.length <= maxDigits ? digits : null;
 }
 
-export function evidence(refs, label = '금액 근거') {
+export function evidence(refs, label = '금액 근거', preserveKey = null) {
   const docs = new Map();
   for (const ref of refs ?? []) {
     if (
@@ -37,7 +37,8 @@ export function evidence(refs, label = '금액 근거') {
     summaries.length === 1
       ? (summaries[0].isUpload ? '사용자 업로드 ' : '공고문 ') + summaries[0].pages + '쪽'
       : '문서 ' + summaries.length + '개';
-  return `<details class="evidence-disclosure"><summary aria-label="${esc(label)} · ${esc(short)}">${icon('file-text')}${esc(short)}${icon('chevron-down')}</summary>
+  const preserveAttr = preserveKey ? ` data-preserve-disclosure="${esc(preserveKey)}"` : '';
+  return `<details class="evidence-disclosure"${preserveAttr}><summary aria-label="${esc(label)} · ${esc(short)}">${icon('file-text')}${esc(short)}${icon('chevron-down')}</summary>
     <div class="evidence-content"><strong>${esc(label)}</strong>${summaries
       .map((d) =>
         d.isUpload

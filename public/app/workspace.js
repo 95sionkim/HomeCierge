@@ -821,12 +821,19 @@ function shell(body, route) {
 function focusedControl(node) {
   if (!node || !root.contains(node)) return null;
   const section = ['.rail', '.topbar', '.mobile-nav', 'main'].find((selector) => node.closest(selector));
+  if (section && node.tagName === 'SUMMARY' && node.parentElement?.hasAttribute('data-preserve-disclosure')) {
+    return `${section} details[data-preserve-disclosure="${CSS.escape(node.parentElement.getAttribute('data-preserve-disclosure'))}"] > summary`;
+  }
   const attribute = [
     'id',
     'data-action',
     'data-notice',
     'data-filter',
     'data-view',
+    'data-price-filter',
+    'data-price-sort',
+    'data-price-page',
+    'data-price-expand',
     'data-fund-scenario',
     'data-trade-kind',
     'data-open-complex',
@@ -839,9 +846,16 @@ function focusedControl(node) {
     'data-chat-agent',
     'href',
   ].find((name) => node.hasAttribute(name));
-  return section && attribute
-    ? `${section} [${attribute}="${CSS.escape(node.getAttribute(attribute))}"]`
-    : null;
+  if (!section || !attribute) return null;
+  const selector = `[${attribute}="${CSS.escape(node.getAttribute(attribute))}"]`;
+  if (attribute === 'data-fund-scenario' && node.hasAttribute('data-fund-slot')) {
+    return `${section} [data-fund-slot="${CSS.escape(node.getAttribute('data-fund-slot'))}"]${selector}`;
+  }
+  if (attribute === 'data-open-complex') {
+    const panel = ['.market-panel', '.scope-panel'].find((candidate) => node.closest(candidate));
+    if (panel) return `${section} ${panel} ${selector}`;
+  }
+  return `${section} ${selector}`;
 }
 // 한글 등 입력기 조합 중에 화면을 다시 그리면 입력칸이 새로 만들어져 조합이 끊긴다('월' → 'ㅇㅝㄹ').
 // 조합 중인 입력칸이 있으면 다시 그리기를 미루고 조합이 끝난 뒤 한 번 그린다.
@@ -864,11 +878,60 @@ root.addEventListener('compositionend', event => {
 });
 
 let renderedConversation = null;
-function renderWorkspace(html, conversation) {
+let renderedAnalysisViewKey = null;
+function currentAnalysisViewKey(route, comparison) {
+  if (state.authPending || state.suspended || state.sessionProblem) {
+    return null;
+  }
+  if (route.key === 'run') {
+    if (
+      !state.session ||
+      state.runError ||
+      state.run?.status !== 'finished' ||
+      state.run.analysisId !== route.analysisId ||
+      state.run.runId !== route.runId ||
+      (['comparison', 'funding'].includes(route.section) && !comparison)
+    ) {
+      return null;
+    }
+    return [
+      'run',
+      epoch,
+      routeVersion,
+      state.session.id,
+      route.analysisId,
+      route.runId,
+      state.run.snapshotId ?? '',
+      route.section,
+    ].join(':');
+  }
+  if (route.key === 'sample') {
+    if (state.session || state.sampleError || !comparison) return null;
+    const sampleId = route.preset ?? `${route.noticeNo}/${route.modelNo}`;
+    return ['sample', epoch, routeVersion, sampleId, route.section].join(':');
+  }
+  return null;
+}
+function renderWorkspace(html, conversation, analysisViewKey = null) {
   if (conversation && conversation === renderedConversation) {
     // 같은 실행에서는 브라우저가 대화의 스크롤과 입력 위치를 그대로 유지하도록 채팅을 마운트한 채 둔다.
     const next = document.createElement('template');
     next.innerHTML = html;
+    // 같은 화면(동일 계정·라우트·실행·탭)의 표 조작과 펼침 상태만 이어받고 내용은 새 응답으로 그린다.
+    if (analysisViewKey && analysisViewKey === renderedAnalysisViewKey) {
+      const prices = next.content.querySelector('hc-notice-prices');
+      if (prices) prices.initialView = root.querySelector('hc-notice-prices')?.getViewState?.() ?? null;
+      const disclosures = new Map(
+        Array.from(
+          root.querySelectorAll('.analysis-results details[data-preserve-disclosure]'),
+          node => [node.dataset.preserveDisclosure, node.open],
+        ),
+      );
+      for (const node of next.content.querySelectorAll('.analysis-results details[data-preserve-disclosure]')) {
+        const key = node.dataset.preserveDisclosure;
+        if (disclosures.has(key)) node.open = disclosures.get(key);
+      }
+    }
     root.firstElementChild.className = next.content.firstElementChild.className;
     for (const selector of ['.rail', '.topbar', '.analysis-results', '.mobile-nav'])
       root.querySelector(selector).replaceWith(next.content.querySelector(selector));
@@ -879,6 +942,7 @@ function renderWorkspace(html, conversation) {
     conversationPanel.restoreScroll();
   }
   renderedConversation = conversation;
+  renderedAnalysisViewKey = analysisViewKey;
 }
 
 function render() {
@@ -981,7 +1045,7 @@ function render() {
     }
   }
   const chatScroll = chatView.captureTimeline();
-  renderWorkspace(shell(body, route), conversation);
+  renderWorkspace(shell(body, route), conversation, currentAnalysisViewKey(route, comparison));
   trackRunJourney(root);
   document.title =
     (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '청약 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
