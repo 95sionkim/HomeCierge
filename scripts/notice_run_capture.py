@@ -759,10 +759,10 @@ def execute_upload_supplement_lease(
             )
             if schedules is not None:
                 body['p_schedules'] = schedules
-            return client.post('finish_notice_with_evidence', body)
+            return client.post('finish_notice_with_evidence_json', body)
         if schedules is not None:
-            return client.post('finish_notice_with_funding', dict(payload, p_schedules=schedules))
-        return client.post('finish_analysis_comparison', payload)
+            return client.post('finish_notice_with_funding_json', dict(payload, p_schedules=schedules))
+        return client.post('finish_analysis_comparison_json', payload)
     except CaptureStopped as exc:
         if exc.rpc_error is not None:
             raise exc.rpc_error from None

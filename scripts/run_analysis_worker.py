@@ -174,10 +174,10 @@ def _build_finish_rpc(lease, inputs, capture, comparison, schedules=None, eviden
         )
         if schedules is not None:
             body['p_schedules'] = schedules
-        return 'finish_notice_with_evidence', body
+        return 'finish_notice_with_evidence_json', body
     if schedules is not None:
-        return 'finish_notice_with_funding', dict(payload, p_schedules=schedules)
-    return 'finish_analysis_comparison', payload
+        return 'finish_notice_with_funding_json', dict(payload, p_schedules=schedules)
+    return 'finish_analysis_comparison_json', payload
 
 
 def _attach_save_retry_info(exc, reasons):

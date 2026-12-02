@@ -305,7 +305,7 @@ class NoticeServiceTests(unittest.TestCase):
                 ops.serve(self.secrets, 'worker')
         names = [call.args[0] for call in client.post.call_args_list]
         self.assertEqual(names, ['claim_analysis_run', 'read_comparison_work', 'renew_analysis_run',
-                                 'finish_analysis_comparison', 'warm_analysis_comparison_evidence', 'claim_analysis_run'])
+                                 'finish_analysis_comparison_json', 'warm_analysis_comparison_evidence', 'claim_analysis_run'])
         self.assertEqual(client.post.call_args_list[4].args[1], {'p_run_id': job_id})
         finished = client.post.call_args_list[3].args[1]
         self.assertEqual(finished['p_comparison']['dataOrigin'], 'synthetic')

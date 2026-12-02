@@ -82,7 +82,7 @@ class NoticeAnalysisWorkerTests(TestCase):
             if self.renew_error is not None:
                 raise self.renew_error
             return {'runId': self.job['runId'], 'status': 'running', 'attempt': self.job['generation']}
-        if name in ('finish_analysis_comparison', 'finish_notice_with_funding', 'finish_notice_with_evidence'):
+        if name in ('finish_analysis_comparison_json', 'finish_notice_with_funding_json', 'finish_notice_with_evidence_json'):
             if self.fail_finish_queue:
                 next_reply = self.fail_finish_queue.pop(0)
                 if isinstance(next_reply, Exception):
@@ -148,11 +148,11 @@ class NoticeAnalysisWorkerTests(TestCase):
     def assert_failed(self, code):
         failure, = self.calls('fail_notice_analysis_run')
         self.assertEqual((failure['p_error_code'], failure['p_retryable']), (code, False))
-        self.assertEqual(self.calls('finish_analysis_comparison'), [])
+        self.assertEqual(self.calls('finish_analysis_comparison_json'), [])
 
     def test_fixed_notice_and_default_year_are_captured_once_and_saved_atomically(self):
         self.assertEqual(self.run_job(), self.finished)
-        finish, = self.calls('finish_analysis_comparison')
+        finish, = self.calls('finish_analysis_comparison_json')
         self.assertEqual(finish['p_input'], {'noticeSource': 'applyhome_apt', 'target': self.target,
                                              'asOf': '2026-11-10', 'requestRegionCodes': ['99999'],
                                              'tradeKinds': ['sale'], 'pageSize': 100})
@@ -177,7 +177,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.work['noticeCapture']['allowOfficialPdf'] = True
         self.assertEqual(self.run_job(), self.finished)
         self.assertEqual(self.calls('pdf'), [DETAIL, self.attachment])
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         self.assertEqual(finish['p_schedules'], [])
         capture = finish['p_result']
         self.assertEqual(capture['catalog']['housingTypes'][0]['checkedSupplyArea']['m2'], '112.40')
@@ -216,7 +216,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.pdf_permission = WorkerRpcError(409, 'PT409')
         self.assertEqual(run_once(self.client, notice=transports)['status'], 'lease_lost')
         model.assert_not_called()
-        self.assertFalse(self.calls('finish_notice_with_funding'))
+        self.assertFalse(self.calls('finish_notice_with_funding_json'))
 
     def test_fresh_notice_saves_the_checked_payment_schedule_beside_its_comparison(self):
         try:
@@ -229,13 +229,13 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.work['noticeCapture']['allowOfficialPdf'] = True
         self.inspect = inspect_notice_pdf
         self.assertEqual(self.run_job(pdf=lambda url, **kw: self.pdf(url, **kw) if url == DETAIL else pdf_ok(body)), self.finished)
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         selected = [s for s in finish['p_schedules'] if s['room'] == '101동 101호']
         self.assertEqual({s['item']: s['totalWon'] for s in selected},
                          {'sale_price': '700000000', 'required_options': '10000000'})
         self.assertTrue(all(s['evidence'] and s['installments'] for s in selected))
         self.assertNotIn('documentReview', finish['p_result'])
-        self.assertEqual(self.calls('finish_analysis_comparison'), [])
+        self.assertEqual(self.calls('finish_analysis_comparison_json'), [])
 
     def test_inconsistent_fixed_target_and_unverified_region_never_contact_providers(self):
         fixtures = [
@@ -284,7 +284,7 @@ class NoticeAnalysisWorkerTests(TestCase):
     def test_trade_feed_business_error_is_preserved_as_failed_coverage(self):
         self.business_error = 'apt_trade'
         self.assertEqual(self.run_job(), self.finished)
-        finish, = self.calls('finish_analysis_comparison')
+        finish, = self.calls('finish_analysis_comparison_json')
         captures = [batch['record'] for batch in finish['p_result']['tradeBatches'] if batch['record']['source'] == 'apt_trade']
         self.assertEqual(len(captures), 13)
         self.assertTrue(all((record['status'], record['error']['code']) == ('failed', 'upstream_business_error')
@@ -322,7 +322,7 @@ class NoticeAnalysisWorkerTests(TestCase):
 
         self.assertEqual(self.run_job(pdf=too_slow), self.finished)
         self.assertEqual(self.calls('pdf'), [DETAIL])
-        completion, = self.calls('finish_notice_with_funding')
+        completion, = self.calls('finish_notice_with_funding_json')
         self.assertEqual(completion['p_schedules'], [])
         capture = completion['p_result']
         self.assertEqual(capture['catalog']['documents'], [])
@@ -339,13 +339,13 @@ class NoticeAnalysisWorkerTests(TestCase):
         failure, = self.calls('fail_notice_analysis_run')
         first_scopes = self.calls('api')
         self.assertEqual((failure['p_error_code'], failure['p_retryable']), ('notice_feed_unavailable', True))
-        self.assertEqual(self.calls('finish_analysis_comparison'), [])
+        self.assertEqual(self.calls('finish_analysis_comparison_json'), [])
 
         self.events.clear()
         self.job.update(generation=3, leaseToken=str(uuid4()))
         self.assertEqual(self.run_job(api=unavailable), self.finished)
         self.assertEqual(self.calls('api'), first_scopes)
-        finish, = self.calls('finish_analysis_comparison')
+        finish, = self.calls('finish_analysis_comparison_json')
         self.assertEqual(finish['p_input']['asOf'], '2026-11-10')
         self.assertNotIn('normal_zero', json.dumps(finish['p_comparison']))
 
@@ -365,7 +365,7 @@ class NoticeAnalysisWorkerTests(TestCase):
             return dict(reply, httpStatus=503, body=None)
 
         self.assertEqual(self.run_job(api=incomplete), self.finished)
-        finish, = self.calls('finish_analysis_comparison')
+        finish, = self.calls('finish_analysis_comparison_json')
         batches = finish['p_result']['tradeBatches']
         batch, = (item for item in batches if (item['record']['source'], item['record']['month']) == ('apt_trade', '2026-10'))
         self.assertEqual((batch['record']['status'], batch['record']['missingPages'], len(batch['trades'])),
@@ -401,7 +401,7 @@ class NoticeAnalysisWorkerTests(TestCase):
                          {'status': 'lease_lost', 'runId': self.job['runId']})
         self.assertEqual(self.calls('pdf'), [DETAIL])
         self.assertEqual(len(self.calls('api')), 2)
-        self.assertEqual(self.calls('finish_analysis_comparison') + self.calls('fail_notice_analysis_run'), [])
+        self.assertEqual(self.calls('finish_analysis_comparison_json') + self.calls('fail_notice_analysis_run'), [])
 
     def test_unconfirmed_renewal_and_finish_do_not_attempt_failure_writes(self):
         for stage, failure in (('renew_error', WorkerRpcError(429)), ('fail_finish', WorkerRpcError())):
@@ -414,9 +414,9 @@ class NoticeAnalysisWorkerTests(TestCase):
                 with self.assertRaises(WorkerRpcError):
                     self.run_job()
                 if stage == 'renew_error':
-                    self.assertEqual(self.calls('api') + self.calls('pdf') + self.calls('finish_analysis_comparison'), [])
+                    self.assertEqual(self.calls('api') + self.calls('pdf') + self.calls('finish_analysis_comparison_json'), [])
                 else:
-                    self.assertEqual(len(self.calls('finish_analysis_comparison')), 1)
+                    self.assertEqual(len(self.calls('finish_analysis_comparison_json')), 1)
                     self.assertEqual(len(self.calls('read_analysis_run_status')), 4)
                 self.assertEqual(self.calls('fail_notice_analysis_run'), [])
 
@@ -440,7 +440,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         # 외부 API·PDF 수집은 한 번만 수행하고 같은 수집본으로 저장 RPC만 3회(최초 1회 + 재시도 2회) 호출한다.
         self.assertEqual(len(self.calls('api')), 15)
         self.assertEqual(self.calls('pdf'), [DETAIL, self.attachment])
-        finishes = self.calls('finish_notice_with_funding')
+        finishes = self.calls('finish_notice_with_funding_json')
         self.assertEqual(len(finishes), 3)
         self.assertEqual(finishes[0], finishes[1])
         self.assertEqual(finishes[1], finishes[2])
@@ -460,7 +460,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         }
         self.assertEqual(self.run_job(), self.finished)
         self.assertEqual(len(self.calls('api')), 15)
-        self.assertEqual(len(self.calls('finish_analysis_comparison')), 1)
+        self.assertEqual(len(self.calls('finish_analysis_comparison_json')), 1)
         self.assertEqual(len(self.calls('read_analysis_run_status')), 1)
         self.assertEqual(self.calls('fail_notice_analysis_run'), [])
 
@@ -523,7 +523,7 @@ class NoticeAnalysisWorkerTests(TestCase):
                 self.assertEqual(json.loads(stdout.getvalue()), {**self.finished, 'evidenceCache': 'ready'})
                 self.assertEqual(pdf_factory.call_count, int(allowed))
                 self.assertEqual(self.calls('pdf'), [DETAIL, self.attachment] if allowed else [])
-                completion, = self.calls('finish_notice_with_funding' if allowed else 'finish_analysis_comparison')
+                completion, = self.calls('finish_notice_with_funding_json' if allowed else 'finish_analysis_comparison_json')
                 capture = completion['p_result']
                 self.assertEqual(capture['dataOrigin'], 'collected')
                 if allowed:

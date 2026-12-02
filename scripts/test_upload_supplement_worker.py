@@ -97,7 +97,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
                     'attempt': self.job['generation'], 'leaseActive': True}
         if name == 'renew_analysis_run':
             return {'runId': self.job['runId'], 'status': 'running', 'attempt': self.job['generation']}
-        if name in ('finish_notice_with_funding', 'finish_analysis_comparison', 'finish_notice_with_evidence'):
+        if name in ('finish_notice_with_funding_json', 'finish_analysis_comparison_json', 'finish_notice_with_evidence_json'):
             if self.fail_finish_queue:
                 next_reply = self.fail_finish_queue.pop(0)
                 if isinstance(next_reply, Exception):
@@ -170,7 +170,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
         self.assertEqual(result, self.finished)
         self.assertEqual(self.calls('read_comparison_work'), [])  # read_comparison_work를 건드리지 않는다.
 
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         capture = finish['p_result']
         comparison = finish['p_comparison']
         self.assertEqual(comparison['conditions']['tradeKinds'], ['sale'])
@@ -216,7 +216,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             return html_ok(page([(self.att11, NOTICE_LABEL)])) if url == DETAIL else {'status': 404, 'headers': {}, 'body': b''}
 
         self.assertEqual(self.run_worker(pdf=pdf_fetch, upload_bytes=pdf_bytes, inspect=inspect_notice_pdf), self.finished)
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         capture, comparison = finish['p_result'], finish['p_comparison']
         doc, = capture['catalog']['documents']
         self.assertEqual((doc['source'], doc['originCheck'], doc['status']), ('upload', 'conflict', 'rejected'))
@@ -238,7 +238,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             return html_ok(page([(self.att11, NOTICE_LABEL)])) if url == DETAIL else {'status': 503, 'headers': {}, 'body': b''}
 
         self.assertEqual(self.run_worker(pdf=pdf_fetch, upload_bytes=pdf_bytes, inspect=inspect_notice_pdf), self.finished)
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         doc, = finish['p_result']['catalog']['documents']
         self.assertEqual((doc['source'], doc['originCheck'], doc['status']), ('upload', 'unverified', 'held'))
         self.assertIn('upload_origin_unverified', doc['reasons'])
@@ -260,7 +260,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             self.run_worker(pdf=lambda url, **kw: {'error': 'timeout'}, upload_bytes=pdf_bytes, inspect=inspect_notice_pdf),
             self.finished,
         )
-        finish1, = self.calls('finish_notice_with_funding')
+        finish1, = self.calls('finish_notice_with_funding_json')
         self.assertIn('attachment_set_unverified', [i['code'] for i in finish1['p_result']['catalog']['issues']])
         self.assertEqual(finish1['p_comparison']['target']['supplyArea']['status'], 'held')
         # 판본 관계를 확인하지 못한 일정은 금액 없이 보류 사유만 남긴다(확정 병합 금지).
@@ -279,7 +279,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             self.run_worker(pdf=missing_correction_fetch, upload_bytes=pdf_bytes, inspect=inspect_notice_pdf),
             self.finished,
         )
-        finish2, = self.calls('finish_notice_with_funding')
+        finish2, = self.calls('finish_notice_with_funding_json')
         issue_codes = [i['code'] for i in finish2['p_result']['catalog']['issues']]
         self.assertIn('correction_document_missing', issue_codes)
         self.assertEqual(finish2['p_comparison']['noticePrice']['status'], 'held')
@@ -303,7 +303,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
 
         self.assertEqual(self.run_worker(pdf=pdf_fetch, upload_bytes=pdf_bytes, inspect=inspect_notice_pdf), self.finished)
         self.assertEqual(self.calls('pdf'), [DETAIL])
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         doc, = finish['p_result']['catalog']['documents']
         self.assertEqual((doc['source'], doc['status']), ('upload', 'accepted'))
 
@@ -323,7 +323,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
             ),
             self.finished,
         )
-        finish, = self.calls('finish_notice_with_funding')
+        finish, = self.calls('finish_notice_with_funding_json')
         self.assertIn('upload_not_pdf', [i['code'] for i in finish['p_result']['catalog']['issues']])
         self.assertEqual(finish['p_result']['catalog']['documents'], [])
 
@@ -368,7 +368,7 @@ class UploadSupplementWorkerTests(unittest.TestCase):
         })
         self.assertEqual(len(self.calls('upload')), 1)
         self.assertEqual(len(self.calls('api')), 15)
-        finishes = self.calls('finish_notice_with_funding')
+        finishes = self.calls('finish_notice_with_funding_json')
         self.assertEqual(len(finishes), 2)
         self.assertEqual(finishes[0], finishes[1])
         self.assertEqual(self.calls('renew_analysis_run')[-1]['p_lease_seconds'], 120)

@@ -194,7 +194,7 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
         'auto_evidence_base_claim',
       );
       result(
-        await admin.rpc('finish_analysis_comparison', {
+        await admin.rpc('finish_analysis_comparison_json', {
           p_run_id: baseJob.runId,
           p_generation: baseJob.generation,
           p_lease_token: baseJob.leaseToken,
@@ -258,6 +258,18 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
             p_schedules: null,
           }),
           `auto_evidence_${tag}_finish_denied`,
+        );
+        checkServiceOnlyDenied(
+          check,
+          await client.rpc('finish_notice_with_evidence_json', {
+            ...lease,
+            p_input: {},
+            p_result: {},
+            p_comparison: {},
+            p_evidence: {},
+            p_evidence_sources: [],
+          }),
+          `auto_evidence_${tag}_finish_json_denied`,
         );
       }
 
@@ -372,7 +384,8 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
         );
       }
 
-      // 5) 근거 고정 없는 finish_analysis_comparison 거부(22023) 및 대상 공고 불일치 거부(22023)
+      // 5) 근거 고정 없는 finish_analysis_comparison 거부(22023, 이름 인자 RPC 호환 확인) 및
+      // 단일 json RPC의 대상 공고 불일치 거부(22023)·알 수 없는 키 거부(22023)
       checkRpcError(
         check,
         await admin.rpc('finish_analysis_comparison', {
@@ -389,7 +402,7 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
       mismatchedEvidence.target.noticeNo = '0000000000';
       checkRpcError(
         check,
-        await admin.rpc('finish_notice_with_evidence', {
+        await admin.rpc('finish_notice_with_evidence_json', {
           ...lease,
           p_input: artifacts.request,
           p_result: artifacts.result,
@@ -402,10 +415,16 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
         '22023',
         'auto_evidence_target_mismatch_rejected',
       );
+      checkRpcError(
+        check,
+        await admin.rpc('finish_notice_with_evidence_json', { ...lease, p_unknown: true }),
+        '22023',
+        'auto_evidence_finish_json_unknown_key_rejected',
+      );
 
-      // 6) finish_notice_with_evidence 원자 저장 + 소유자 조회 + 타 계정 404
+      // 6) finish_notice_with_evidence_json(작업자 호출 경로) 원자 저장 + 소유자 조회 + 타 계정 404
       const done = result(
-        await admin.rpc('finish_notice_with_evidence', {
+        await admin.rpc('finish_notice_with_evidence_json', {
           ...lease,
           p_input: artifacts.request,
           p_result: artifacts.result,
@@ -494,7 +513,7 @@ export async function checkAutoEvidence({ config, accounts, admin, requestApi, f
 
       const recalcComparison = await prepareWorkerComparison(recalcJob.input, recalcWork, check, 'auto_evidence_recalc_prepare');
       const recalcDone = result(
-        await admin.rpc('finish_analysis_comparison', {
+        await admin.rpc('finish_analysis_comparison_json', {
           p_run_id: recalcJob.runId,
           p_generation: recalcJob.generation,
           p_lease_token: recalcJob.leaseToken,
