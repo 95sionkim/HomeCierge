@@ -231,6 +231,14 @@ def _housing_types(summary, rows, pair_ok, notice_state, issues):
     return types, state
 
 
+def directory_housing_types(observations):
+    """전체 조회에서 같은 출처·번호쌍으로 검증한 행의 API 보고값만 정규화한다."""
+    types, state = _housing_types({'status': 'complete'}, observations, True, 'reported', [])
+    for housing in types:
+        housing['checkedSupplyArea'] = _checked_area([], housing['supplyArea'])
+    return {'housingTypes': types, 'housingTypesStatus': state, 'rooms': []}
+
+
 def _origin(document):
     origin = document.get('originCheck')
     if origin is None:

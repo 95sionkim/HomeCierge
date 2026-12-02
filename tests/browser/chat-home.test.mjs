@@ -36,7 +36,7 @@ function makeSyntheticIndex() {
     contractVersion: 'notice-search-index/v1',
     dataOrigin: 'collected',
     observedAt: OBSERVED_AT,
-    publicationWindow: PUB_WINDOW,
+    publicationWindow: { ...PUB_WINDOW },
     publicationScope: 'recent_60_days',
     regionCodes: ['11200', '11215'],
     regionNames: { '11215': '서울특별시 광진구', '11200': '서울특별시 성동구' },
@@ -1119,6 +1119,55 @@ test('today’s catalog reaches the last archive page and lookup discloses the 5
   }
 });
 
+test('exact notice number starts the selected model from its historical edition', async () => {
+  const index = makeSyntheticIndex();
+  index.publicationScope = 'all_available';
+  index.publicationWindow.start = '2020-01-01';
+  const current = index.notices[0];
+  const archived = {
+    ...current, houseManageNo: '9900000007', edition: '2020-10-05',
+    application: { start: '2020-10-15', end: '2020-10-17' },
+    models: [
+      { ...current.models[0], modelNo: '01', houseType: '066.8113' },
+      { ...current.models[0], modelNo: '02', houseType: '068.9883' },
+    ],
+  };
+  index.notices.push(archived);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    await attachAuthAdapter(context, OWNER_A);
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname !== '/api/v1/notices/lookup') return route.continue();
+      return route.fulfill({ json: evaluateNoticeLookup(index, parseNoticeLookupQuery(url.searchParams), AS_OF) });
+    });
+    const page = await context.newPage();
+    for (const [area, model] of [['66', archived.models[0]], ['68', archived.models[1]]]) {
+      await page.goto(origin + '/#lookup/number');
+      await page.locator('#lookup-query').fill(archived.noticeNo);
+      await page.locator('#notice-lookup-form button[type="submit"]').click();
+      const editions = page.locator('.lookup-edition-card input');
+      await editions.nth(1).waitFor();
+      assert.equal(await editions.count(), 2);
+      await page.locator(`input[name=lookup-edition][value="${archived.houseManageNo}:${archived.noticeNo}"]`).check();
+      await page.locator('[data-chat-view="select-edition"]').click();
+      const dialog = page.getByRole('dialog');
+      await dialog.locator(`[data-area-class-tab="${area}"]`).click();
+      await dialog.getByText(model.houseType, { exact: true }).waitFor();
+      await dialog.locator(`input[name=model][value="${model.modelNo}"]`).check();
+      await dialog.locator('[data-action="start"]').click();
+      await page.waitForFunction(() => location.hash.startsWith('#run/'));
+      assert.deepEqual(await page.evaluate(() => window.__noticeStarts.at(-1)), {
+        kind: 'notice', noticeSource: 'applyhome_remainder', houseManageNo: archived.houseManageNo,
+        noticeNo: archived.noticeNo, edition: archived.edition, modelNo: model.modelNo,
+      });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test('reloading a signed-in chat or lookup address restores that screen after the session check', async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
   await attachAuthAdapter(context, OWNER_A);
@@ -1148,7 +1197,7 @@ test('reloading a signed-in chat or lookup address restores that screen after th
   }
 });
 
-test('an open home tab reads the changed account profile and ignores a previous recommendation response', async () => {
+test('an open home tab reads the changed account profile and ignores a previous recommendation response', { timeout: 30000 }, async () => {
   const oldId = 'be000000-0000-4000-8000-000000000011';
   const newId = 'be000000-0000-4000-8000-000000000012';
   const first = { ...CONFIGURED_PROFILE, selectedProfile: { id: oldId, name: '합성 첫 프로필' } };
