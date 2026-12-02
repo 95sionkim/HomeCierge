@@ -53,6 +53,7 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.fail_finish_queue = None
         self.run_status_reply = None
         self.business_error = None
+        self.pdf_permission = False
 
     def rpc(self, name, params, **kwargs):
         self.events.append((name, params))
@@ -90,6 +91,10 @@ class NoticeAnalysisWorkerTests(TestCase):
         if name == 'read_auto_evidence_permissions':
             return {'applyhomeApt': False, 'applyhomeRemainder': False, 'moisRegions': False,
                     'kakaoRuntime': False, 'kakaoStorage': False}
+        if name == 'read_notice_pdf_llm_permission':
+            if isinstance(self.pdf_permission, Exception):
+                raise self.pdf_permission
+            return self.pdf_permission
         if name == 'fail_notice_analysis_run':
             return {'status': 'retry_wait' if params['p_retryable'] else 'failed', 'runId': self.job['runId']}
         if name == 'fail_analysis_run':
@@ -178,6 +183,37 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.assertNotIn('%PDF', json.dumps(finish))
         self.assertIn('comparison_evidence_unverified', [hold['reasonCode'] for hold in finish['p_comparison']['holds']])
         self.assertIsNone(finish['p_comparison']['appliedScope'])
+
+    def test_pdf_model_dispatch_requires_an_explicit_current_permission_and_lease(self):
+        self.work['noticeCapture']['allowOfficialPdf'] = True
+        model = Mock(return_value={'candidate': 'synthetic'})
+
+        def inspect(content, *, target, catalog, document, read_fields):
+            candidate = read_fields(content, instructions='합성 항목', response_schema={'type': 'object'})
+            self.assertEqual(candidate, {'candidate': 'synthetic'} if self.pdf_permission is True else None)
+            return self.inspect(content, target=target, catalog=catalog, document=document)
+
+        transports = NoticeTransports(self.api, self.pdf, clock=lambda: self.seconds,
+                                      sleep=self.advance, inspect=inspect, pdf_fields=model)
+        for permission in (False, 'true', None, WorkerRpcError(503), True):
+            with self.subTest(permission=permission):
+                self.pdf_permission = permission
+                self.events.clear()
+                model.reset_mock()
+                self.assertEqual(run_once(self.client, notice=transports), self.finished)
+                self.assertEqual(len(self.calls('read_notice_pdf_llm_permission')), 1)
+                if permission is True:
+                    self.assertEqual(model.call_args.args, (PDF,))
+                    self.assertEqual(set(model.call_args.kwargs), {'instructions', 'response_schema', 'timeout'})
+                    self.assertGreater(model.call_args.kwargs['timeout'], 0)
+                else:
+                    model.assert_not_called()
+        self.events.clear()
+        model.reset_mock()
+        self.pdf_permission = WorkerRpcError(409, 'PT409')
+        self.assertEqual(run_once(self.client, notice=transports)['status'], 'lease_lost')
+        model.assert_not_called()
+        self.assertFalse(self.calls('finish_notice_with_funding'))
 
     def test_fresh_notice_saves_the_checked_payment_schedule_beside_its_comparison(self):
         try:

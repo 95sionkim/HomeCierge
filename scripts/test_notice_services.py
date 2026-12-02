@@ -129,6 +129,33 @@ class WorkerRpcMatrixTests(unittest.TestCase):
 
 
 class NoticeServiceTests(unittest.TestCase):
+    def test_production_notice_reader_loads_scoped_key_lazily_and_records_safe_usage(self):
+        self.add_keys()
+        production = self.secrets / 'production'
+        ops.write_private(production / 'worker.env', (ops.WORKER_KEY + '=sb_secret_prod_synthetic\n').encode())
+        ops.write_private(self.secrets / (ops.LLM_KEY + '.env'), (ops.LLM_KEY + '=shared-synthetic\n').encode())
+        ops.write_private(production / (ops.LLM_KEY + '.env'), (ops.LLM_KEY + '=prod-synthetic\n').encode())
+        usage = {'status': 'response_received', 'model': 'gpt-6.2-sol', 'inputTokens': 120, 'outputTokens': 20}
+
+        def transports(*, pdf_key, observe_pdf):
+            self.assertEqual(pdf_key(), 'prod-synthetic')
+            self.assertIsNone(os.environ.get(ops.LLM_KEY))
+            observe_pdf(usage)
+
+        def run(client, *, notice):
+            notice()
+            return {'status': 'idle'}
+
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(ops, 'WorkerRpc'), \
+                mock.patch.object(ops, 'live_notice_transports', side_effect=transports), \
+                mock.patch.object(ops, 'run_once', side_effect=run), \
+                mock.patch.object(ops.time, 'sleep', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ops.serve(self.secrets, 'worker', environment='production')
+        recorded = ops.read_state(ops.state_file(self.secrets, 'worker', 'production'))['lastPdfRead']
+        self.assertIsInstance(recorded.pop('observedAt'), str)
+        self.assertEqual(recorded, usage)
+
     def test_bootstrap_retries_transient_launchd_input_output_error(self):
         # 2026-11-28 재설치에서 bootout 직후 bootstrap이 'Bootstrap failed: 5: Input/output error'로 거절돼 설치가 멈췄다.
         import subprocess

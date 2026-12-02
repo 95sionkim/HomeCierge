@@ -267,6 +267,13 @@ def serve(secret_dir, role, environment='development'):
                     if outcome != 'idle':
                         delay = 0
                 else:
+                    def pdf_key():
+                        fallback = secret_dir if environment == 'production' else None
+                        return read_env_field(env_secret_dir(secret_dir, environment), LLM_KEY, fallback)
+
+                    def observe_pdf(summary):
+                        state['lastPdfRead'] = dict(summary, observedAt=clock().isoformat())
+
                     scoped_keys = ('APP_ENV', 'SUPABASE_URL', WORKER_KEY, PROVIDER_KEY, KAKAO_KEY)
                     previous = {key: os.environ.get(key) for key in scoped_keys}
                     try:
@@ -278,7 +285,8 @@ def serve(secret_dir, role, environment='development'):
                             os.environ[KAKAO_KEY] = env[KAKAO_KEY]
                         else:
                             os.environ.pop(KAKAO_KEY, None)
-                        job_result = run_once(client, notice=live_notice_transports)
+                        job_result = run_once(client, notice=lambda: live_notice_transports(
+                            pdf_key=pdf_key, observe_pdf=observe_pdf))
                     finally:
                         for key, old in previous.items():
                             if old is None:

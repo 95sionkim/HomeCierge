@@ -100,6 +100,7 @@ class NoticeTransports:
     upload: Optional[Callable] = None  # read(upload_id, object_path) -> {'id': upload_id, 'content': bytes} | None
     regions: Optional[Callable] = None  # load(sgg_code) -> LegalRegionCatalog | None
     kakao: Optional[Callable] = None  # fetch(query) -> 카카오 로컬 응답 봉투 (키 없으면 None)
+    pdf_fields: Optional[Callable] = None  # 공식 PDF 판독 요청. 기본 합성 검사는 외부 모델을 호출하지 않는다.
 
 
 class CaptureGuard:
@@ -349,7 +350,8 @@ def _detail_only_pdf_transport(transport):
     return fetch
 
 
-def capture_notice(plan, transports, guard, generation, *, official_index=(), read_upload=None):
+def capture_notice(plan, transports, guard, generation, *, official_index=(), read_upload=None,
+                   read_pdf_permission=None):
     """선택 공고의 고정 요청, 수집본과 같은 판본에서 점검한 납부 일정을 돌려준다."""
     request, model_no = plan['request'], plan['modelNo']
     api = guard.api(transports.api)
@@ -378,6 +380,27 @@ def capture_notice(plan, transports, guard, generation, *, official_index=(), re
         pdf = guard.pdf(pdf_source)
         options = {} if transports.inspect is None else {'inspect': transports.inspect}
         prior_revisions = plan.get('officialRevisions') or ()
+
+        if (plan['allowOfficialPdf'] and read_upload is None and transports.pdf_fields is not None
+                and read_pdf_permission is not None):
+            def read_fields(content, *, instructions, response_schema):
+                # 이 콜백은 단독 적용되는 공식 판본에만 제공한다. 시간·임대·현재 출처 권한을 전송 직전에 확인한다.
+                start = transports.clock()
+                guard.confirm_lease()
+                try:
+                    allowed = read_pdf_permission()
+                except WorkerRpcError as exc:
+                    if exc.code in ('PT404', 'PT409'):
+                        raise CaptureStopped(exc) from None
+                    return None
+                if allowed is not True:
+                    return None
+                timeout = min(guard.remaining(), guard.lease_seconds - (transports.clock() - start)) - 5
+                if timeout <= 0:
+                    return None
+                return transports.pdf_fields(content, instructions=instructions, response_schema=response_schema,
+                                             timeout=timeout)
+            options['read_fields'] = read_fields
 
         def review(target, current):
             nonlocal schedules
@@ -567,7 +590,7 @@ def build_capture_auto_evidence(
 
 def prepare_notice_comparison(
     selection, work, *, generation, transports, renew, lease_seconds,
-    read_permissions=None, read_cache=None, upsert_cache=None, return_evidence=False,
+    read_permissions=None, read_cache=None, upsert_cache=None, return_evidence=False, read_pdf_permission=None,
 ):
     """read_comparison_work 응답으로 공고 캡처, 자동 비교 근거와 comparison/v1을 만든다. renew(seconds)는 임대 갱신 RPC다."""
     try:
@@ -582,7 +605,8 @@ def prepare_notice_comparison(
     guard = CaptureGuard(renew, lease_seconds=lease_seconds, clock=transports.clock, sleep=transports.sleep,
                          limits=limits)
     try:
-        inputs, capture, schedules = capture_notice(plan, transports, guard, generation)
+        inputs, capture, schedules = capture_notice(plan, transports, guard, generation,
+                                                  read_pdf_permission=read_pdf_permission)
         runtime_evidence, evidence_bundle = build_capture_auto_evidence(
             capture, plan, transports, guard,
             read_permissions=read_permissions, read_cache=read_cache, upsert_cache=upsert_cache,
@@ -789,7 +813,7 @@ def read_worker_storage_upload(env, upload_id, object_path, *, opener=None, time
     return {'id': uid, 'content': content} if len(content) > 0 else None
 
 
-def live_notice_transports():
+def live_notice_transports(*, pdf_key=None, observe_pdf=None):
     """선택된 공고의 공공데이터 전송을 만들고, 공식 문서·업로드·법정동·카카오 전송은 첫 필요 시점까지 미룬다."""
     from review_notice_documents import live_api_transport
     try:
@@ -811,6 +835,10 @@ def live_notice_transports():
     def fetch_upload(upload_id, object_path):
         return read_worker_storage_upload(os.environ, upload_id, object_path)
 
+    def read_fields(content, **options):
+        from notice_pdf_llm import request_pdf_fields
+        return request_pdf_fields(content, api_key=pdf_key, observe=observe_pdf, **options)
+
     def fetch_regions(sgg_code):
         if 'catalog' not in region_cache:
             from refresh_notice_index import download_region_zip
@@ -818,4 +846,5 @@ def live_notice_transports():
         return region_cache['catalog']
 
     kakao = live_kakao_transport()
-    return NoticeTransports(api=api, pdf=fetch_pdf, upload=fetch_upload, regions=fetch_regions, kakao=kakao)
+    return NoticeTransports(api=api, pdf=fetch_pdf, upload=fetch_upload, regions=fetch_regions, kakao=kakao,
+                            pdf_fields=read_fields)
