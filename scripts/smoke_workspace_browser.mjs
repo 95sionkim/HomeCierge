@@ -32,7 +32,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
       const profile = await owner.client.rpc('read_search_profile', { p_before: null });
       check(!profile.error, 'workspace_login_profile');
       if (!isSharedProfileConfigured(profile.data)) {
-        await page.getByRole('dialog', { name: '프로필을 먼저 설정해 주세요' }).getByRole('button', { name: '나중에' }).click();
+        await page.getByRole('dialog', { name: '나의 청약 프로필을 만들어 볼까요?' }).getByRole('button', { name: '나중에' }).click();
       }
     }
     step = 'login';
