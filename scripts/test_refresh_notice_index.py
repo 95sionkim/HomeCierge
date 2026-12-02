@@ -15,7 +15,7 @@ from urllib.parse import parse_qs
 import refresh_notice_index as refresh
 from build_notice_search_index import build_notice_search_index, read_region_codes_bytes
 from ingestion_pages import ReplayTransport
-from test_build_notice_search_index import APT, REMAINDER, detail, endpoint_row, model, page
+from test_build_notice_search_index import APT, REMAINDER, endpoint_row, model, page
 from worker_rpc import WorkerRpcError
 
 OBSERVED = datetime.fromisoformat('2026-10-31T15:01:00+00:00')
@@ -33,6 +33,10 @@ DEV_ENV = {
 
 def listing(source, rows=(), *, size=100, scope=SCOPE, **kwargs):
     return page(source, list(rows), scope=scope, size=size, **kwargs)
+
+
+def model_feed(source, rows=(), *, size=100, scope=None, **kwargs):
+    return page(source + '_model', list(rows), scope=scope or {}, size=size, **kwargs)
 
 
 def region_archive():
@@ -60,16 +64,18 @@ class NoticeRefreshTests(unittest.TestCase):
             exit_code = refresh.main(['--live', '--measure' if measure else '--publish'])
         return exit_code, json.loads(out.getvalue()), rpc, replay, load, api, wait
 
-    def test_korean_today_fixed_includes_previous_month_and_prioritizes_open_then_upcoming(self):
+    def test_korean_today_fixed_and_models_are_independent_of_application_status(self):
         opened = endpoint_row(RCRIT_PBLANC_DE='2026-10-29', RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
         upcoming = endpoint_row(REMAINDER, PBLANC_NO='9900000043', RCRIT_PBLANC_DE='2026-10-30',
                                 SUBSCRPT_RCEPT_BGNDE='2026-11-03', SUBSCRPT_RCEPT_ENDDE='2026-11-03')
         unknown = endpoint_row(PBLANC_NO='9900000041', RCRIT_PBLANC_DE='2026-10-31', RCEPT_BGNDE=None)
         closed = endpoint_row(PBLANC_NO='9900000040')
         entries = [listing(APT, [closed, unknown, opened]), listing(REMAINDER, [upcoming]),
-                   *detail(opened, [model()], size=100),
-                   *detail(upcoming, [model(PBLANC_NO='9900000043')], source=REMAINDER, size=100)]
-        with patch.object(refresh, 'DETAIL_NOTICE_LIMIT', 2), patch('build_notice_search_index.review_catalog_documents') as pdf:
+                   model_feed(APT, [model(), model(PBLANC_NO='9900000040', HOUSE_TY='066.8113'),
+                                    model(PBLANC_NO='9900000040', MODEL_NO='02', HOUSE_TY='068.9883'),
+                                    model(PBLANC_NO='9900000041', HOUSE_TY='059.0000A')]),
+                   model_feed(REMAINDER, [model(PBLANC_NO='9900000043')])]
+        with patch('build_notice_search_index.review_catalog_documents') as pdf:
             status, report, rpc, replay, *_ = self.execute(entries)
         self.assertEqual(status, 0)
         self.assertEqual(report['publicationWindow'], WINDOW)
@@ -86,12 +92,13 @@ class NoticeRefreshTests(unittest.TestCase):
                                                         'supplyAreaM2': None, 'areaEvidence': [], 'rooms': [],
                                                         'apiTopPriceWon': '750000000'}])
         self.assertEqual(rows['9900000043']['sourceIds'], [REMAINDER, REMAINDER + '_model'])
+        self.assertIn('document_budget_exhausted', rows['9900000042']['reasonCodes'])
         self.assertEqual(rows['9900000042']['edition'], '2026-10-29')
-        for notice in ('9900000040', '9900000041'):
-            self.assertEqual(rows[notice]['models'], [])
-            self.assertIn('detail_budget_exhausted', rows[notice]['reasonCodes'])
-        self.assertEqual([json.loads(item)[0] for item in replay.requests],
-                         [APT, REMAINDER, APT, APT + '_model', REMAINDER, REMAINDER + '_model'])
+        self.assertEqual([model['houseType'] for model in rows['9900000040']['models']], ['066.8113', '068.9883'])
+        self.assertEqual(rows['9900000041']['models'][0]['houseType'], '059.0000A')
+        self.assertIsNone(rows['9900000041']['application'])
+        self.assertCountEqual([json.loads(item)[:2] for item in replay.requests],
+                              [[APT, SCOPE], [REMAINDER, SCOPE], [APT + '_model', {}], [REMAINDER + '_model', {}]])
 
     def test_all_current_synthetic_notices_receive_api_model_prices_beyond_the_old_cap(self):
         notices = [
@@ -99,9 +106,9 @@ class NoticeRefreshTests(unittest.TestCase):
                          RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
             for i in range(41)
         ]
-        entries = [listing(APT, notices), listing(REMAINDER, [])]
-        for notice in notices:
-            entries += detail(notice, [model(PBLANC_NO=notice['PBLANC_NO'])], size=100)
+        entries = [listing(APT, notices), listing(REMAINDER),
+                   model_feed(APT, [model(PBLANC_NO=notice['PBLANC_NO']) for notice in notices]),
+                   model_feed(REMAINDER)]
         status, report, rpc, *_ = self.execute(entries)
         self.assertEqual(status, 0)
         self.assertEqual(report['budget']['pdfGets'], 0)
@@ -121,12 +128,14 @@ class NoticeRefreshTests(unittest.TestCase):
         ]
         entries = [listing(APT, notices[i:i + 100], number=i // 100 + 1, count=len(notices))
                    for i in range(0, len(notices), 100)]
-        status, report, rpc, replay, *_ = self.execute([*entries, listing(REMAINDER)])
+        status, report, rpc, replay, *_ = self.execute(
+            [*entries, listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)])
         self.assertEqual(status, 0)
         self.assertEqual(report['publicationWindow'], {'start': '2020-03-08', 'end': END})
         self.assertEqual(len(rpc.call_args.args[1]['p_index']['notices']), 1001)
-        self.assertEqual(len(replay.requests), 12)
-        self.assertTrue(all(json.loads(query)[1] == SCOPE for query in replay.requests))
+        self.assertEqual(len(replay.requests), 14)
+        self.assertTrue(all(json.loads(query)[1] == SCOPE for query in replay.requests[:12]))
+        self.assertTrue(all(json.loads(query)[1] == {} for query in replay.requests[12:]))
 
     def test_sixty_seconds_falls_back_to_sixty_days_without_mixing_attempts(self):
         current = [0.0]
@@ -150,7 +159,7 @@ class NoticeRefreshTests(unittest.TestCase):
         current = [0.0]
 
         def fetch(source, scope, number, size):
-            current[0] += 60 if scope in (SCOPE, SCOPE_60) else 38
+            current[0] += 60 if scope in (SCOPE, SCOPE_60) else 38 if scope == SCOPE_30 else 0
             return listing(source, scope=scope, size=size)
 
         status, report, rpc, *_ = self.execute([], transport=fetch, timer=lambda: current[0], measure=True, env={})
@@ -213,40 +222,175 @@ class NoticeRefreshTests(unittest.TestCase):
 
     def test_missing_model_is_an_unverified_detail_without_model_source(self):
         row = endpoint_row(RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
-        entries = [listing(APT, [row]), listing(REMAINDER), *detail(row, [], size=100)]
+        entries = [listing(APT, [row]), listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)]
         status, report, rpc, *_ = self.execute(entries)
         self.assertEqual(status, 0)
         (notice,) = rpc.call_args.args[1]['p_index']['notices']
         self.assertEqual(notice['models'], [])
         self.assertEqual(notice['sourceIds'], [APT])
         self.assertIn('model_unverified', notice['reasonCodes'])
+        self.assertIn('source_unverified', notice['reasonCodes'])
+        self.assertNotIn('document_budget_exhausted', notice['reasonCodes'])
         self.assertEqual(report['reasonCounts']['model_unverified'], 1)
 
     def test_nonpublic_model_label_is_unverified_for_the_directory(self):
         row = endpoint_row(RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
-        entries = [listing(APT, [row]), listing(REMAINDER), *detail(row, [model(HOUSE_TY='합성@표기')], size=100)]
+        entries = [listing(APT, [row]), listing(REMAINDER),
+                   model_feed(APT, [model(HOUSE_TY='합성@표기')]), model_feed(REMAINDER)]
         status, _, rpc, *_ = self.execute(entries)
         self.assertEqual(status, 0)
         (notice,) = rpc.call_args.args[1]['p_index']['notices']
         self.assertIsNone(notice['models'][0]['houseType'])
         self.assertIn('model_unverified', notice['reasonCodes'])
 
-    def test_model_page_limit_marks_retained_model_list_incomplete(self):
+    def test_model_feed_page_failure_keeps_previous_publication(self):
         row = endpoint_row(RCEPT_BGNDE='2026-11-01', RCEPT_ENDDE='2026-11-02')
-        notice_page, model_page = detail(row, [model()], size=1)
-        model_page['body']['matchCount'] = 2
-        entries = [listing(APT, [row], size=1), listing(REMAINDER, size=1), notice_page, model_page]
-        with patch.object(refresh, 'PAGE_SIZE', 1), patch.object(refresh, 'DETAIL_PAGE_LIMIT', 1):
+        entries = [listing(APT, [row], size=1), listing(REMAINDER, size=1),
+                   model_feed(APT, [model()], size=1, count=2), model_feed(REMAINDER, size=1)]
+        with patch.object(refresh, 'PAGE_SIZE', 1):
             status, report, rpc, *_ = self.execute(entries)
+        self.assertEqual(status, 2)
+        self.assertEqual(report['reason'], 'model_feed_collection_incomplete')
+        diagnostics = report['modelFeedDiagnostics'][APT + '_model']
+        self.assertEqual(diagnostics['status'], 'partial')
+        self.assertEqual(diagnostics['missingPageCount'], 1)
+        self.assertIn('collection_page_missing', diagnostics['reasonCodes'])
+        rpc.assert_not_called()
+
+    def test_model_deadlines_follow_narrower_scopes_without_restarting_full_models(self):
+        for deadline_in_sixty_days in (False, True):
+            with self.subTest(deadline_in_sixty_days=deadline_in_sixty_days):
+                current = [0.0]
+                requested = []
+                list_scope = [None]
+                recent = endpoint_row()
+                old = endpoint_row(PBLANC_NO='9900000044', RCRIT_PBLANC_DE='2026-09-20',
+                                   RCEPT_BGNDE='2026-09-21', RCEPT_ENDDE='2026-09-22')
+                exact_recent = {'cond[HOUSE_MANAGE_NO::EQ]': recent['HOUSE_MANAGE_NO'],
+                                'cond[PBLANC_NO::EQ]': recent['PBLANC_NO']}
+                exact_old = {**exact_recent, 'cond[PBLANC_NO::EQ]': old['PBLANC_NO']}
+
+                def fetch(source, scope, number, size):
+                    requested.append((source, list_scope[0], scope, number))
+                    if not source.endswith('_model'):
+                        list_scope[0] = scope
+                        rows = ([recent] if scope == SCOPE_30 else [recent, old]) if source == APT else []
+                        return listing(source, rows, scope=scope, size=size)
+                    if source == REMAINDER + '_model':
+                        return model_feed(REMAINDER, scope=scope, size=size)
+                    if scope == {} or (scope == exact_old and deadline_in_sixty_days):
+                        current[0] += 60
+                    elif scope == exact_recent:
+                        return model_feed(APT, [model()], scope=scope, size=size)
+                    return model_feed(APT, scope=scope, size=size)
+
+                status, report, rpc, *_ = self.execute([], transport=fetch, timer=lambda: current[0])
+                days_scope = 'recent_30_days' if deadline_in_sixty_days else 'recent_60_days'
+                self.assertEqual(status, 0)
+                self.assertEqual(report['publicationScope'], days_scope)
+                self.assertEqual([attempt['status'] for attempt in report['collectionAttempts']],
+                                 ['model_deadline_exceeded'] * (1 + deadline_in_sixty_days) + ['complete'])
+                self.assertEqual([(list_range, scope, number) for source, list_range, scope, number in requested
+                                  if source == APT + '_model'],
+                                 [(SCOPE, {}, 1), (SCOPE_60, exact_old, 1)] +
+                                 ([(SCOPE_30, exact_recent, 1)] if deadline_in_sixty_days
+                                  else [(SCOPE_60, exact_recent, 1)]))
+                self.assertTrue(all(list_range == SCOPE for source, list_range, scope, _ in requested
+                                    if source.endswith('_model') and scope == {}))
+                rows = {row['noticeNo']: row for row in rpc.call_args.args[1]['p_index']['notices']}
+                self.assertEqual([m['modelNo'] for m in rows[recent['PBLANC_NO']]['models']], ['01'])
+                if deadline_in_sixty_days:
+                    self.assertNotIn(old['PBLANC_NO'], rows)
+                else:
+                    self.assertIn('model_unverified', rows[old['PBLANC_NO']]['reasonCodes'])
+
+    def test_narrow_model_response_with_wrong_notice_pair_keeps_previous(self):
+        current = [0.0]
+
+        def fetch(source, scope, number, size):
+            if scope == SCOPE:
+                current[0] += 60
+            if source == APT + '_model':
+                return model_feed(APT, [model(PBLANC_NO='9900000999')], scope=scope, size=size)
+            return listing(source, [endpoint_row()] if source == APT else [], scope=scope, size=size)
+
+        status, report, rpc, *_ = self.execute([], transport=fetch, timer=lambda: current[0])
+        self.assertEqual(status, 2)
+        self.assertEqual(report['publicationScope'], 'recent_60_days')
+        self.assertEqual(report['reason'], 'model_feed_collection_incomplete')
+        self.assertIn('model_notice_identity_mismatch', report['modelFeedDiagnostics'][APT + '_model']['reasonCodes'])
+        rpc.assert_not_called()
+
+    def test_bulk_join_isolated_by_source_and_both_notice_numbers(self):
+        first = endpoint_row(RCRIT_PBLANC_DE='2021-08-11', HOUSE_NM='[합성] 첫 회차 이름')
+        corrected = endpoint_row(PBLANC_NO='9900000043', RCRIT_PBLANC_DE='2026-10-31',
+                                 HOUSE_NM='[합성] 다른 회차 이름')
+        conflicting = endpoint_row(PBLANC_NO='9900000044')
+        remainder = endpoint_row(REMAINDER, PBLANC_NO='9900000044')
+        entries = [listing(APT, [first, corrected, conflicting]), listing(REMAINDER, [remainder]),
+                   model_feed(APT, [model(HOUSE_TY='066.8113', HOUSE_NM='[합성] 모델의 다른 이름'),
+                                    model(HOUSE_MANAGE_NO='9900000999', MODEL_NO='03'),
+                                    model(PBLANC_NO='9900000043', HOUSE_TY='068.9883'),
+                                    model(PBLANC_NO='9900000044')]),
+                   model_feed(REMAINDER, [model(MODEL_NO='04'), model(PBLANC_NO='9900000044')])]
+        status, _, rpc, *_ = self.execute(entries)
+        self.assertEqual(status, 0)
+        rows = {item['noticeNo']: item for item in rpc.call_args.args[1]['p_index']['notices']}
+        self.assertEqual([rows[n]['edition'] for n in ('9900000042', '9900000043')], ['2021-08-11', '2026-10-31'])
+        self.assertEqual(rows['9900000042']['title'], '[합성] 첫 회차 이름')
+        self.assertEqual(rows['9900000043']['title'], '[합성] 다른 회차 이름')
+        self.assertEqual([m['houseType'] for m in rows['9900000042']['models']], ['066.8113'])
+        self.assertEqual([m['houseType'] for m in rows['9900000043']['models']], ['068.9883'])
+        self.assertEqual(rows['9900000044']['models'], [])
+        self.assertIn('notice_metadata_conflict', rows['9900000044']['reasonCodes'])
+
+    def test_duplicate_exact_pair_with_different_edition_refuses_publication(self):
+        status, report, rpc, replay, *_ = self.execute([
+            listing(APT, [endpoint_row(), endpoint_row(RCRIT_PBLANC_DE='2026-10-31')]), listing(REMAINDER),
+        ])
+        self.assertEqual(status, 2)
+        self.assertIn('notice_identity_repeated', report['listDiagnostics'][APT]['reasonCodes'])
+        self.assertEqual(len(replay.requests), 2)
+        rpc.assert_not_called()
+
+    def test_duplicate_model_label_conflict_holds_the_model(self):
+        entries = [listing(APT, [endpoint_row()]), listing(REMAINDER),
+                   model_feed(APT, [model(), model(HOUSE_TY='068.9883'), model(MODEL_NO='02')]),
+                   model_feed(REMAINDER)]
+        status, _, rpc, *_ = self.execute(entries)
         self.assertEqual(status, 0)
         (notice,) = rpc.call_args.args[1]['p_index']['notices']
-        self.assertEqual([entry['modelNo'] for entry in notice['models']], ['01'])
         self.assertIn('model_unverified', notice['reasonCodes'])
-        self.assertEqual(report['reasonCounts']['detail_page_limit_reached'], 1)
+        self.assertEqual([entry['modelNo'] for entry in notice['models']], ['01', '02'])
+        self.assertIsNone(notice['models'][0]['houseType'])
+        self.assertNotIn('apiTopPriceWon', notice['models'][0])
+        self.assertEqual(notice['models'][1]['apiTopPriceWon'], '750000000')
+
+    def test_model_row_without_notice_identity_refuses_publication(self):
+        status, report, rpc, *_ = self.execute([
+            listing(APT, [endpoint_row()]), listing(REMAINDER),
+            model_feed(APT, [model(PBLANC_NO=None)]), model_feed(REMAINDER),
+        ])
+        self.assertEqual(status, 2)
+        self.assertEqual(report['reason'], 'model_feed_collection_incomplete')
+        self.assertIn('model_notice_identity_missing', report['modelFeedDiagnostics'][APT + '_model']['reasonCodes'])
+        rpc.assert_not_called()
+
+    def test_reported_model_feed_count_change_refuses_publication(self):
+        entries = [listing(APT, [endpoint_row()], size=1), listing(REMAINDER, size=1),
+                   model_feed(APT, [model()], size=1, count=2),
+                   model_feed(APT, [model(MODEL_NO='02')], size=1, number=2, count=3),
+                   model_feed(REMAINDER, size=1)]
+        with patch.object(refresh, 'PAGE_SIZE', 1):
+            status, report, rpc, *_ = self.execute(entries)
+        self.assertEqual(status, 2)
+        self.assertEqual(report['reason'], 'model_feed_collection_incomplete')
+        self.assertIn('collection_total_count_changed', report['modelFeedDiagnostics'][APT + '_model']['reasonCodes'])
+        rpc.assert_not_called()
 
     def test_persistent_feed_timeout_never_replaces_previous_publication(self):
         def fetch(source, scope, number, size):
-            response = listing(source, size=size)
+            response = listing(source, scope=scope, size=size)
             if source == REMAINDER:
                 return dict(response, httpStatus=None, transportError='timeout', body=None)
             return response
@@ -263,20 +407,21 @@ class NoticeRefreshTests(unittest.TestCase):
 
         def fetch(source, scope, number, size):
             attempts.append(source)
-            response = listing(source, size=size)
+            response = listing(source, scope=scope, size=size)
             return dict(response, httpStatus=503, body='합성 실패 원문') if len(attempts) == 1 else response
 
         status, report, rpc, *_, wait = self.execute([], rpc_effect=[WorkerRpcError(), None], transport=fetch)
         self.assertEqual(status, 0)
-        self.assertEqual(attempts, [APT, APT, REMAINDER])
-        self.assertEqual(report['apiAttempts'], {APT: 2, REMAINDER: 1})
+        self.assertEqual(attempts[:3], [APT, APT, REMAINDER])
+        self.assertCountEqual(attempts[3:], [APT + '_model', REMAINDER + '_model'])
+        self.assertEqual(report['apiAttempts'], {APT: 2, REMAINDER: 1, APT + '_model': 1, REMAINDER + '_model': 1})
         self.assertEqual(len(rpc.call_args_list), 2)
         self.assertEqual(rpc.call_args_list[0], rpc.call_args_list[1])
         self.assertEqual(wait.call_count, 2)
         self.assertNotIn('합성 실패 원문', json.dumps(report, ensure_ascii=False))
 
     def test_exhausted_rpc_timeout_reports_commit_unknown(self):
-        status, report, rpc, *_ = self.execute([listing(APT), listing(REMAINDER)],
+        status, report, rpc, *_ = self.execute([listing(APT), listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)],
                                               rpc_effect=[WorkerRpcError()] * 3)
         self.assertEqual(status, 2)
         self.assertEqual(report['status'], 'publication_unconfirmed')
@@ -308,7 +453,8 @@ class NoticeRefreshTests(unittest.TestCase):
 
     def test_collection_started_on_the_previous_korean_day_is_not_published(self):
         next_day = datetime.fromisoformat('2026-11-01T15:00:00+00:00')
-        status, report, rpc, *_ = self.execute([listing(APT), listing(REMAINDER)], times=[OBSERVED, next_day])
+        status, report, rpc, *_ = self.execute(
+            [listing(APT), listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)], times=[OBSERVED, next_day])
         self.assertEqual(status, 2)
         self.assertEqual(report['status'], 'kept_previous')
         self.assertEqual(report['publicationWindow'], {'start': END, 'end': END})

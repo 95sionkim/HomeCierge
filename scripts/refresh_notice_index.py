@@ -17,7 +17,8 @@ from urllib import error, request
 from urllib.parse import urlencode
 
 from build_notice_search_index import (
-    CONTRACT_VERSION, DIRECTORY_SCOPE_DAYS, MAX_DIRECTORY_INDEX_BYTES, MAX_DIRECTORY_NOTICES, PDF_SOURCE, SEOUL,
+    CONTRACT_VERSION, DIRECTORY_MODEL_CONCURRENCY, DIRECTORY_SCOPE_DAYS, MAX_DIRECTORY_INDEX_BYTES,
+    MAX_DIRECTORY_NOTICES, PDF_SOURCE, SEOUL,
     build_notice_search_index, index_summary, json_size, read_region_codes_bytes,
 )
 from probe_apis import NoRedirect
@@ -26,8 +27,6 @@ from worker_rpc import WorkerRpc, WorkerRpcError
 
 PAGE_SIZE = 100
 LIST_PAGE_LIMIT = None  # 각 피드가 보고한 마지막 페이지까지.
-DETAIL_NOTICE_LIMIT = MAX_DIRECTORY_NOTICES  # 목록 안에서 종료되지 않은 해당 유형의 공고를 모두 확인한다.
-DETAIL_PAGE_LIMIT = 2  # 공고 재대조와 주택형 조회 각각
 COLLECTION_SECONDS = 60
 REFRESH_TIME_LIMIT = timedelta(minutes=30)
 REGION_INPUT_LIMIT = 4 * 1024 * 1024
@@ -175,9 +174,9 @@ def main(argv=None):
     end = today.isoformat()
     report = {
         'stage': 'worker_configuration', 'observedAt': observed_at.isoformat(),
-        'collectionAttempts': [], 'listDiagnostics': {}, 'apiAttempts': Counter(),
+        'collectionAttempts': [], 'listDiagnostics': {}, 'modelFeedDiagnostics': {}, 'apiAttempts': Counter(),
         'budget': {'secondsBeforeFallback': COLLECTION_SECONDS, 'rowsPerPage': PAGE_SIZE, 'listPagesPerFeed': LIST_PAGE_LIMIT,
-                   'notices': MAX_DIRECTORY_NOTICES, 'detailNotices': DETAIL_NOTICE_LIMIT, 'pagesPerDetailRequest': DETAIL_PAGE_LIMIT,
+                   'notices': MAX_DIRECTORY_NOTICES, 'concurrentModelFeeds': DIRECTORY_MODEL_CONCURRENCY,
                    'attemptsPerRequest': len(RETRY_DELAYS),
                    'pdfGets': 0},
     }
@@ -196,23 +195,29 @@ def main(argv=None):
             started = monotonic()
             deadline = None if days == 30 else started + COLLECTION_SECONDS
             diagnostics = {}
+            model_diagnostics = {}
+            model_requests_before = sum(count for source, count in report['apiAttempts'].items()
+                                        if source.endswith('_model'))
             attempt = {'publicationScope': scope}
             report['collectionAttempts'].append(attempt)
             try:
                 result = build_notice_search_index(
                     start, end, regions, retrying_transport(raw_fetch, report['apiAttempts'], deadline),
                     data_origin='collected', observed_at=report['observedAt'], page_size=PAGE_SIZE,
-                    max_pages=LIST_PAGE_LIMIT, max_detail_notices=DETAIL_NOTICE_LIMIT,
-                    max_detail_pages=DETAIL_PAGE_LIMIT, max_document_requests=0, detail_active_only=True,
-                    details_require_complete_lists=True, model_diagnostics=True, list_diagnostics=diagnostics,
-                    directory_scope=scope,
+                    max_pages=LIST_PAGE_LIMIT, list_diagnostics=diagnostics, directory_scope=scope,
+                    model_feed_diagnostics=model_diagnostics,
                 )
                 seconds_left(deadline)
             except CollectionDeadline:
-                attempt.update(status='deadline_exceeded', elapsedSeconds=round(monotonic() - started, 3))
+                model_started = bool(model_diagnostics) or (
+                    sum(count for source, count in report['apiAttempts'].items() if source.endswith('_model'))
+                    > model_requests_before)
+                attempt.update(status='model_deadline_exceeded' if model_started else 'deadline_exceeded',
+                               elapsedSeconds=round(monotonic() - started, 3))
                 continue
             attempt.update(status=result['coverage']['status'], elapsedSeconds=round(monotonic() - started, 3))
             report['listDiagnostics'] = diagnostics
+            report['modelFeedDiagnostics'] = model_diagnostics
             index = result
             break
         if index is None:
@@ -223,6 +228,8 @@ def main(argv=None):
             completed_at = datetime.now(timezone.utc)
             if index['coverage']['status'] != 'complete':
                 report.update(status='kept_previous', reason='list_collection_incomplete')
+            elif any(feed['status'] not in ('complete', 'empty') for feed in report['modelFeedDiagnostics'].values()):
+                report.update(status='kept_previous', reason='model_feed_collection_incomplete')
             elif completed_at.astimezone(SEOUL).date() != today or completed_at - observed_at >= REFRESH_TIME_LIMIT:
                 report.update(status='kept_previous', reason='observation_expired')
             elif args.measure:

@@ -8,10 +8,11 @@ import re
 import sys
 import unicodedata
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from ingestion_notices import NOTICE_SOURCES
+from ingestion_notices import NOTICE_SOURCES, SCOPE_KEYS, directory_housing_types
 from ingestion_pages import MAX_PLANNED_PAGES, ReplayTransport, collect_pages, loads_source_json, read_page, valid_timestamp
 from notice_document_review import review_catalog_documents
 from notice_pdf_acquisition import OFFICIAL_ID, make_live_fetch
@@ -29,6 +30,7 @@ MAX_REGION_CODES = 1000
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_DIRECTORY_NOTICES = 20_000
 MAX_DIRECTORY_INDEX_BYTES = 8 * 1024 * 1024
+DIRECTORY_MODEL_CONCURRENCY = len(NOTICE_SOURCES)
 DIRECTORY_SCOPE_DAYS = {'all_available': None, 'recent_60_days': 60, 'recent_30_days': 30}
 NONPUBLIC_LABEL = re.compile(r'://|//[a-z0-9]|www[.]|mailto:|tel:|analysis-uploads|upload[:/]|@', re.I)
 APT, REMAINDER = NOTICE_SOURCES
@@ -561,6 +563,86 @@ def enrich_notice(candidate, facts, source, fetch, regions, page_size, max_pages
                                                           candidate['models'], catalog, receipt))
 
 
+def collect_directory_model_feed(source, fetch, page_size, matches):
+    diagnostic = {'status': 'empty', 'reportedTotalCount': 0, 'rowsReceived': 0, 'missingPageCount': 0,
+                  'reasonCodes': [], 'noticeRequests': 0}
+    by_notice = defaultdict(list)
+    for target in matches:
+        scope = dict(zip(SCOPE_KEYS, target)) if target is not None else {}
+        diagnostic['noticeRequests'] += target is not None
+        try:
+            collection = collect_pages(source, scope, fetch, page_size=page_size)
+        except (OSError, ValueError):
+            collection = {'status': 'failed', 'observations': [], 'reasons': ['model_feed_read_failed']}
+        status = collection['status']
+        reasons = set(collection['reasons'])
+        if collection.get('error'):
+            reasons.add(collection['error']['code'])
+        for observation in collection['observations']:
+            numbers = number_pair(observation['row'])
+            if numbers is None:
+                reasons.add('model_notice_identity_missing')
+            elif target is not None and numbers != target:
+                reasons.add('model_notice_identity_mismatch')
+            else:
+                by_notice[numbers].append(observation)
+        reported = collection.get('reportedTotalCount')
+        diagnostic['reportedTotalCount'] = None if reported is None else diagnostic['reportedTotalCount'] + reported
+        diagnostic['rowsReceived'] += len(collection['observations'])
+        diagnostic['missingPageCount'] += len(collection.get('missingPages', ()))
+        if status not in ('complete', 'empty') or reasons:
+            diagnostic.update(status='failed' if status == 'failed' and not by_notice else 'partial',
+                              reasonCodes=sorted(reasons))
+            break
+        if status == 'complete':
+            diagnostic['status'] = 'complete'
+    return by_notice, diagnostic
+
+
+def enrich_directory_models(queued, fetch, page_size, diagnostics, *, full_directory):
+    # 피드별 페이지 순서·건수 검사는 유지하고 서로 독립적인 두 출처만 병렬로 조회한다.
+    targets = {source: [] for source in NOTICE_SOURCES}
+    for candidate, (source, _) in queued:
+        if candidate['sourceIds'] == [source]:
+            targets[source].append((candidate['houseManageNo'], candidate['noticeNo']))
+    if full_directory:
+        targets = dict.fromkeys(NOTICE_SOURCES, (None,))
+    with ThreadPoolExecutor(max_workers=DIRECTORY_MODEL_CONCURRENCY) as executor:
+        jobs = {source + '_model': executor.submit(collect_directory_model_feed, source + '_model',
+                                                   fetch, page_size, matches)
+                for source, matches in targets.items()}
+        collected = {}
+        for source, job in jobs.items():
+            collected[source], diagnostics[source] = job.result()
+    if any(item['status'] not in ('complete', 'empty') for item in diagnostics.values()):
+        return []
+
+    detailed = []
+    for candidate, (source, _) in queued:
+        reasons = candidate['reasonCodes']
+        source_id = source + '_model'
+        # 주택형 피드에는 모집공고일이 없다. 번호쌍과 게시 출처가 유일하게 가리키는 회차에만 연결한다.
+        if candidate['sourceIds'] != [source]:
+            reasons.add('model_unverified')
+            continue
+        reasons.add('source_unverified')  # 이 색인은 공식 PDF의 확인 여부를 주장하지 않는다.
+        observations = collected[source_id].get((candidate['houseManageNo'], candidate['noticeNo']), ())
+        if not observations:
+            reasons.add('model_unverified')
+            continue
+        catalog = directory_housing_types(observations)
+        if catalog['housingTypesStatus'] == 'reported':
+            reasons.add('document_budget_exhausted')  # 디렉터리의 PDF 요청 한도는 기존과 같이 0이다.
+        models = candidate['models'] = public_models(catalog, (), reasons)
+        if (catalog['housingTypesStatus'] != 'reported' or len(models) != len(observations)
+                or any(model['houseType'] is None for model in models)):
+            reasons.add('model_unverified')
+        if models:
+            candidate['sourceIds'].append(source_id)
+            detailed.append(candidate)
+    return detailed
+
+
 def publication_scope(start, end):
     if iso_date(start) is None or iso_date(end) is None or start > end:
         raise ValueError('모집공고일 시작일과 종료일을 YYYY-MM-DD 순서로 입력하세요.')
@@ -591,16 +673,20 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
                               page_size=100, max_pages=5, max_detail_notices=10, max_detail_pages=2,
                               max_document_requests=20, document_fetch=None, document_inspect=None,
                               detail_active_only=False, details_require_complete_lists=False,
-                              model_diagnostics=False, list_diagnostics=None, directory_scope=None):
+                              model_diagnostics=False, list_diagnostics=None, directory_scope=None,
+                              model_feed_diagnostics=None):
     """두 공식 목록에서 시작하고, 기술 한도 안에서 같은 공고의 주택형과 공식 PDF를 점검한다.
 
     detail_active_only는 관측일에 접수가 끝난 공고의 상세 조회를 생략한다. details_require_complete_lists는
     두 목록 중 하나라도 완료·정상 빈 응답이 아니면 상세를 조회하지 않는다. 생략한 공고에는 상세 예산 사유를 남긴다.
     model_diagnostics는 목록 화면에 필요한 주택형 미확인 사유를 추가한다.
     list_diagnostics에는 게시 JSON 밖에서 확인할 출처별 건수·누락 사유만 기록한다.
+    디렉터리에서 model_feed_diagnostics를 주면 범위에 맞는 주택형 피드를 검증하고 확인된 목록에 연결한다.
     """
     if directory_scope is not None and directory_scope not in DIRECTORY_SCOPE_DAYS:
         raise ValueError('공고 목록의 수집 기간을 확인하세요.')
+    if model_feed_diagnostics is not None and directory_scope is None:
+        raise ValueError('전체 주택형 피드는 목록 색인에서만 사용합니다.')
     full_directory = directory_scope == 'all_available'
     if full_directory and (start is not None or iso_date(end) is None):
         raise ValueError('전체 목록의 모집공고일 종료일을 확인하세요.')
@@ -689,7 +775,13 @@ def build_notice_search_index(start, end, regions, fetch, *, data_origin='synthe
 
     remaining_requests = max_document_requests
     detailed = []
-    for candidate, (source, facts) in sorted(queued, key=lambda item: search_priority(item[0], today)):
+    queued.sort(key=lambda item: search_priority(item[0], today))
+    if model_feed_diagnostics is not None:
+        if lists_complete:
+            detailed = enrich_directory_models(queued, fetch, page_size, model_feed_diagnostics,
+                                               full_directory=full_directory)
+        queued = []
+    for candidate, (source, facts) in queued:
         if (len(detailed) >= max_detail_notices or (details_require_complete_lists and not lists_complete)
                 or (detail_active_only and search_priority(candidate, today)[0] == 3)):
             candidate['reasonCodes'].add('detail_budget_exhausted')
