@@ -2,7 +2,11 @@
 
 > **합성 시안 참고 자료(2026-11-30 가져옴).** 디자인 브랜치 `backup/backend-foundation-20261123`의 합성 시안 기록이다. 제품 규칙은 [PRD v1.3](../docs/prd/01-product-prd.md)과 [결정 기록](../docs/prd/02-decision-log.md)의 Q-52~Q-54가 우선한다. 이 문서의 '공급면적 ±5%', '최근접 면적', '㎡/평 공급면적 단위' 같은 옛 규칙은 같은 평형(전용면적 정수부) 비교와 주거전용면적 기준(공급면적은 부가 정보)으로 대체됐다. 시안 페이지는 운영에 배포하지 않으며 원본은 [design/source](source/)에 있다. 실제 앱에 적용한 범위와 시안과 다르게 한 부분은 [Aurora 앱 적용 기록](../docs/design-aurora-app.md)을 따른다.
 
-최신 레이아웃 검토안: **[v1.1 단독 HTML](homecierge-guided.html)** · [흐름·버튼·옵션 검토](../docs/conversation-layout-review.md). 생성 명령은 `node design/source/export_conversation_design.mjs --guided`입니다.
+## 12월 2일 통합 시안
+
+[통합 HTML](reviews/HomeCierge-analysis-captured.html)을 다운로드해 브라우저에서 열면 상단 메뉴로 홈·채팅·청약 프로필·분석·로딩을 확인할 수 있습니다. HTML과 [디자인 반영 안내](reviews/DESIGN-HANDOFF.md)를 함께 검토해 주세요. 데이터는 화면 검토용 합성 예시입니다.
+
+이전 대화 레이아웃 검토안: **[v1.1 단독 HTML](homecierge-guided.html)** · [흐름·버튼·옵션 검토](../docs/conversation-layout-review.md). 생성 명령은 `node design/source/export_conversation_design.mjs --guided`입니다.
 
 ![v1.1 단일 대화 본문과 검토 항목 배치](layout-review-preview.png)
 
