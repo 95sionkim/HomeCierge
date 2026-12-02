@@ -6,6 +6,7 @@ import { ApiError } from './http-input.js';
 import {
   buildComparisonEvidenceDetail,
   extractComparisonUploadIds,
+  isSnapshotEvidenceRow,
   parseAnalysisRun,
   parseComparisonSnapshot,
 } from './analysis-runs.js';
@@ -330,24 +331,18 @@ export function createBackend(config: BackendConfig): Backend {
       return snapshot;
     },
     async getComparisonEvidence(analysisId, runId, signal) {
-      // 소유권·완료 상태와 출처 표시 권한을 기존 비교 RPC로 먼저 검증한다.
-      const { data, error } = await client.rpc('get_analysis_comparison', {
+      // RPC가 기존 비교 권한을 먼저 검사하고, 스냅샷에서 인용된 거래와 문서 근거만 읽는다.
+      const { data, error } = await client.rpc('get_analysis_comparison_evidence', {
         p_analysis_id: analysisId, p_run_id: runId,
       }).abortSignal(signal);
       if (error?.code === 'PT403') throw new ApiError('comparison_source_restricted');
       if (error?.code === 'PT404') throw new ApiError('run_not_found');
       if (error?.code === 'PT409') throw new ApiError('comparison_not_available');
       if (error) throw new Error('database_unavailable');
-      const snapshot = parseComparisonSnapshot(data, analysisId, runId);
-      if (!snapshot) throw new Error('invalid_comparison_response');
-
-      const { data: snapRow, error: snapError } = await client.from('analysis_input_snapshots')
-        .select('id,analysis_id,data_origin,result_snapshot')
-        .eq('id', snapshot.snapshotId)
-        .eq('analysis_id', analysisId)
-        .abortSignal(signal)
-        .maybeSingle();
-      if (snapError) throw new Error('database_unavailable');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid_comparison_response');
+      const snapshot = parseComparisonSnapshot(data.comparison, analysisId, runId);
+      const snapRow = data.snapshot;
+      if (!snapshot || (snapRow !== null && !isSnapshotEvidenceRow(snapRow))) throw new Error('invalid_comparison_response');
 
       const uploadIds = extractComparisonUploadIds(snapshot, snapRow?.result_snapshot ?? null);
       let uploadRows: Array<{ id: string; status: string }> = [];

@@ -537,6 +537,9 @@ test('bound owner upload persists snapshot, funding schedules, recomputed compar
   // 소유자는 비교 결과·자금표·저장 보고서를 모두 읽을 수 있다.
   await as('authenticated', owner);
   const comp = await rpc('get_analysis_comparison', analysisId, finished.runId);
+  const projected = await rpc('get_analysis_comparison_evidence', analysisId, finished.runId);
+  assert.deepEqual(projected.comparison, comp);
+  assert.ok(projected.snapshot.result_snapshot.catalog.documents.some(doc => doc.id === 'upload:' + upload.id));
   assert.equal(comp.result.target.supplyArea.status, 'confirmed');
   assert.equal(comp.result.target.supplyArea.evidence[0].document, `upload:${upload.id}`);
   assert.equal(comp.result.noticePrice.status, 'confirmed');
@@ -556,6 +559,13 @@ test('bound owner upload persists snapshot, funding schedules, recomputed compar
   assert.equal(afterCtx.currentSupplement.uploadId, upload.id);
   assert.equal(afterCtx.documents[0].source, 'upload');
   assert.equal(afterCtx.documents[0].status, 'accepted');
+
+  // 삭제를 접수한 소유자 업로드의 근거는 파생 스냅샷이 남아 있는 동안에도 철회한다.
+  await db.exec('reset role');
+  await db.query("update public.analysis_uploads set status = 'deletion_requested' where id = $1", [upload.id]);
+  await as('authenticated', owner);
+  await assert.rejects(rpc('get_analysis_comparison_evidence', analysisId, finished.runId),
+    { code: 'PT403', message: 'comparison_source_restricted' });
 });
 
 test('upload_duplicates_official alongside accepted official PDF clears needsSupplement without spurious reason codes', async () => {
@@ -784,6 +794,7 @@ test('A-56 single upload deletion previews and removes all derived runs, snapsho
 
   // 3) 파생 자료 전량 제거·재조회 차단·최신 실행 재동기화·무관 자료 보존 검증
   await assert.rejects(rpc('get_analysis_run', analysisId, done1.runId), missing);
+  await assert.rejects(rpc('get_analysis_comparison_evidence', analysisId, done1.runId), missing);
   await assert.rejects(rpc('get_analysis_run', analysisId, descendantRunId), missing);
   await assert.rejects(rpc('get_analysis_run', analysisId, pendingRun3.runId), missing);
   await assert.rejects(rpc('read_saved_analysis_report', report1.reportId), missing);

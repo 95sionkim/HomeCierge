@@ -183,7 +183,6 @@ function mockSupabase(
   t: TestContext,
   handlers: {
     rpc: () => Response;
-    snapshot?: () => Response;
     uploads?: () => Response;
   },
 ) {
@@ -196,13 +195,14 @@ function mockSupabase(
     assert.equal(upstream.headers.get('authorization'), auth.Authorization);
     if (url.pathname === '/auth/v1/user') return Response.json({ id: userId });
     calls.push({ path: url.pathname, method: upstream.method });
-    if (url.pathname === '/rest/v1/rpc/get_analysis_comparison') return handlers.rpc();
-    if (url.pathname === '/rest/v1/analysis_input_snapshots') {
-      assert.ok(handlers.snapshot, 'unexpected snapshot read');
-      return handlers.snapshot();
+    if (url.pathname === '/rest/v1/rpc/get_analysis_comparison_evidence') {
+      assert.deepEqual(await upstream.json(), { p_analysis_id: analysisId, p_run_id: runId });
+      return handlers.rpc();
     }
     if (url.pathname === '/rest/v1/analysis_uploads') {
       assert.ok(handlers.uploads, 'unexpected uploads read');
+      assert.equal(url.searchParams.get('analysis_id'), 'eq.' + analysisId);
+      assert.equal(url.searchParams.get('select'), 'id,status');
       return handlers.uploads();
     }
     throw new Error(`unexpected upstream path: ${url.pathname}`);
@@ -215,8 +215,7 @@ test('GET /evidence serializes official ApplyHome links, own upload /content pat
   const saved = makeCollectedSnapshot(base);
   const inputSnap = makeCollectedInputSnapshot();
   const calls = mockSupabase(t, {
-    rpc: () => Response.json(saved),
-    snapshot: () => Response.json(inputSnap),
+    rpc: () => Response.json({ comparison: saved, snapshot: inputSnap }),
     uploads: () =>
       Response.json([
         { id: registeredUploadId, status: 'registered' },
@@ -283,14 +282,14 @@ test('GET /evidence serializes official ApplyHome links, own upload /content pat
 
   assert.deepEqual(
     calls.map((c) => c.path),
-    ['/rest/v1/rpc/get_analysis_comparison', '/rest/v1/analysis_input_snapshots', '/rest/v1/analysis_uploads'],
+    ['/rest/v1/rpc/get_analysis_comparison_evidence', '/rest/v1/analysis_uploads'],
   );
   // 단지 주요정보·금액 구성이 없는 이전 카탈로그는 빈 값으로 읽는다(읽기 호환).
   assert.equal(body.complexInfo, null);
   assert.deepEqual(body.priceBreakdowns, []);
 });
 
-test('GET /evidence enforces comparison_sources_permitted (403), ownership (404), and availability (409) BEFORE reading snapshots', async (t) => {
+test('GET /evidence returns restriction (403), ownership (404), and availability (409) errors before reading uploads', async (t) => {
   const cases = [
     { code: 'PT403', status: 403, error: 'comparison_source_restricted' },
     { code: 'PT404', status: 404, error: 'run_not_found' },
@@ -299,7 +298,6 @@ test('GET /evidence enforces comparison_sources_permitted (403), ownership (404)
   for (const item of cases) {
     const calls = mockSupabase(t, {
       rpc: () => Response.json({ code: item.code, message: 'SYNTHETIC_INTERNAL' }, { status: item.status }),
-      // snapshot & uploads 핸들러가 없음 -> RPC 실패 시 테이블을 절대 읽지 않아야 한다.
     });
     const handle = createHandler({ env, createBackend, log: () => {} });
     const res = await handle(req(evidencePath, { headers: auth }));
@@ -307,7 +305,30 @@ test('GET /evidence enforces comparison_sources_permitted (403), ownership (404)
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
     assert.equal((await res.json()).error, item.error);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.path, '/rest/v1/rpc/get_analysis_comparison');
+    assert.equal(calls[0]!.path, '/rest/v1/rpc/get_analysis_comparison_evidence');
+  }
+});
+
+test('GET /evidence keeps cited documents when the snapshot row is absent and rejects malformed projections', async (t) => {
+  const saved = makeCollectedSnapshot(await loadSyntheticComparison());
+  let response: unknown = { comparison: saved, snapshot: null };
+  mockSupabase(t, {
+    rpc: () => Response.json(response),
+    uploads: () => Response.json([{ id: registeredUploadId, status: 'registered' }]),
+  });
+  const handle = createHandler({ env, createBackend, log: () => {} });
+  const res = await handle(req(evidencePath, { headers: auth }));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.noticeLink, null);
+  assert.equal(body.complexInfo, null);
+  assert.deepEqual(body.priceBreakdowns, []);
+  assert.deepEqual(body.tradeObservations, []);
+  const upload = body.documents.find((d: { id: string }) => d.id === 'upload:' + registeredUploadId);
+  assert.equal(upload.uploadStatus, 'registered');
+  assert.ok(upload.uploadContentPath);
+  for (response of [{ comparison: saved }, { comparison: saved, snapshot: {} }, { snapshot: null }]) {
+    assert.equal((await handle(req(evidencePath, { headers: auth }))).status, 503);
   }
 });
 

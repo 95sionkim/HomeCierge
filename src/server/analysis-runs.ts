@@ -474,6 +474,11 @@ export type SnapshotEvidenceRow = {
   result_snapshot: unknown;
 };
 
+export function isSnapshotEvidenceRow(value: unknown): value is SnapshotEvidenceRow {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.analysis_id === 'string'
+    && typeof value.data_origin === 'string' && Object.hasOwn(value, 'result_snapshot');
+}
+
 export type UploadRegistrationRow = {
   id: string;
   status: string;

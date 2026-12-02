@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
 import { createBe03Db } from './helpers/be03-db.mjs';
 
+const { parseComparisonSnapshot, buildComparisonEvidenceDetail } = await tsImport('../../src/server/analysis-runs.ts', import.meta.url);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const fixture = 'tests/fixtures/ingestion-v0.json';
 const { request } = JSON.parse(readFileSync(new URL('../fixtures/ingestion-v0.json', import.meta.url), 'utf8'));
@@ -77,6 +79,7 @@ const work = job => rpc('read_comparison_work', ...lease(job));
 const finish = (job, value = comparison, input = request, result = ingestion) =>
   rpc('finish_analysis_comparison', ...lease(job), json(input), json(result), json(value));
 const get = (owner, run) => rpc('get_analysis_comparison', owner.analysisId, run.runId);
+const getEvidence = (owner, run) => rpc('get_analysis_comparison_evidence', owner.analysisId, run.runId);
 const save = (owner, result = ingestion) =>
   rpc('save_ingestion_snapshot', owner.userId, owner.analysisId, randomUUID(), json(request), json(result));
 const register = (snapshotId, value = evidence, sources = sourceIds) =>
@@ -114,6 +117,7 @@ test('synthetic comparison finishes the BE-04 run and pins its result envelope',
   const owner = await analysis();
   const run = await enqueue(owner);
   await assert.rejects(get(owner, run), conflict);
+  await assert.rejects(getEvidence(owner, run), conflict);
   await as('service_role');
   const job = await claim(run);
   assert.deepEqual(await work(job), {
@@ -131,6 +135,12 @@ test('synthetic comparison finishes the BE-04 run and pins its result envelope',
     runId: run.runId, analysisId: owner.analysisId, snapshotId: finished.snapshotId, rulesVersion: 'prd-1.0',
     result: comparison,
   });
+  const projected = await getEvidence(owner, run);
+  assert.deepEqual(projected.comparison, await get(owner, run));
+  assert.equal(projected.snapshot.id, finished.snapshotId);
+  assert.deepEqual(projected.snapshot.result_snapshot.tradeBatches, []);
+  assert.deepEqual(projected.snapshot.result_snapshot.catalog.documents.map(doc => doc.id),
+    ingestion.catalog.documents.map(doc => doc.id));
   assert.equal((await one('select status from public.analyses where id = $1', [owner.analysisId])).status, 'input_ready');
   await assert.rejects(rpc('cancel_analysis_run', owner.analysisId, run.runId), conflict);
   const replay = await enqueue(owner, snapshotInput(finished.snapshotId));
@@ -150,6 +160,7 @@ test('only the owner JWT reads results, and only the worker calls comparison wor
   const job = await claim(run);
   const done = await finish(job);
   await assert.rejects(get(owner, run), forbidden);
+  await assert.rejects(getEvidence(owner, run), forbidden);
   await assert.rejects(one('select * from private.comparison_results'), forbidden);
   await assert.rejects(one('select * from private.comparison_evidence'), forbidden);
   await assert.rejects(db.exec('delete from private.comparison_results'), forbidden);
@@ -157,8 +168,10 @@ test('only the owner JWT reads results, and only the worker calls comparison wor
 
   await as('authenticated', stranger.userId);
   await assert.rejects(get(owner, run), missing);
+  await assert.rejects(getEvidence(owner, run), missing);
   await as('authenticated', owner.userId);
   await assert.rejects(get(sibling, run), missing);
+  await assert.rejects(getEvidence(sibling, run), missing);
   await assert.rejects(get(owner, { runId: randomUUID() }), missing);
   for (const [role, userId, anonymous] of [
     ['authenticated', owner.userId, false], ['authenticated', '', false],
@@ -170,7 +183,75 @@ test('only the owner JWT reads results, and only the worker calls comparison wor
     await assert.rejects(register(done.snapshotId), forbidden);
     if (role !== 'authenticated' || userId === '' || anonymous) {
       await assert.rejects(get(owner, run), forbidden);
+      await assert.rejects(getEvidence(owner, run), forbidden);
     }
+  }
+});
+
+test('evidence projection preserves the full formatter output for sparse and over 1,000 citations in a large capture', async t => {
+  const owner = await analysis();
+  const large = structuredClone(ingestion);
+  const [sales, rights] = large.tradeBatches;
+  const saleCount = 2400;
+  const sample = sales.trades[0];
+  sales.trades = Array.from({ length: saleCount }, (_, i) => ({
+    ...sample, provenance: { ...sample.provenance, page: Math.floor(i / request.pageSize) + 1, position: i % request.pageSize + 1 },
+  })).reverse();
+  Object.assign(sales.record, { rowsReceived: saleCount, reportedTotalCount: saleCount, pagesExpected: saleCount / request.pageSize });
+  const room = large.catalog.rooms[0];
+  const doc = large.catalog.documents[0];
+  const roomRef = { document: doc.id, version: doc.version, page: 7 };
+  large.catalog.complexInfo = { status: 'confirmed', evidence: roomRef,
+    fields: [{ key: 'housing_kind', label: '주택유형', value: '합성 민영' }], schedule: [], inquiry: null };
+  room.salePrice.components = { basis: 'land_building',
+    items: [{ key: 'land', won: '300000000' }, { key: 'building', won: '400000000' }] };
+  room.subtotal.crosscheck = { kind: 'notice_grand_total', evidence: [roomRef] };
+  const ref = (batch, index) => {
+    const { page, position } = batch.trades[index].provenance;
+    return { recordId: batch.record.recordId, source: batch.record.source, page, position };
+  };
+  const shared = { ...comparison,
+    target: { ...large.catalog.target, modelNo: room.modelNo, houseType: room.houseType },
+    noticePrice: { confirmedRooms: [{ room: room.room, salePriceWon: room.salePrice.won,
+      requiredOptionsWon: room.requiredOptions.won, subtotalWon: room.subtotal.won }] },
+  };
+  const sparse = { ...shared, holds: [{ reference: ref(sales, saleCount - 1) }] };
+  const dense = { ...shared,
+    comparables: [{ complexId: 'SYNTHETIC_A', tradeStats: { sale: { observations: [ref(sales, 0)] } } }],
+    targetReferences: [{ complexId: 'SYNTHETIC_B', tradeStats: { presale_right: { observations: [ref(rights, 1)] } } }],
+    exclusions: [{ reference: ref(sales, 1) }, { reference: { ...ref(sales, 2), page: '1' } }],
+    holds: [{ reference: ref(rights, 0) }, { references: [
+      ref(sales, 0), ...sales.trades.slice(2, 1302).map((_, i) => ref(sales, 1301 - i)),
+    ] }],
+  };
+  await as('service_role');
+  const snapshotId = await save(owner, large);
+  const fullRow = { id: snapshotId, analysis_id: owner.analysisId, data_origin: 'synthetic', result_snapshot: large };
+  for (const [label, result, count] of [['sparse', sparse, 1], ['dense', dense, 1304]]) {
+    await as('authenticated', owner.userId);
+    const run = await enqueue(owner, snapshotInput(snapshotId));
+    await as('service_role');
+    await finish(await claim(run), result, null, null);
+    await as('authenticated', owner.userId);
+    const projected = await getEvidence(owner, run);
+    const saved = parseComparisonSnapshot(projected.comparison, owner.analysisId, run.runId);
+    assert.ok(saved);
+    const expected = buildComparisonEvidenceDetail(saved, fullRow, []);
+    const actual = buildComparisonEvidenceDetail(saved, projected.snapshot, []);
+    assert.deepEqual(actual, expected);
+    assert.equal(actual.tradeObservations.length, count);
+    assert.deepEqual(actual.complexInfo, large.catalog.complexInfo);
+    assert.equal(actual.priceBreakdowns[0].salePrice.won, room.salePrice.won);
+    const subset = projected.snapshot.result_snapshot;
+    assert.deepEqual(Object.keys(subset).sort(), ['catalog', 'tradeBatches']);
+    assert.equal(subset.tradeBatches.reduce((n, b) => n + b.trades.length, 0), count);
+    assert.equal(subset.catalog.rooms.length, 1);
+    assert.equal('records' in subset.catalog.documents[0], false);
+    assert.equal('normalizerVersion' in subset.tradeBatches[0].trades[0], false);
+    const oldBytes = Buffer.byteLength(JSON.stringify(fullRow));
+    const newBytes = Buffer.byteLength(JSON.stringify(projected.snapshot));
+    assert.ok(newBytes < oldBytes / 2);
+    t.diagnostic(label + ' snapshot JSON (bytes): ' + oldBytes + ' -> ' + newBytes);
   }
 });
 
@@ -388,6 +469,7 @@ test('current collected source rights gate reads and writes without rewriting sa
     await db.query("update public.source_registry set display_permission = 'denied' where id = $1", [id]);
     await as('authenticated', owner.userId);
     await assert.rejects(get(owner, run), { code: 'PT403', message: 'comparison_source_restricted' });
+    await assert.rejects(getEvidence(owner, run), { code: 'PT403', message: 'comparison_source_restricted' });
     assert.equal((await rpc('get_analysis_run', owner.analysisId, run.runId)).status, 'finished');
     await as('authenticated', stranger.userId);
     await assert.rejects(get(owner, run), missing);

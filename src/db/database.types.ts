@@ -1004,6 +1004,10 @@ export type Database = {
         Args: { p_analysis_id: string; p_run_id: string }
         Returns: Json
       }
+      get_analysis_comparison_evidence: {
+        Args: { p_analysis_id: string; p_run_id: string }
+        Returns: Json
+      }
       get_analysis_run: {
         Args: { p_analysis_id: string; p_run_id: string }
         Returns: Json
