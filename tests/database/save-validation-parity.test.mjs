@@ -513,3 +513,46 @@ test('synthetic 6,000-trade (26 batches) and 500-room schedule save succeeds and
     await db.exec('reset plan_cache_mode');
   }
 });
+
+test('member-wise raw payload key search matches whole-document jsonpath and keeps the save rejection codes', async () => {
+  // 합성 자료: 원문 키가 최상위·객체 값·배열 원소·배열 속 배열 등 여러 깊이에 있는 문서로
+  // 나눠 실행한 검사와 문서 전체 경로 검사의 결과(참/거짓/NULL)가 같은지 본다.
+  const rawPath = `strict $.** ? (@.type() == "object" &&
+    (exists(@.body) || exists(@.response) || exists(@.payload) || exists(@.raw) || exists(@.rawBody) || exists(@.rawApi) ||
+     exists(@.rawPdf) || exists(@.rawResponse) || exists(@.pdfBytes) || exists(@.pdfText) || exists(@.fileBytes)))`;
+  const docs = [
+    null, 1, 'body', true, {}, [], [[]], { a: null },
+    { body: 1 }, { raw: null }, { a: { response: [] } }, { a: [{ x: 1 }, { payload: {} }] },
+    { a: [[{ q: 1 }], [{ rawPdf: 's' }]] }, { a: [1, 'body', { bodyX: 1 }] }, { 'body"': 1, a: { 'x"body': 2 } },
+    [{ body: 1 }], [1, [2, { pdfText: '' }]], [{ a: { b: { c: { fileBytes: 0 } } } }],
+    { tradeBatches: [{ record: {}, trades: [{ attributes: {} }, { attributes: { rawResponse: 'x' } }] }] },
+    { tradeBatches: [{ record: {}, trades: [{ attributes: { name: 'response' } }] }] },
+    { '': { '': [{ '': { rawApi: 1 } }] } }, { 'a.b': [{ rawBody: 1 }] }, { '$': { body: 1 } },
+  ];
+  await db.exec('reset role');
+  for (const doc of docs) {
+    const value = doc === null ? null : JSON.stringify(doc);
+    const row = await one(
+      `select private.raw_payload_key_exists($1::jsonb, $2::jsonpath) as split,
+              jsonb_path_exists($1::jsonb, $2::jsonpath) as whole,
+              private.comparison_contains_raw_payload($1::jsonb) as comparison`,
+      [value, rawPath],
+    );
+    assert.equal(row.split, row.whole, `split/whole mismatch: ${value}`);
+    assert.equal(row.comparison, row.whole, `comparison helper mismatch: ${value}`);
+  }
+
+  const grants = await one(`select
+      has_function_privilege('anon', 'private.raw_payload_key_exists(jsonb,jsonpath)', 'execute') as guest,
+      has_function_privilege('authenticated', 'private.raw_payload_key_exists(jsonb,jsonpath)', 'execute') as signed_in`);
+  assert.deepEqual(grants, { guest: false, signed_in: false });
+
+  // 저장 트리거는 마지막 묶음 깊은 곳의 원문 키도 같은 오류 코드로 거절한다. 원문 키 이름이 값으로만 나오면 통과한다.
+  for (const [label, mutate] of [
+    ['last batch trade attribute', s => { s.tradeBatches.at(-1).trades.at(-1).attributes.rawResponse = 'synthetic'; }],
+    ['catalog nested array', s => { s.catalogCollections.push({ pdfText: 'synthetic' }); }],
+  ]) {
+    await assert.rejects(saveSnapshot(cloneResult(mutate)), { code: '22023', message: 'invalid_ingestion_result' }, label);
+  }
+  assert.ok(await saveSnapshot(cloneResult(s => { s.tradeBatches[0].trades[0].attributes.name = 'body'; })));
+});

@@ -945,7 +945,7 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
             if name == 'upsert_auto_evidence_cache':
                 stored['cache'] = params
                 return {'regionStored': params['p_region'] is not None, 'entriesStored': len(params['p_entries'])}
-            if name == 'finish_notice_with_evidence':
+            if name == 'finish_notice_with_evidence_json':
                 stored['finish'] = params
                 return {'status': 'finished', 'runId': run_id, 'snapshotId': snap_id}
             self.fail(f'예상하지 않은 RPC: {name}')
@@ -1066,7 +1066,7 @@ class AutoEvidenceWorkerAndCliTests(unittest.TestCase):
                         return recalc_work
                     if name == 'renew_analysis_run':
                         return {'runId': recalc_run_id, 'status': 'running', 'attempt': 1}
-                    if name == 'finish_analysis_comparison':
+                    if name == 'finish_analysis_comparison_json':
                         recalc_stored['comparison'] = params['p_comparison']
                         return {'status': 'finished', 'runId': recalc_run_id, 'snapshotId': snap_id}
                     self.fail(f'재계산에서 예상하지 않은 RPC: {name}')

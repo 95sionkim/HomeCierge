@@ -40,7 +40,7 @@ class AnalysisWorkerTests(TestCase):
         self.assertEqual(claim, ('claim_analysis_run', {'p_lease_seconds': 60, 'p_run_id': self.run_id}))
         self.assertEqual(renew[0], 'renew_analysis_run')
         self.assertEqual(read[0], 'read_comparison_work')
-        self.assertEqual(finish[0], 'finish_analysis_comparison')
+        self.assertEqual(finish[0], 'finish_analysis_comparison_json')
         for key in ('p_run_id', 'p_generation', 'p_lease_token'):
             self.assertEqual(renew[1][key], finish[1][key])
             self.assertEqual(read[1][key], finish[1][key])
@@ -71,7 +71,7 @@ class AnalysisWorkerTests(TestCase):
             outcome = run_once(self.client, run_id=self.run_id, warm_evidence=True)
             self.assertEqual(outcome, {**self.finished, 'evidenceCache': cache_status})
             calls = [call.args[0] for call in self.client.post.call_args_list]
-            self.assertEqual(calls[:4], ['claim_analysis_run', 'read_comparison_work', 'renew_analysis_run', 'finish_analysis_comparison'])
+            self.assertEqual(calls[:4], ['claim_analysis_run', 'read_comparison_work', 'renew_analysis_run', 'finish_analysis_comparison_json'])
             self.assertEqual(calls[4:], ['warm_analysis_comparison_evidence'] * len(warm_replies))
         self.client.reset_mock()
         self.client.post.side_effect = [None]
@@ -117,7 +117,7 @@ class AnalysisWorkerTests(TestCase):
         with patch('run_analysis_worker.time.sleep') as sleep, self.assertRaises(WorkerRpcError):
             run_once(self.client)
         self.assertEqual([call.args[0] for call in self.client.post.call_args_list], [
-            'claim_analysis_run', 'read_comparison_work', 'renew_analysis_run', 'finish_analysis_comparison',
+            'claim_analysis_run', 'read_comparison_work', 'renew_analysis_run', 'finish_analysis_comparison_json',
         ])
         sleep.assert_not_called()
 
@@ -131,7 +131,7 @@ class AnalysisWorkerTests(TestCase):
         with patch('run_analysis_worker.time.sleep') as sleep, self.assertRaises(WorkerRpcError) as raised:
             run_once(self.client)
         names = [call.args[0] for call in self.client.post.call_args_list]
-        self.assertEqual(names.count('finish_analysis_comparison'), 1)
+        self.assertEqual(names.count('finish_analysis_comparison_json'), 1)
         self.assertEqual(names.count('read_analysis_run_status'), 4)
         self.assertNotIn('fail_analysis_run', names)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], list(SAVE_RETRY_DELAYS))
@@ -145,7 +145,7 @@ class AnalysisWorkerTests(TestCase):
         detail = json.dumps({'code': '57014', 'message': 'canceling statement due to statement timeout'}).encode()
         opener.open.side_effect = HTTPError('http://localhost', 500, '', {}, io.BytesIO(detail))
         with self.assertRaises(WorkerRpcError) as raised:
-            client.post('finish_analysis_comparison', {}, timeout=FINISH_RPC_TIMEOUT_SECONDS)
+            client.post('finish_analysis_comparison_json', {}, timeout=FINISH_RPC_TIMEOUT_SECONDS)
         self.assertEqual((raised.exception.status, raised.exception.code), (500, '57014'))
         self.assertNotIn('canceling statement', str(raised.exception))
         self.assertEqual(opener.open.call_args.kwargs['timeout'], FINISH_RPC_TIMEOUT_SECONDS)
@@ -187,12 +187,12 @@ class AnalysisWorkerTests(TestCase):
         names = [call.args[0] for call in self.client.post.call_args_list]
         self.assertEqual(names, [
             'claim_analysis_run', 'read_comparison_work', 'renew_analysis_run',
-            'finish_analysis_comparison', 'renew_analysis_run',
-            'finish_analysis_comparison', 'renew_analysis_run',
-            'finish_analysis_comparison', 'renew_analysis_run',
-            'finish_analysis_comparison',
+            'finish_analysis_comparison_json', 'renew_analysis_run',
+            'finish_analysis_comparison_json', 'renew_analysis_run',
+            'finish_analysis_comparison_json', 'renew_analysis_run',
+            'finish_analysis_comparison_json',
         ])
-        finish_calls = [c for c in self.client.post.call_args_list if c.args[0] == 'finish_analysis_comparison']
+        finish_calls = [c for c in self.client.post.call_args_list if c.args[0] == 'finish_analysis_comparison_json']
         self.assertTrue(all(c.kwargs.get('timeout') == FINISH_RPC_TIMEOUT_SECONDS for c in finish_calls))
         for call in finish_calls[1:]:
             self.assertEqual(call.args[1], finish_calls[0].args[1])
@@ -215,7 +215,7 @@ class AnalysisWorkerTests(TestCase):
         self.assertEqual(raised.exception.save_retry_reasons, ('statement_timeout', 'http_503', 'http_500'))
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5, 10])
         names = [call.args[0] for call in self.client.post.call_args_list]
-        self.assertEqual(names.count('finish_analysis_comparison'), 4)
+        self.assertEqual(names.count('finish_analysis_comparison_json'), 4)
         self.assertEqual(names.count('renew_analysis_run'), 4)
         self.assertNotIn('fail_analysis_run', names)
 
@@ -232,7 +232,7 @@ class AnalysisWorkerTests(TestCase):
         sleep.assert_not_called()
         self.assertEqual([call.args[0] for call in self.client.post.call_args_list], [
             'claim_analysis_run', 'read_comparison_work', 'renew_analysis_run',
-            'finish_analysis_comparison', 'read_analysis_run_status',
+            'finish_analysis_comparison_json', 'read_analysis_run_status',
         ])
 
         # 2) 아직 running이고 현재 임대가 살아 있으면 갱신 후 같은 수집본으로 저장만 재시도한다.
@@ -252,8 +252,8 @@ class AnalysisWorkerTests(TestCase):
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2])
         self.assertEqual([call.args[0] for call in self.client.post.call_args_list], [
             'claim_analysis_run', 'read_comparison_work', 'renew_analysis_run',
-            'finish_analysis_comparison', 'read_analysis_run_status',
-            'renew_analysis_run', 'finish_analysis_comparison',
+            'finish_analysis_comparison_json', 'read_analysis_run_status',
+            'renew_analysis_run', 'finish_analysis_comparison_json',
         ])
 
         # 3) 취소되었거나 세대·임대가 이미 넘어갔으면 다시 쓰지 않고 lease_lost로 멈춘다.
@@ -275,7 +275,7 @@ class AnalysisWorkerTests(TestCase):
                     self.assertEqual(run_once(self.client), {'status': 'lease_lost', 'runId': self.run_id})
                 sleep.assert_not_called()
                 names = [call.args[0] for call in self.client.post.call_args_list]
-                self.assertEqual(names.count('finish_analysis_comparison'), 1)
+                self.assertEqual(names.count('finish_analysis_comparison_json'), 1)
                 self.assertNotIn('fail_analysis_run', names)
 
         # 4) 상태 조회 자체가 일시 오류로 실패한 뒤 다음 조회에서 완료를 확인하면 재전송 없이 완료한다.
@@ -291,7 +291,7 @@ class AnalysisWorkerTests(TestCase):
             outcome = run_once(self.client)
         self.assertEqual(outcome, {**self.finished, 'saveRetries': 1, 'saveRetryReasons': ['http_503']})
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2])
-        self.assertEqual([call.args[0] for call in self.client.post.call_args_list].count('finish_analysis_comparison'), 1)
+        self.assertEqual([call.args[0] for call in self.client.post.call_args_list].count('finish_analysis_comparison_json'), 1)
 
     def test_non_retryable_save_errors_and_renewal_loss_do_not_retry(self):
         # 401/403 인증 거절과 4xx 업무 오류는 저장 재시도를 하지 않는다.
@@ -318,7 +318,7 @@ class AnalysisWorkerTests(TestCase):
                         self.assertEqual(run_once(self.client)['status'], expected_outcome)
                 sleep.assert_not_called()
                 names = [call.args[0] for call in self.client.post.call_args_list]
-                self.assertEqual(names.count('finish_analysis_comparison'), 1)
+                self.assertEqual(names.count('finish_analysis_comparison_json'), 1)
                 self.assertEqual(names.count('renew_analysis_run'), 1)
 
         # 재시도 직전 임대 갱신이 PT409로 거절되면 추가 저장 없이 lease_lost로 끝낸다.
@@ -334,7 +334,7 @@ class AnalysisWorkerTests(TestCase):
                 {'status': 'lease_lost', 'runId': self.run_id, 'saveRetries': 1, 'saveRetryReasons': ['http_503']},
             )
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2])
-        self.assertEqual([call.args[0] for call in self.client.post.call_args_list].count('finish_analysis_comparison'), 1)
+        self.assertEqual([call.args[0] for call in self.client.post.call_args_list].count('finish_analysis_comparison_json'), 1)
 
     def test_only_explicit_failures_are_reported_with_retry_intent(self):
         for error, retryable in ((WorkerRpcError(429), True), (WorkerRpcError(400, '22023'), False)):

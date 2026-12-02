@@ -80,7 +80,7 @@ async function createOwner() {
   return { userId, chatId: chat.id, analysisId: analysis.id };
 }
 
-function buildAutoEvidenceArtifacts({ kakaoStorage = false, uploadDocId = null, customPeriod = null } = {}) {
+function buildAutoEvidenceArtifacts({ kakaoStorage = false, uploadDocId = null, customPeriod = null, inflateTrades = null } = {}) {
   const python = `
 import json, sys
 from datetime import datetime, timezone
@@ -93,7 +93,7 @@ from store_ingestion import snapshot_input
 from test_auto_evidence import make_synthetic_harness
 
 live_now = lambda: datetime.now(timezone.utc)
-kakao_storage, upload_doc_id, custom_period = json.loads(sys.stdin.read())
+kakao_storage, upload_doc_id, custom_period, inflate_total = json.loads(sys.stdin.read())
 fixture = json.loads(Path('tests/fixtures/auto-evidence-gwacheon-synthetic.json').read_text(encoding='utf-8'))
 catalog = LegalRegionCatalog.from_mois_tsv_text(fixture['regionTsv'])
 api_fetch, kakao_fetch, default_review, _, _ = make_synthetic_harness(fixture)
@@ -132,6 +132,32 @@ def review_fn(target, current):
     }
 
 capture = ingest(request, api_fetch, data_origin='collected', review_documents=review_fn)
+if inflate_total:
+    # 합성 대용량: 픽스처 거래를 복제해 월별 묶음마다 고르게 채우고 쪽·위치·계약일만 고유하게 바꾼다.
+    import copy, math
+    samples = [t for b in capture['tradeBatches'] for t in b['trades']]
+    per, extra = divmod(inflate_total, len(capture['tradeBatches']))
+    for i, b in enumerate(capture['tradeBatches']):
+        want = per + (1 if i < extra else 0)
+        rec = b['record']
+        ymd = rec['month'].replace('-', '')
+        trades = b['trades']
+        k = 0
+        while len(trades) < want:
+            t = copy.deepcopy(samples[k % len(samples)])
+            k += 1
+            n = len(trades)
+            day = 1 + n % 28
+            t['provenance'] = {'source': rec['source'], 'request': {'LAWD_CD': rec['requestRegionCode'], 'DEAL_YMD': ymd},
+                               'page': n // 100 + 1, 'position': n % 100 + 1}
+            t['contractDate']['date'] = f"{rec['month']}-{day:02d}"
+            t['contractDate']['sourceRaw'] = {'dealYear': ymd[:4], 'dealMonth': str(int(ymd[4:])), 'dealDay': str(day)}
+            t['checks']['requestMonth'] = {'status': 'match', 'requested': ymd, 'observed': ymd}
+            t['attributes']['floor'] = str(1 + n % 30)
+            trades.append(t)
+        rec.update(status='complete', pagesExpected=max(1, math.ceil(len(trades) / 100)),
+                   reportedTotalCount=len(trades), rowsReceived=len(trades), missingPages=[])
+        b['reasons'] = []
 built = build_comparison_evidence(
     capture, region_catalog=catalog, api_fetch=api_fetch, kakao_fetch=kakao_fetch,
     model_no='01',
@@ -157,7 +183,8 @@ print(json.dumps({
     execFileSync('python3', ['-B', '-c', python], {
       cwd: root,
       encoding: 'utf8',
-      input: JSON.stringify([kakaoStorage, uploadDocId, customPeriod]),
+      input: JSON.stringify([kakaoStorage, uploadDocId, customPeriod, inflateTrades]),
+      maxBuffer: 1 << 28,
     }),
   );
 }
@@ -566,4 +593,167 @@ print(json.dumps({'request': snapshot_input(req), 'result': cap, 'comparison': c
       json(baseArtifacts.persistedEvidence), baseArtifacts.persistedSources, json(baseArtifacts.metadata), json([])),
     staleLease,
   );
+});
+
+const invalidFinishPayload = { code: '22023', message: 'invalid_analysis_finish_payload' };
+const finishJsonRpcs = ['finish_analysis_comparison_json', 'finish_notice_with_funding_json', 'finish_notice_with_evidence_json'];
+
+// 작업자가 보내는 본문과 같은 모양이다. PostgREST는 이름 없는 json 인자 하나인 함수에 본문을 그대로 넘긴다.
+function evidenceBody(job, artifacts, overrides = {}) {
+  return {
+    p_run_id: job.runId, p_generation: job.generation, p_lease_token: job.leaseToken,
+    p_input: artifacts.request, p_result: artifacts.result, p_comparison: artifacts.comparison,
+    p_evidence: artifacts.persistedEvidence, p_evidence_sources: artifacts.persistedSources,
+    p_evidence_metadata: artifacts.metadata, p_schedules: artifacts.schedules, ...overrides,
+  };
+}
+
+async function finishJson(name, body) {
+  return (await one(`select public.${name}($1::json) as value`, [typeof body === 'string' ? body : json(body)])).value;
+}
+
+async function storedRun(runId) {
+  await db.exec('reset role');
+  return one(
+    `select s.input_snapshot, s.result_snapshot, r.result as comparison, r.source_ids as comparison_sources,
+            e.evidence, e.source_ids as evidence_sources, e.metadata, ar.comparison_evidence_pinned as pinned, ar.status
+       from private.analysis_runs ar
+       join public.analysis_input_snapshots s on s.id = ar.snapshot_id
+       join private.comparison_results r on r.run_id = ar.id
+       join private.comparison_evidence e on e.snapshot_id = s.id
+      where ar.id = $1`,
+    [runId],
+  );
+}
+
+async function savedCounts() {
+  await db.exec('reset role');
+  return one(`select (select count(*)::int from public.analysis_input_snapshots) as snapshots,
+    (select count(*)::int from private.comparison_evidence) as evidence,
+    (select count(*)::int from private.comparison_results) as results`);
+}
+
+test('single json-argument finish RPCs keep worker-only grants, reject malformed bodies, and store the same rows as the named-argument RPC', async () => {
+  await db.exec('reset role');
+  for (const name of finishJsonRpcs) {
+    const grants = await one(
+      `select has_function_privilege('service_role', $1::regprocedure, 'execute') as worker,
+              has_function_privilege('authenticated', $1::regprocedure, 'execute') as signed_in,
+              has_function_privilege('anon', $1::regprocedure, 'execute') as guest`,
+      [`public.${name}(json)`],
+    );
+    assert.deepEqual(grants, { worker: true, signed_in: false, guest: false }, name);
+  }
+  const payloadGrants = await one(`select
+    has_function_privilege('authenticated', 'private.finish_analysis_payload(json,text)', 'execute') as signed_in,
+    has_function_privilege('anon', 'private.finish_analysis_payload(json,text)', 'execute') as guest`);
+  assert.deepEqual(payloadGrants, { signed_in: false, guest: false });
+
+  const owner = await createOwner();
+  const legacyOwner = await createOwner();
+  const { run, job } = await publishAndClaimNoticeRun(owner);
+  const artifacts = buildAutoEvidenceArtifacts({ kakaoStorage: false });
+  const body = evidenceBody(job, artifacts);
+
+  for (const role of ['anon', 'authenticated']) {
+    await as(role, role === 'authenticated' ? owner.userId : '');
+    await assert.rejects(finishJson('finish_notice_with_evidence_json', body), forbidden, role);
+  }
+
+  await as('service_role');
+  const plainBody = {
+    p_run_id: job.runId, p_generation: job.generation, p_lease_token: job.leaseToken,
+    p_input: artifacts.request, p_result: artifacts.result, p_comparison: artifacts.comparison,
+  };
+  const withoutEvidence = { ...body };
+  delete withoutEvidence.p_evidence;
+  const malformed = [
+    ['array body', '[]', 'finish_notice_with_evidence_json'],
+    ['scalar body', '"synthetic"', 'finish_notice_with_evidence_json'],
+    ['unknown key', { ...body, p_extra: 1 }, 'finish_notice_with_evidence_json'],
+    ['duplicate key', `{"p_run_id":"${randomUUID()}",${json(body).slice(1)}`, 'finish_notice_with_evidence_json'],
+    ['missing required key', withoutEvidence, 'finish_notice_with_evidence_json'],
+    ['evidence sources not an array', { ...body, p_evidence_sources: 'apt_trade' }, 'finish_notice_with_evidence_json'],
+    ['evidence keys on plain comparison', { ...body, p_evidence: undefined }, 'finish_analysis_comparison_json'],
+    ['schedules on plain comparison', { ...plainBody, p_schedules: [] }, 'finish_analysis_comparison_json'],
+    ['funding without schedules', plainBody, 'finish_notice_with_funding_json'],
+  ];
+  for (const [label, payload, name] of malformed) {
+    await assert.rejects(finishJson(name, payload), invalidFinishPayload, label);
+  }
+  await assert.rejects(
+    finishJson('finish_notice_with_evidence_json', { ...body, p_lease_token: randomUUID() }),
+    staleLease,
+  );
+  await assert.rejects(finishJson('finish_notice_with_evidence_json', { ...body, p_run_id: 'not-a-uuid' }), { code: '22P02' });
+
+  // 근거 없이 근거 기반 비교를 저장하려는 호출은 각 이름 인자 RPC로 전달되어 같은 오류로 거절된다.
+  await assert.rejects(finishJson('finish_analysis_comparison_json', plainBody), invalidComparison);
+  await assert.rejects(finishJson('finish_notice_with_funding_json', { ...plainBody, p_schedules: [] }), invalidComparison);
+
+  // 이름 인자 RPC와 같은 변조 거절·원자 롤백을 유지한다.
+  const badEvidence = structuredClone(artifacts.persistedEvidence);
+  badEvidence.target.noticeNo = '0000000000';
+  await assert.rejects(
+    finishJson('finish_notice_with_evidence_json', { ...body, p_evidence: badEvidence }),
+    { code: '22023', message: 'comparison_evidence_target_mismatch' },
+  );
+  await assert.rejects(
+    finishJson('finish_notice_with_evidence_json', { ...body, p_comparison: { ...artifacts.comparison, appliedScope: 'expanded' } }),
+    { code: '22023' },
+  );
+  assert.deepEqual(await savedCounts(), { snapshots: 0, evidence: 0, results: 0 });
+
+  // JSON null은 생략과 같다(선택 인자 기본값 NULL).
+  await as('service_role');
+  const done = await finishJson('finish_notice_with_evidence_json', { ...body, p_schedules: null });
+  assert.equal(done.status, 'finished');
+
+  const { run: legacyRun, job: legacyJob } = await publishAndClaimNoticeRun(legacyOwner);
+  await as('service_role');
+  const legacyDone = await rpc(
+    'finish_notice_with_evidence', legacyJob.runId, legacyJob.generation, legacyJob.leaseToken,
+    json(artifacts.request), json(artifacts.result), json(artifacts.comparison),
+    json(artifacts.persistedEvidence), artifacts.persistedSources, json(artifacts.metadata), null,
+  );
+  assert.deepEqual(Object.keys(done).sort(), Object.keys(legacyDone).sort());
+  assert.deepEqual(await storedRun(run.runId), await storedRun(legacyRun.runId));
+  assert.equal((await storedRun(run.runId)).pinned, true);
+
+  await as('authenticated', owner.userId);
+  const readRes = await rpc('get_analysis_comparison', owner.analysisId, run.runId);
+  assert.equal(readRes.result.appliedScope, 'priority');
+  assert.equal(readRes.result.comparables.length, 2);
+});
+
+test('synthetic 6,500-trade notice save through finish_notice_with_evidence_json rejects a late invalid trade atomically and then succeeds', async () => {
+  // 합성 자료: 운영 장애 규모(거래 6,507건)에 맞춰 픽스처 거래를 6,500건으로 복제한 수집본이다.
+  const owner = await createOwner();
+  const { run, job } = await publishAndClaimNoticeRun(owner);
+  const artifacts = buildAutoEvidenceArtifacts({ kakaoStorage: false, inflateTrades: 6500 });
+  const totalTrades = artifacts.result.tradeBatches.reduce((sum, batch) => sum + batch.trades.length, 0);
+  assert.equal(totalTrades, 6500);
+  assert.ok(json(artifacts.result).length > 10_000_000);
+
+  const tampered = structuredClone(artifacts.result);
+  const lastTrade = tampered.tradeBatches.at(-1).trades.at(-1);
+  lastTrade.amount = { ...lastTrade.amount, won: '0' };
+  await as('service_role');
+  await assert.rejects(
+    finishJson('finish_notice_with_evidence_json', evidenceBody(job, artifacts, { p_result: tampered })),
+    { code: '22023', message: 'invalid_ingestion_trade_observation' },
+  );
+  assert.deepEqual(await savedCounts(), { snapshots: 0, evidence: 0, results: 0 });
+
+  await as('service_role');
+  const started = Date.now();
+  const done = await finishJson('finish_notice_with_evidence_json', evidenceBody(job, artifacts));
+  const elapsedMs = Date.now() - started;
+  assert.equal(done.status, 'finished');
+  // PGlite 기준 1~2초 수준이다. 실행 제한(60초)의 절반을 넘으면 회귀로 본다.
+  assert.ok(elapsedMs < 30_000, `6,500-trade save took ${elapsedMs}ms`);
+
+  const stored = await storedRun(run.runId);
+  assert.equal(stored.result_snapshot.tradeBatches.reduce((sum, batch) => sum + batch.trades.length, 0), 6500);
+  assert.equal(stored.pinned, true);
 });
