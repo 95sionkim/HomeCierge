@@ -82,6 +82,9 @@ async function makeDue(run) {
 before(async () => {
   result = JSON.parse(execFileSync('python3', ['scripts/replay_ingestion.py', fixture], { cwd: root, encoding: 'utf8' }));
   db = await createBe03Db();
+  await db.exec(`alter table auth.users add column confirmed_at timestamptz,
+    add column is_anonymous boolean not null default false,
+    add column banned_until timestamptz, add column deleted_at timestamptz`);
   await db.exec("insert into public.source_registry(id, display_name) values ('synthetic', '합성 공고 출처')");
   noticeId = (await one(`insert into public.notices(source_id, external_id, title, notice_kind, collected_at)
     values ('synthetic', 'synthetic-notice', '합성 공고', 'unknown', now()) returning id`)).id;
@@ -239,6 +242,7 @@ test('synthetic finish saves one BE-03 capture atomically and retains the submis
 
 test('snapshot finish reuses the original capture and older execution changes preserve the latest summary', async () => {
   const owner = await analysis();
+  await db.query('update auth.users set confirmed_at = statement_timestamp() where id = $1', [owner.userId]);
   await as('service_role');
   const snapshotId = await save(owner);
   await db.query(`update public.analyses set conditions_snapshot = '{}', rules_version = 'synthetic-rules-2',
@@ -247,6 +251,8 @@ test('snapshot finish reuses the original capture and older execution changes pr
   const key = randomUUID();
   const old = await enqueue(owner, key, { kind: 'snapshot', snapshotId: snapshotId.toUpperCase() });
   assert.deepEqual(await enqueue(owner, key, { kind: 'snapshot', snapshotId }), old);
+  // 확인된 사용자라도 합성 스냅샷의 재사용 접수와 조회 응답은 같아야 한다(BE-04 인증 스모크).
+  assert.deepEqual(await get(owner, old), old);
   assert.equal(await latestRunId(owner), old.runId);
   const latest = await enqueue(owner);
   assert.equal(await summary(owner), 'queued');
@@ -257,6 +263,9 @@ test('snapshot finish reuses the original capture and older execution changes pr
   await assert.rejects(finish(job), invalid);
   const done = await finish(job, null, null);
   assert.equal(done.snapshotId, snapshotId);
+  await as('authenticated', owner.userId);
+  assert.deepEqual(await get(owner, old), done);
+  await as('service_role');
   assert.equal(await snapshots(owner), 1);
   assert.equal(await summary(owner), 'queued');
   assert.equal(await latestRunId(owner), latest.runId);
