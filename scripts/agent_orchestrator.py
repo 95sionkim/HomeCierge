@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 if __package__:
+    from .agent_legal_web import classify_official_law, legal_search_query, verified_law_passages
     from .agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
     from .agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from .agent_prompts import (
@@ -36,6 +37,7 @@ if __package__:
         parse_iso_date,
     )
 else:
+    from agent_legal_web import classify_official_law, legal_search_query, verified_law_passages
     from agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
     from agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from agent_prompts import (
@@ -1079,6 +1081,34 @@ _PRIVATE_QUERY = re.compile(
 _NO_WEB = re.compile(r'(?:외부\s*검색|웹\s*검색|인터넷\s*검색|검색)(?:은|을|는)?\s*(?:없이|하지\s*(?:말|마)|금지)')
 _NO_WEB_RESULT = '외부 검색에서 이 질문을 뒷받침할 공개 출처를 확인하지 못했습니다.'
 _WEB_UNAVAILABLE = '외부 검색에 연결하지 못했습니다. 잠시 후 다시 질문해 주세요.'
+_LAW_ANSWER = re.compile(r'법령|법률|조항|조문|규칙|시행령|시행규칙|청약\s*규정|부칙|주택법|특별법|제\s*[0-9]+\s*조|무주택\s*세대|세대\s*구성원|경과\s*규정')
+_INTERNAL_SENTENCE_END = re.compile(r'(?<![A-Za-z])[.!?。！？]+(?=\s|[가-힣]|$)')
+_LEGAL_PLANNER_INSTRUCTION = (
+    '\n이 요청의 공식 법령 원문은 서버가 별도로 확인합니다. answer에는 법령의 내용, 시행일, 출처를 작성하지 마세요. '
+    '사용자가 저장된 분석도 함께 물었다면 필요한 내부 도구를 사용해 그 부분의 확인된 설명과 내부 인용만 반환하세요. '
+    '저장된 분석에 관한 질문이 없고 공식 법령 원문만 물었다면 내부 도구를 호출하지 말고 answer는 빈 문자열, citations는 빈 배열로 두세요.'
+)
+_EXTERNAL_ONLY_PLAN = {'intent': 'help', 'proposal': None, 'answer': '', 'citations': []}
+
+
+def _strip_law_sentences(answer):
+    """복합 질문의 내부 답변에서 법령 관련 문장만 문장 단위로 제거한다."""
+    kept_lines = []
+    for raw_line in answer.splitlines():
+        kept = []
+        start = 0
+        for match in _INTERNAL_SENTENCE_END.finditer(raw_line):
+            end = match.end()
+            piece = raw_line[start:end].strip()
+            if piece and not _LAW_ANSWER.search(piece):
+                kept.append(piece)
+            start = end
+        tail = raw_line[start:].strip()
+        if tail and not _LAW_ANSWER.search(tail):
+            kept.append(tail)
+        if kept:
+            kept_lines.append(' '.join(kept))
+    return '\n'.join(kept_lines)
 
 
 def _answer_with_web(internal, internal_citations, passages, fallback):
@@ -1128,6 +1158,8 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
         raise ValueError('max_tool_rounds는 0~6 범위여야 합니다.')
 
     prepared_context = _prepare_context(context)
+    legal_request = classify_official_law(message)
+    instructions = SYSTEM_PROMPT + (_LEGAL_PLANNER_INSTRUCTION if legal_request else '')
     input_items = build_user_input(message, prepared_context)
     tools = get_tool_schemas()
     usages = []
@@ -1136,7 +1168,7 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
 
     for round_idx in range(max_tool_rounds + 1):
         response = provider.generate(
-            instructions=SYSTEM_PROMPT,
+            instructions=instructions,
             input_items=input_items,
             response_schema=AGENT_TURN_OUTPUT_SCHEMA,
             schema_name='homecierge_agent_turn',
@@ -1159,10 +1191,25 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
         raw_parsed = response.get('parsed')
         break
 
-    if raw_parsed is None:
+    if raw_parsed is None and not legal_request:
         raise LLMBadResponseError('llm_tool_loop_exhausted', '도구 호출 한도 안에 최종 응답을 받지 못했습니다.')
 
     web_query = raw_parsed.get('externalQuery') if isinstance(raw_parsed, dict) else None
+    law_as_of = law_version = law_current_date = law_current_version = None
+    if legal_request:
+        web_query, law_as_of, law_version, law_current_date, law_current_version = legal_search_query(
+            legal_request, context,
+        )
+        # 원문 요청의 자체 법령 설명은 저장된 내부 근거로 검증할 수 없으므로 법령 문장만 제거한다.
+        if (not isinstance(raw_parsed, dict) or raw_parsed.get('intent') == 'help'
+                or not raw_parsed.get('citations') or not isinstance(raw_parsed.get('answer'), str)):
+            raw_parsed = _EXTERNAL_ONLY_PLAN
+        else:
+            cleaned_internal = _strip_law_sentences(raw_parsed['answer'])
+            if cleaned_internal:
+                raw_parsed = {**raw_parsed, 'answer': cleaned_internal}
+            else:
+                raw_parsed = _EXTERNAL_ONLY_PLAN
     needs_web = isinstance(web_query, str) and bool(web_query.strip())
     passed, normalized, validation = validate_turn_output(raw_parsed, prepared_context, allow_external_only=needs_web)
     if (not passed and needs_web and raw_parsed.get('proposal') is None
@@ -1171,13 +1218,18 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
         passed, normalized, validation = validate_turn_output(
             {**raw_parsed, 'answer': '저장된 분석에서는 해당 수치를 확인할 수 없습니다.', 'citations': []},
             prepared_context)
+    if not passed and legal_request:
+        passed, normalized, validation = validate_turn_output(_EXTERNAL_ONLY_PLAN, prepared_context, allow_external_only=True)
     if passed and needs_web:
         passages = []
         fallback = _NO_WEB_RESULT
         query = safe_public_web_query(web_query)
+        privacy_target = query
+        if privacy_target and legal_request and isinstance(law_version, dict) and isinstance(law_version.get('mst'), str):
+            privacy_target = privacy_target.replace(f'lsiSeq {law_version["mst"]}', 'lsiSeq')
         if _NO_WEB.search(message):
             fallback = '저장된 분석 자료에서 이 질문의 답을 확인할 수 없습니다.'
-        elif query is None or _PRIVATE_QUERY.search(query):
+        elif query is None or _PRIVATE_QUERY.search(privacy_target):
             fallback = '개인정보를 검색어에서 제외하기 위해, 확인할 공개 지역명이나 제도명을 알려 주세요.'
         else:
             try:
@@ -1185,9 +1237,29 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
                 usages.append(search['usage'])
                 passages = search['passages']
                 tool_trace.append({'name': 'search_public_web', 'ok': True})
+                if legal_request:
+                    passages, fallback = verified_law_passages(
+                        legal_request,
+                        passages,
+                        law_as_of,
+                        law_version,
+                        current_date=law_current_date,
+                        current_version=law_current_version,
+                    )
             except AgentLLMError:
-                fallback = _WEB_UNAVAILABLE
                 tool_trace.append({'name': 'search_public_web', 'ok': False})
+                if legal_request:
+                    passages, fallback = verified_law_passages(
+                        legal_request,
+                        [],
+                        law_as_of,
+                        law_version,
+                        current_date=law_current_date,
+                        current_version=law_current_version,
+                        search_failed=True,
+                    )
+                else:
+                    fallback = _WEB_UNAVAILABLE
         normalized['answer'], normalized['citations'] = _answer_with_web(
             normalized['answer'], normalized['citations'], passages, fallback)
     return {
