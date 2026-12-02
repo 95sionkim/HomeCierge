@@ -591,6 +591,12 @@ test('directory publication accepts complete historical scope above 1000 rows wi
     application: { start: '2020-03-09', end: '2020-03-10' }, inventoryComplete: false,
     sourceIds: ['applyhome_apt'], models: [],
   }));
+  const archiveModels = ['066.8113', '068.9883'].map((houseType, i) => ({
+    modelNo: i === 0 ? '01' : '02', houseType, supplyAreaM2: null, areaEvidence: [], rooms: [],
+  }));
+  const last = historical.notices.at(-1);
+  last.sourceIds.push('applyhome_apt_model');
+  last.models = archiveModels;
   const names = { '99990': '합성시', '99999': '합성시 가람구' };
   const put = (index) => db.query('select public.publish_notice_directory($1,$2)', [JSON.stringify(index), JSON.stringify(names)]);
   await as('service_role');
@@ -607,5 +613,6 @@ test('directory publication accepts complete historical scope above 1000 rows wi
   assert.equal(published.notices.length, 1002);
   assert.equal(published.publicationScope, 'all_available');
   assert.equal(published.publicationWindow.start, '2020-03-08');
+  assert.deepEqual(published.notices.find(row => row.noticeNo === last.noticeNo).models, archiveModels);
   assert.equal(await read(), null);
 });
