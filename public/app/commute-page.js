@@ -148,8 +148,9 @@ function routeCard(mode, r, demo) {
   const detail = mode === 'transit'
     ? `<div><dt>이용 수단</dt><dd>${kinds[r.kind]}</dd></div><div><dt>연결 도보</dt><dd>${r.walkMinutes === null ? '시간 미제공' : r.walkMinutes + '분'}${r.walkMeters === null ? '' : ' · ' + r.walkMeters.toLocaleString('ko-KR') + ' m'}</dd></div>`
     : `<div><dt>경로 조건</dt><dd>현재 출발 · 추천 경로</dd></div><div><dt>도로 거리</dt><dd>${value ? r.distanceMeters.toLocaleString('ko-KR') : ''} m</dd></div>`;
-  return `<article class="panel commute-mode"><header><h3>${name}</h3><span class="ref-meta">${demo ? '합성 예시' : `<a class="ref-link" href="${url}" target="_blank" rel="noopener noreferrer">${source} ${icon('external-link')}</a>`}</span></header>
-    ${value ? `<p class="commute-time"><b>${duration}</b> ${r.durationSeconds < 60 ? '초' : '분'}</p>
+  return `<article class="panel commute-mode keypage-route-card"><header><h3>${name}</h3><span class="ref-meta">${demo ? '합성 예시' : `<a class="ref-link" href="${url}" target="_blank" rel="noopener noreferrer">${source} ${icon('external-link')}</a>`}</span></header>
+    ${value ? `<div class="keypage-route-estimate"><p class="commute-time"><b>${duration}</b> ${r.durationSeconds < 60 ? '초' : '분'}</p>
+      <div class="keypage-route-art is-${mode}" aria-hidden="true"></div></div>
       <dl class="commute-facts">${detail}</dl>` : loading ? `<p class="commute-hold" role="status">${icon('loader-circle')}대중교통 경로를 조회 중입니다.</p>` : `<p class="commute-hold">${icon('circle-pause')}${esc(messages[r.status])}</p>`}
     <footer>${mode === 'transit' ? '도시내 추천 경로 · 출발 시각 미지정' : '승용차 · 조회 시점 교통 기준'}
     ${r.queriedAt ? `<br>조회 <time datetime="${esc(r.queriedAt)}">${esc(stamp.format(new Date(r.queriedAt)))} KST</time>` : ''}</footer></article>`;
@@ -158,7 +159,7 @@ function routeCard(mode, r, demo) {
 export function createCommutePage({ root, render }) {
   let ctx, previewRequest, preview, previewError, originEditing, originDraft, originEdited;
   let profileRequest, routeRequest, transitRequest, profile, profileError, saving, change, draft, result, error, message, edited;
-  let composingAddress, addressNeedsRender;
+  let composingAddress, addressNeedsRender, reversedFromAuto;
 
   function reset() {
     previewRequest?.abort();
@@ -168,7 +169,7 @@ export function createCommutePage({ root, render }) {
     ctx = previewRequest = preview = previewError = profileRequest = routeRequest = transitRequest = profile = profileError = change = result = error = null;
     originEditing = originEdited = saving = edited = false;
     composingAddress = null;
-    addressNeedsRender = false;
+    addressNeedsRender = reversedFromAuto = false;
     originDraft = draft = message = '';
   }
 
@@ -243,9 +244,24 @@ export function createCommutePage({ root, render }) {
       && (isManualOrigin() ? originDraft.trim() : preview.origin.address));
   }
 
-  function updateQueryButton(form) {
-    const button = form.querySelector('button[type="submit"]');
-    if (button) button.disabled = !canQuery();
+  function canReverse() {
+    return Boolean(!ctx?.guest && preview?.status === 'ready' && !saving && !change &&
+      !composingAddress?.isConnected && draft.trim() &&
+      (isManualOrigin() ? originDraft.trim() : preview.origin.address));
+  }
+
+  function clearRouteResult() {
+    routeRequest?.abort();
+    transitRequest?.abort();
+    routeRequest = transitRequest = result = error = null;
+    message = '';
+  }
+
+  function updateQueryButtons(form) {
+    const submit = form.querySelector('button[type="submit"]');
+    const reverse = form.querySelector('[data-commute="reverse"]');
+    if (submit) submit.disabled = !canQuery();
+    if (reverse) reverse.disabled = !canReverse();
   }
 
   async function fetchClientTransit(transitQuery) {
@@ -314,7 +330,7 @@ export function createCommutePage({ root, render }) {
         pendingTransitQuery = data.transitQuery;
       }
       // 좌표와 웹 키는 브라우저 대중교통 요청에만 쓰고 응답 상태 객체에 남기지 않는다.
-      result = { ...data, transitQuery: null };
+      result = { ...data, transitQuery: null, destinationLabel: destination };
     } catch (e) {
       if (routeRequest === c) error = e;
     } finally {
@@ -359,14 +375,14 @@ export function createCommutePage({ root, render }) {
 
   function renderOriginPoint(demo) {
     if (!demo && !preview) {
-      return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div><span class="commute-label">출발지</span><p class="commute-origin-loading">${icon('loader-circle')}공고 공급위치를 확인하고 있습니다.</p></div></div>`;
+      return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div><span class="commute-label">출발지(공고 기준)</span><p class="commute-origin-loading">${icon('loader-circle')}공고 공급위치를 확인하고 있습니다.</p></div></div>`;
     }
     const origin = preview.origin;
     const manual = isManualOrigin();
     if (!manual) {
       const showRaw = origin.noticeAddress && origin.noticeAddress !== origin.address;
       return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div>
-        <span class="commute-label">출발지</span>
+        <span class="commute-label">출발지(공고 기준)</span>
         <strong>${esc(origin.address)}</strong>
         <small>${demo ? '합성 공고 공급위치 기준' : '청약홈 공고 공급위치 기준'}</small>
         ${showRaw ? `<small class="commute-notice-raw">공고 공급위치 원문: ${esc(origin.noticeAddress)}</small>` : ''}
@@ -379,10 +395,10 @@ export function createCommutePage({ root, render }) {
         : '공고 공급위치의 대표 지번입니다. 단지 주소가 맞는지 확인하세요.')
       : null;
     return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div>
-      <label for="commute-origin">출발지 단지 주소</label>
+      <label for="commute-origin">출발지(직접 입력)</label>
       ${origin.noticeAddress ? `<p class="commute-notice-raw"><span class="commute-raw-label">공고 공급위치</span> ${esc(origin.noticeAddress)}</p>` : ''}
       ${origin.address === null && origin.reason ? `<p class="commute-origin-reason">${icon('circle-help')}<span>${esc(originReasons[origin.reason])}</span></p>` : ''}
-      <input id="commute-origin" name="origin" autocomplete="off" maxlength="200" placeholder="단지 주소(도로명과 건물번호 또는 지번)" required value="${esc(originDraft)}" ${saving || change ? 'readonly' : ''}>
+      <input id="commute-origin" name="origin" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(originDraft)}" ${saving || change ? 'readonly' : ''}>
       ${suggestionNote ? `<small class="commute-suggestion-note">${esc(suggestionNote)}</small>` : ''}
       <small>상세 동·호수는 생략하세요. 입력한 출발지 주소는 프로필이나 DB에 저장하지 않고 이번 조회에만 사용합니다.</small>
       ${origin.address !== null ? `<button class="text-action commute-inline-action" type="button" data-commute="use-auto-origin" ${routeRequest || saving || change ? 'disabled' : ''}>공고 자동 출발지 사용</button>` : ''}
@@ -392,7 +408,7 @@ export function createCommutePage({ root, render }) {
   function view() {
     if (!ctx) return '';
     const demo = ctx.guest;
-    const heading = `<section class="section-header ref-heading"><div><h1>출퇴근 경로</h1><p>${esc(ctx.name || '선택한 공고')}${demo ? ' · 합성 예시' : ''}</p></div></section>`;
+    const heading = `<section class="section-header ref-heading keypage-ref-heading"><div><h1>출퇴근</h1>${demo ? '<p>합성 예시</p>' : ''}</div></section>`;
     if (demo && !ctx.saved) {
       return heading + '<p class="ref-state" role="status">공고의 출발지 주소가 확인되면 경로를 조회할 수 있습니다.</p>';
     }
@@ -411,25 +427,27 @@ export function createCommutePage({ root, render }) {
     const resultBasis = demo
       ? '합성 공고 공급위치 기준'
       : result?.origin?.basis === 'user_input'
-        ? '입력한 단지 주소 기준'
+        ? '직접 입력한 출발지 기준'
         : '청약홈 공고 공급위치 기준';
-    return heading + `<form id="commute-query" class="panel commute-form">
-      ${renderOriginPoint(demo)}
+    return heading + `<form id="commute-query" class="panel commute-form keypage-commute-form">
+      <div class="keypage-route-fields${demo ? '' : ' with-reverse'}">${renderOriginPoint(demo)}
       <div class="commute-point"><span aria-hidden="true" class="route-dot end"></span><div><label for="commute-destination">목적지 주소</label>
       <input id="commute-destination" name="destination" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(draft)}" ${demo || saving || change ? 'readonly' : ''}>
-      ${!demo && saved && draft === saved ? '<small>공유 프로필에 저장한 목적지를 불러왔습니다.</small>' : ''}
-      <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요. 서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회하며, 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.'}</small></div></div>
+      ${!demo && saved && draft === saved ? '<small>청약 프로필에서 목적지를 불러왔습니다.</small>' : ''}
+      <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요.'}</small></div></div>
+      ${demo ? '' : `<button type="button" class="action secondary compact keypage-route-reverse" data-commute="reverse" aria-label="출발지와 목적지 바꾸기" ${canReverse() ? '' : 'disabled'}><span aria-hidden="true">↕</span></button>`}</div>
       <div class="commute-actions"><button class="action primary" type="submit" ${canQuery() ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
       ${!demo && profile && !change ? '<button class="text-action" type="button" data-commute="review">공유 목적지로 저장</button>' : ''}
       ${!demo && saved && !change ? '<button class="text-action" type="button" data-commute="clear">공유 목적지 해제</button>' : ''}
       ${profileError && !profileRequest ? '<button class="text-action" type="button" data-commute="reload">공유 목적지 다시 읽기</button>' : ''}</div>
       ${profileError ? '<p class="ref-meta">저장한 목적지를 불러오지 못했습니다. 이번 조회에 쓸 주소를 입력할 수 있습니다.</p>' : ''}
+      ${!demo ? '<details class="commute-provider-info"><summary>경로 조회에 쓰이는 정보</summary><p>서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회합니다. 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.</p></details>' : ''}
       ${!demo && result?.status !== 'ready' ? '<small class="ref-meta">대중교통 · <a class="ref-link" href="https://lab.odsay.com/" target="_blank" rel="noopener noreferrer">powered by www.ODsay.com</a></small>' : ''}</form>
       ${change ? `<section class="panel commute-confirm" aria-labelledby="confirm-destination"><h2 id="confirm-destination" tabindex="-1">공유 목적지 변경 확인</h2><p>다른 분석에서 불러올 목적지가 바뀝니다.</p><dl class="commute-facts"><div><dt>현재</dt><dd>${esc(saved || '미설정')}</dd></div><div><dt>변경 후</dt><dd>${esc(change.value || '미설정')}</dd></div></dl>
         <div class="commute-actions"><button class="action primary compact" data-commute="apply" ${saving ? 'disabled' : ''}>확인하고 반영</button><button class="action secondary compact" data-commute="cancel" ${saving ? 'disabled' : ''}>취소</button></div></section>` : ''}
       <p class="commute-feedback" role="status">${esc(message || (error ? errorText(error) : ''))}</p>${summary}
       ${result?.status === 'ready' ? `<section aria-label="수단별 경로 결과" class="commute-results-wrap">
-        <div class="commute-result-origin"><span class="commute-label">출발지</span><strong>${esc(resultAddress)}</strong><span class="ref-meta">${esc(resultBasis)}</span></div>
+        <div class="commute-result-origin"><span class="commute-label">경로</span><strong>${esc(resultAddress)} ${icon('arrow-right')} ${esc(result.destinationLabel)}</strong><span class="ref-meta">${esc(resultBasis)}</span></div>
         <div class="commute-results">${routeCard('transit', result.transit, demo)}${routeCard('driving', result.driving, demo)}</div>
       </section>` : ''}`;
   }
@@ -455,12 +473,9 @@ export function createCommutePage({ root, render }) {
       const saved = profile?.commute_destination;
       const hintChanged = destination && saved && (previous === saved) !== (value === saved);
       addressNeedsRender ||= Boolean(result || routeRequest || transitRequest || error || message || hintChanged);
-      routeRequest?.abort();
-      transitRequest?.abort();
-      routeRequest = transitRequest = result = error = null;
-      message = '';
+      clearRouteResult();
     }
-    updateQueryButton(field.form);
+    updateQueryButtons(field.form);
     if (addressNeedsRender && !composingAddress?.isConnected) {
       addressNeedsRender = false;
       render();
@@ -507,23 +522,33 @@ export function createCommutePage({ root, render }) {
       if (!profileRequest) void loadProfile();
       return;
     }
+    if (action === 'reverse' && canReverse()) {
+      const manual = isManualOrigin();
+      const currentOrigin = manual ? originDraft.trim() : preview.origin.address;
+      const currentDestination = draft.trim();
+      const useAuto = reversedFromAuto && currentDestination === preview.origin.address;
+      reversedFromAuto = !manual;
+      originEditing = originEdited = !useAuto;
+      originDraft = currentDestination;
+      draft = currentOrigin;
+      edited = true;
+      clearRouteResult();
+      render();
+      root.querySelector('[data-commute="reverse"]')?.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'edit-origin' && preview?.status === 'ready') {
       originEditing = true;
       if (!originEdited) originDraft = preview.origin.address ?? '';
-      routeRequest?.abort();
-      transitRequest?.abort();
-      routeRequest = transitRequest = result = error = null;
-      message = '';
+      reversedFromAuto = false;
+      clearRouteResult();
       render();
       document.querySelector('#commute-origin')?.focus();
       return;
     }
     if (action === 'use-auto-origin' && preview?.status === 'ready' && preview.origin.address !== null) {
-      originEditing = false;
-      routeRequest?.abort();
-      transitRequest?.abort();
-      routeRequest = transitRequest = result = error = null;
-      message = '';
+      originEditing = reversedFromAuto = false;
+      clearRouteResult();
       render();
       return;
     }

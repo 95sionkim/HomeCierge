@@ -279,7 +279,7 @@ for (const width of [1440, 390]) {
       await page.goto(`${origin}/#search`);
       await page
         .locator('#search-profile-status')
-        .getByText(/승인된 공유 프로필 v3 조건을 채웠습니다.*대기 중인 변경안 1건은 승인 전까지 반영하지 않습니다/)
+        .getByText(/승인된 청약 프로필 v3 조건을 채웠습니다.*대기 중인 변경안 1건은 승인 전까지 반영하지 않습니다/)
         .waitFor();
       await page.getByRole('button', { name: '서울특별시 광진구 제외' }).waitFor();
 
@@ -381,12 +381,12 @@ test('authenticated #search restores approved budget/area/month independently du
     });
     await page.goto(`${origin}/#search`);
     await page.getByRole('heading', { name: '지역 목록을 불러올 수 없습니다' }).waitFor();
-    await page.locator('#search-profile-status').getByText('저장된 공유 프로필을 확인하고 있습니다.').waitFor();
+    await page.locator('#search-profile-status').getByText('저장된 청약 프로필을 확인하고 있습니다.').waitFor();
     await page.evaluate(() => window.__mockAuth.releaseProfileRead(0));
 
     await page
       .locator('#search-profile-status')
-      .getByText(/승인된 공유 프로필 v5의 예산·면적·입주 조건을 복원했습니다/)
+      .getByText(/승인된 청약 프로필 v5의 예산·면적·입주 조건을 복원했습니다/)
       .waitFor();
     await page.locator('.hold-note').getByText(/지역 목록을 불러올 수 없어 저장된 희망 지역\(11215\)/).waitFor();
     assert.equal(await page.locator('#criteria-budget').inputValue(), '750,000,000');
@@ -402,7 +402,7 @@ test('authenticated #search restores approved budget/area/month independently du
     // 2) 지역 장애 상태에서 프로필이 늦게 도착하기 전에 사용자가 예산을 수정하면 수정값을 보존한다.
     await page.evaluate(() => window.__mockAuth.delayNextProfileRead());
     await page.getByRole('button', { name: '다시 조회' }).click();
-    await page.locator('#search-profile-status').getByText('저장된 공유 프로필을 확인하고 있습니다.').waitFor();
+    await page.locator('#search-profile-status').getByText('저장된 청약 프로필을 확인하고 있습니다.').waitFor();
     await page.locator('#criteria-budget').fill('620,000,000');
     await page.evaluate(() => window.__mockAuth.releaseProfileRead(1));
     await page.waitForFunction(() => window.__profileCalls.at(-1)?.settled === true);
@@ -425,7 +425,7 @@ test('authenticated #search restores approved budget/area/month independently du
     regionsFail = false;
     await page.getByRole('button', { name: '다시 조회' }).click();
     await page.getByRole('button', { name: '서울특별시 광진구 제외' }).waitFor();
-    await page.locator('#search-profile-status').getByText(/승인된 공유 프로필 v5 조건을 채웠습니다/).waitFor();
+    await page.locator('#search-profile-status').getByText(/승인된 청약 프로필 v5 조건을 채웠습니다/).waitFor();
     assert.equal(await page.locator('#criteria-budget').inputValue(), '750,000,000');
     assert.equal(await page.getByRole('button', { name: '이 조건으로 검색' }).isDisabled(), false);
     assert.equal(searchCalls, 0);
@@ -612,7 +612,7 @@ test('async profile load never overwrites forward edits, nor leaks across switch
       window.__mockAuth.delayNextProfileRead();
     });
     await page.goto(`${origin}/#search`);
-    await page.locator('#search-profile-status').getByText('저장된 공유 프로필을 확인하고 있습니다.').waitFor();
+    await page.locator('#search-profile-status').getByText('저장된 청약 프로필을 확인하고 있습니다.').waitFor();
     await page.locator('#criteria-budget').fill('650,000,000');
     await page.evaluate(() => window.__mockAuth.releaseProfileRead(0));
     await page.waitForFunction(() => window.__profileCalls[0]?.settled === true);
@@ -622,7 +622,7 @@ test('async profile load never overwrites forward edits, nor leaks across switch
     // 2) #search 재진입 시 사용자 A의 프로필을 정상 채운다.
     await page.goto(`${origin}/#notices`);
     await page.goto(`${origin}/#search`);
-    await page.locator('#search-profile-status').getByText(/승인된 공유 프로필 v2/).waitFor();
+    await page.locator('#search-profile-status').getByText(/승인된 청약 프로필 v2/).waitFor();
     await page.getByRole('button', { name: '서울특별시 광진구 제외' }).waitFor();
     assert.equal(await page.locator('#criteria-budget').inputValue(), '700,000,000');
     assert.deepEqual(
@@ -632,7 +632,7 @@ test('async profile load never overwrites forward edits, nor leaks across switch
 
     // 3) 계정 전환 (A -> B): A의 조건은 즉시 사라지고 B의 조건만 채워진다.
     await page.evaluate((nextUser) => window.__mockAuth.switchUser(nextUser), userB);
-    await page.locator('#search-profile-status').getByText(/승인된 공유 프로필 v4/).waitFor();
+    await page.locator('#search-profile-status').getByText(/승인된 청약 프로필 v4/).waitFor();
     await page.getByRole('button', { name: '서울특별시 성동구 제외' }).waitFor();
     assert.equal(await page.locator('#criteria-budget').inputValue(), '500,000,000');
     assert.deepEqual(
@@ -649,7 +649,7 @@ test('async profile load never overwrites forward edits, nor leaks across switch
 
     // 5) 재로그인 (userA): 최신 승인 프로필을 다시 채우고 자동 검색하지 않는다.
     await page.evaluate((sameUser) => window.__mockAuth.switchUser(sameUser), userA);
-    await page.locator('#search-profile-status').getByText(/승인된 공유 프로필 v2/).waitFor();
+    await page.locator('#search-profile-status').getByText(/승인된 청약 프로필 v2/).waitFor();
     await page.getByRole('button', { name: '서울특별시 광진구 제외' }).waitFor();
     assert.equal(await page.locator('#criteria-budget').inputValue(), '700,000,000');
 
@@ -659,7 +659,7 @@ test('async profile load never overwrites forward edits, nor leaks across switch
     }, userA.id);
     await page.goto(`${origin}/#notices`);
     await page.goto(`${origin}/#search`);
-    await page.locator('#search-profile-status').getByText(/저장된 공유 프로필을 불러오지 못했습니다/).waitFor();
+    await page.locator('#search-profile-status').getByText(/저장된 청약 프로필을 불러오지 못했습니다/).waitFor();
     await page.locator('#criteria-region').fill('11215');
     await page.locator('#criteria-budget').fill('600,000,000');
     await page.getByRole('button', { name: '이 조건으로 검색' }).click();
@@ -696,7 +696,7 @@ test('comparison chat separates explicit shared profile requests for guests and 
 
     const card = page.locator('[data-profile-guest]').last();
     await card.getByText('로그인 필요 · 저장 안 함', { exact: true }).waitFor();
-    await card.getByRole('button', { name: '로그인하고 공유 프로필 열기' }).click();
+    await card.getByRole('button', { name: '로그인하고 청약 프로필 열기' }).click();
     await page.locator('dialog[open] #auth-email').waitFor();
     await page.keyboard.press('Escape');
 
@@ -766,7 +766,7 @@ test('comparison chat separates explicit shared profile requests for guests and 
     const page = await authCtx.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(`${origin}/#run/${aid}/${rid}`);
-    await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+    await page.getByRole('heading', { name: '청약이에게 물어보기' }).waitFor();
 
     const input = page.locator('#conversation-input');
     // 명확한 예산 변경안은 O-3 대화상자로 분기하며 기존 비교 엔드포인트에 POST하지 않는다.
@@ -774,7 +774,7 @@ test('comparison chat separates explicit shared profile requests for guests and 
     await input.press('Enter');
     const reviewDialog = page.locator('dialog[open] [data-profile-review-dialog]');
     await reviewDialog.waitFor();
-    await reviewDialog.getByRole('button', { name: '공유 프로필에 반영' }).waitFor();
+    await reviewDialog.getByRole('button', { name: '청약 프로필에 반영' }).waitFor();
     assert.deepEqual(postedToComparison, []);
     await page.keyboard.press('Escape');
 
@@ -806,7 +806,7 @@ test('comparison chat separates explicit shared profile requests for guests and 
 
     // 다시 분석 화면에서 보유 현금 요청도 비교 엔드포인트로 보내지 않고 #profile 초안으로 분기한다.
     await page.goto(`${origin}/#run/${aid}/${rid}`);
-    await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+    await page.getByRole('heading', { name: '청약이에게 물어보기' }).waitFor();
     await page.locator('#conversation-input').fill('공유 프로필의 보유 현금을 3억으로 바꿔줘');
     await page.locator('#conversation-input').press('Enter');
     await page.waitForFunction(() => location.hash === '#profile');

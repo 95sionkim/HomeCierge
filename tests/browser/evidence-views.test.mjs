@@ -83,6 +83,7 @@ for (const width of [1440, 390]) {
       assert.equal(await scopePanel.getAttribute('data-scope-level'), 'priority');
       await scopePanel.locator('.hc-scope-dong').getByText('가람동', { exact: true }).waitFor();
       assert.equal(await scopePanel.locator('.scope-expansion-notice, .scope-hold-notice').count(), 0);
+      await scopePanel.locator('.keypage-scope-method > summary').click();
       await scopePanel.locator('.scope-breakdown summary').click();
       await scopePanel.locator('.scope-breakdown').getByText('해제 거래 제외').waitFor();
       await scopePanel.locator('.scope-breakdown').getByText('계약 기간 밖 제외').waitFor();
@@ -90,6 +91,13 @@ for (const width of [1440, 390]) {
 
       // O-4: 비교표에서 합성 비교 A 열기 -> 식별 근거, 미제공 배지, 평형 기준·참고 공급면적, 포함/해제/기간밖 거래 확인
       const rowTrigger = page.locator('.comparison-table button[data-open-complex="comparison-a"]').first();
+      const stats = page.getByRole('region', { name: '아파트 매매 단지별 통계' });
+      assert.equal(await stats.locator('.notice-price-row').count(), 0);
+      await stats.locator('.market-row-toggle summary').first().click();
+      const visibleTrades = stats.locator('.market-trade-detail:visible');
+      assert.deepEqual(await visibleTrades.locator('thead th').allTextContents(), ['계약일', '층', '금액']);
+      await visibleTrades.getByText('2026.10.20', { exact: true }).waitFor();
+      await stats.locator('.market-row-toggle summary').first().click();
       await rowTrigger.click();
       const sheet = page.locator('#evidence-sheet');
       await sheet.locator('#sheet-title').getByText('합성 비교 A', { exact: true }).waitFor();
@@ -99,13 +107,14 @@ for (const width of [1440, 390]) {
       await sheet.getByText('84㎡형(전용면적 정수부)', { exact: true }).waitFor();
       await sheet.getByText('112.50㎡').first().waitFor();
       await sheet.getByText('2026.10.20', { exact: true }).waitFor();
+      await sheet.locator('[data-trade-filter="cancelled"]').click();
       await sheet.locator('del.cancelled-amount').getByText('51,500').waitFor();
       await sheet.getByText('해제 · 통계 제외', { exact: true }).waitFor();
+      await sheet.locator('[data-trade-filter="excluded"]').click();
       await sheet.getByText('계약 기간 밖 제외', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 
       // 거래 목록 필터 전환 (제외만 -> 포함만 -> 전체)
-      await sheet.locator('[data-trade-filter="excluded"]').click();
       assert.equal(await sheet.locator('.sheet-trade-table tbody tr').count(), 2);
       await sheet.locator('[data-trade-filter="included"]').click();
       assert.equal(await sheet.locator('.sheet-trade-table tbody tr').count(), 1);
@@ -117,7 +126,12 @@ for (const width of [1440, 390]) {
       assert.equal(await sheet.evaluate((el) => el.open), false);
       assert.equal(await rowTrigger.evaluate((el) => el === document.activeElement), true);
 
+      // 공고 가격의 단일 원문 진입을 제공하면서 행별 근거를 유지한다.
+      await page.getByRole('button', { name: '공고 원문', exact: true }).click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 공고 가격').waitFor();
+      await page.keyboard.press('Escape');
       // O-5: 분양가 SourceChip 클릭 -> 문서·판본·쪽·점검 상태 + 항목 전환(공급면적)
+      await page.locator('[data-price-expand]').first().click();
       const saleChip = page.locator('button[data-open-evidence="room:0:salePrice"]');
       await saleChip.click();
       await sheet.locator('#sheet-title').getByText('원문 근거 · 101동 101호 분양가').waitFor();
@@ -164,6 +178,7 @@ for (const width of [1440, 390]) {
       await sheet.getByText('대표값을 임의로 고르지 않습니다').waitFor();
       await sheet.getByText('합성누리로 120', { exact: true }).waitFor();
       await sheet.getByText('A99000001', { exact: true }).first().waitFor();
+      await sheet.locator('[data-trade-filter="other-area"]').click();
       await sheet.getByText('다른 평형 제외', { exact: true }).waitFor();
       await sheet.getByText('전용 104.20㎡').waitFor();
       await page.keyboard.press('Escape');
@@ -189,6 +204,7 @@ for (const width of [1440, 390]) {
       assert.equal(await scopePanel.getAttribute('data-scope-level'), 'held');
       await scopePanel.locator('.scope-hold-notice').getByText('정상 0개 아님 · 확대 보류', { exact: true }).waitFor();
       assert.equal(await scopePanel.locator('.scope-expansion-notice').count(), 0);
+      await scopePanel.locator('.keypage-scope-method > summary').click();
       await scopePanel.locator('[data-kind-verdict="sale"]').getByText('확인 보류', { exact: true }).waitFor();
       await scopePanel.locator('[data-kind-verdict="presale_right"]').getByText('정상 0건', { exact: true }).waitFor();
       await scopePanel.locator('[data-kind-verdict="occupancy_right"]').getByText('조회 실패', { exact: true }).waitFor();

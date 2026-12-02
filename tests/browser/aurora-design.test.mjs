@@ -1,5 +1,4 @@
-// Aurora 디자인 적용(2026-11-30)을 실제 네트워크·계정 없이 합성 자료로 검사한다.
-// 채팅 홈 v1.0 구성, 분석 화면 v1.1(단계 표시·선택 요약·검토 탭·탭 머리·다음 행동), 캐릭터 상태, 모션 감소, 키보드 초점.
+// 12월 2일 승인된 홈·분석 레이아웃, 키보드 초점, 캐릭터와 모션 감소를 합성 자료로 검사한다.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
@@ -65,7 +64,7 @@ async function assertMascots(page) {
 }
 
 for (const width of [1440, 390]) {
-  test(`chat home at ${width}px follows the v1.0 layout and the condition example fills the composer without sending`, async () => {
+  test(`chat home at ${width}px shows the three home sections and the condition example fills the composer without sending`, async () => {
     const { context, apiCalls } = await guestContext({ viewport: { width, height: 900 } });
     try {
       const page = await context.newPage();
@@ -73,19 +72,15 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (error) => errors.push(error.message));
       await page.goto(origin + '/#home');
       const hero = page.locator('.home-hero');
-      await hero.getByRole('heading', { level: 1, name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
-      assert.equal(await hero.locator('h1 .gradient-text').innerText(), '맞는 공고를 근거와 함께 찾아요.');
-      assert.equal(await hero.locator('.home-chip').innerText(), '대화로 찾는 나의 첫 집');
+      await hero.getByRole('heading', { level: 1, name: '나에게 맞는 청약, 청약이와 찾아요.' }).waitFor();
+      assert.equal(await hero.locator('h1 .gradient-text').innerText(), '청약이와 찾아요.');
       assert.equal(await hero.locator('img.mascot[data-mascot="welcome"]').getAttribute('width'), '128');
-      // 안내 칩 → 캐릭터 → 제목 → 설명 → 입력창 순서.
-      const order = await hero.evaluate((section) => ['.home-chip', '.home-visual', 'h1', '.home-lead', '#chat-home-form']
-        .map((selector) => section.querySelector(selector).getBoundingClientRect().top));
+      assert.deepEqual(await hero.locator('.orbit-label').allInnerTexts(), ['청약 공고', '가격 비교', '자금 계획']);
+      const order = await hero.evaluate(section => ['.home-visual', 'h1', '.home-lead', '#chat-home-form']
+        .map(selector => section.querySelector(selector).getBoundingClientRect().top));
       assert.deepEqual([...order].sort((a, b) => a - b), order);
-      assert.equal(await page.locator('.home-prompts .chat-start-card').count(), 3);
-      assert.deepEqual((await page.locator('.home-flow li').allInnerTexts()).map((s) => s.replace(/\s+/g, ' ')), ['01 질문을 조건으로', '02 조건에 맞는 공고로', '03 근거 있는 검토로']);
-      // 합성 화면 안내 문구는 실제 앱에 쓰지 않는다. 합성 예시 채팅은 계속 '합성 자료'로 표시한다.
-      assert.equal(await page.getByText('합성 화면 시안').count(), 0);
-      await page.locator('.chat-eyebrow').getByText('합성 자료', { exact: true }).waitFor();
+      assert.deepEqual(await page.locator('.home-redesign h2').allInnerTexts(), ['이어서 살펴보기', '내 조건에 맞는 공고', '다른 방법으로 찾기']);
+      assert.equal(await page.locator('.home-resume-list li, .home-notice-card').count(), 0);
 
       await page.locator('[data-home-prompt="conditions"]').click();
       const input = page.locator('#chat-home-input');
@@ -128,7 +123,7 @@ test('the root opens chat home, with notices available in the menu and no separa
 });
 
 for (const width of [1440, 390]) {
-  test(`analysis at ${width}px shows the journey, ordered review tabs, tab guide and accessible conversation`, async () => {
+  test(`analysis at ${width}px shows selected home, five review tabs, keyboard navigation and accessible questions`, async () => {
     const { context, apiCalls } = await guestContext({ viewport: { width, height: 900 } });
     try {
       const page = await context.newPage();
@@ -137,32 +132,26 @@ for (const width of [1440, 390]) {
       await page.goto(origin + '/#sample/saved');
       await page.locator('[data-result-status]').waitFor();
 
-      const journey = page.locator('.analysis-journey');
-      assert.equal(await journey.locator('li').count(), 4);
-      assert.equal((await journey.locator('li[aria-current="step"]').innerText()).replace(/\s+/g, ''), '03가격·생활확인');
-      assert.equal(await journey.locator('li.done').count(), 2);
-
-      // Q-53: 주거전용면적 평형을 먼저, 공급면적은 부가 정보. 확인 호실 소계는 분양가 + 필수 옵션 기준.
       const summary = page.getByRole('region', { name: '선택한 집' });
       await summary.getByText('합성 가람 아파트', { exact: true }).waitFor();
-      const summaryText = await summary.innerText();
-      assert.match(summaryText, /84㎡형 · 전용 84\.0000㎡/);
-      assert.match(summaryText, /확인 호실 소계 7억 1,000만 원/);
-      assert.doesNotMatch(summaryText, /±5%|최근접/);
-      if (width === 1440) assert.match(summaryText, /공급 112\.40㎡ \(부가 정보\)/);
-      else assert.equal(await summary.locator('.selection-supply').isVisible(), false);
-      assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
+      assert.match(await summary.innerText(), /84㎡형 · 전용 84\.0000㎡/);
+      if (width === 1440) assert.match(await summary.innerText(), /공급 112\.40㎡/);
+      assert.equal(await summary.getByRole('link', { name: '다른 공고 보기' }).getAttribute('href'), '#notices');
+      const details = page.locator('#condition-details');
+      const conditions = page.locator('[data-action="toggle-condition-details"]');
+      assert.equal(await conditions.getAttribute('aria-expanded'), 'false');
+      await conditions.click();
+      await details.getByText('공고 번호', { exact: true }).waitFor();
+      await conditions.click();
+      assert.equal(await details.isVisible(), false);
 
       const tabs = page.locator('.analysis-tabs a');
       assert.deepEqual(await tabs.allInnerTexts(), ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);
       assert.equal(await page.locator('.analysis-tabs a[aria-current="page"]').innerText(), '가격 비교');
 
-      const guide = page.locator('.tab-guide[data-guide="comparison"]');
-      assert.equal(await guide.locator('.tab-guide-question').innerText(), '선택한 집의 가격을 근거와 함께 볼게요.');
-      assert.equal(await guide.locator('img.mascot').getAttribute('data-mascot'), 'complete');
-
-      assert.equal(await page.locator('.next-step').count(), 0);
-      assert.equal(await page.locator('.comparison-stage .conversation-panel').count(), 0);
+      await page.getByRole('heading', { name: '가격 비교', exact: true }).waitFor();
+      await page.locator('.result-heading').getByText('비교 검산 완료').waitFor();
+      await page.getByRole('heading', { name: /별 공고 가격/ }).waitFor();
       if (width === 1440) {
         const [chatRight, resultsLeft] = await page.evaluate(() => [
           document.querySelector('.analysis-chat').getBoundingClientRect().right,
@@ -170,10 +159,10 @@ for (const width of [1440, 390]) {
         ]);
         assert.ok(chatRight < resultsLeft);
       } else {
-        const toggle = page.getByRole('button', { name: '비교 대화', exact: true });
+        const toggle = page.getByRole('button', { name: '청약이에게 물어보기', exact: true });
         assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
         await toggle.click();
-        await page.getByRole('heading', { name: '비교 대화', exact: true }).waitFor();
+        await page.getByRole('heading', { name: '청약이에게 물어보기', exact: true }).waitFor();
         await toggle.click();
       }
 
@@ -184,15 +173,10 @@ for (const width of [1440, 390]) {
       await fundingTab.press('Enter');
       await page.locator('.fund-total').waitFor();
       assert.equal(await page.locator('.analysis-tabs a[aria-current="page"]').innerText(), '내 자금');
-      await page.locator('.tab-guide[data-guide="funding"]').waitFor();
-      assert.equal(await page.locator('.next-step').count(), 0);
-
-      // 보고서 탭은 04 검토 정리 단계이며 다음 행동이 없다.
+      await page.getByRole('button', { name: /자금 관리/ }).waitFor();
       await page.getByRole('link', { name: '보고서', exact: true }).click();
       await page.locator('.report-document').waitFor();
-      assert.equal((await journey.locator('li[aria-current="step"]').innerText()).replace(/\s+/g, ''), '04검토정리');
-      assert.equal(await page.locator('.next-step').count(), 0);
-      assert.equal(await page.locator('.tab-guide[data-guide="report"] img.mascot').getAttribute('data-mascot'), 'complete');
+      assert.equal(await page.locator('.analysis-tabs a[aria-current="page"]').innerText(), '보고서');
 
       await assertMascots(page);
       assert.equal(await noOverflow(page), true);
@@ -204,16 +188,14 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('a held comparison guide uses the needs-check character with the held wording, not a verdict', async () => {
+test('a held comparison keeps the confirmed notice prices and discloses unresolved market evidence', async () => {
   const { context } = await guestContext({ viewport: { width: 1440, height: 900 } });
   try {
     const page = await context.newPage();
     await page.goto(origin + '/#sample/held');
-    const guide = page.locator('.tab-guide[data-guide="comparison"]');
-    await guide.waitFor();
-    assert.equal(await guide.locator('img.mascot').getAttribute('data-mascot'), 'needs-check');
-    assert.match(await guide.locator('.tab-guide-detail').innerText(), /공고 가격은 확인했어요.*주변 실거래/);
     await page.getByRole('heading', { name: '주변 실거래 비교를 일부 보류했습니다' }).waitFor();
+    await page.getByRole('heading', { name: /별 공고 가격/ }).waitFor();
+    await page.locator('.hold-panel').getByRole('heading', { name: '확인하지 못한 항목' }).waitFor();
   } finally {
     await context.close();
   }

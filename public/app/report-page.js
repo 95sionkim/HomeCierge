@@ -1170,7 +1170,7 @@ export function createReportPage({ root, render, announce = () => {}, user, navi
 
         <ul class="report-save-facts">
           <li>${icon('circle-check')}<span>보고서는 자동으로 생성되거나 내보내지지 않으며, 위 버튼을 누를 때만 저장합니다.</span></li>
-          <li>${icon('shield-check')}<span>공유 프로필 변경이나 실시간 뉴스·경로 조회가 저장한 보고서를 자동으로 덮어쓰지 않습니다.</span></li>
+          <li>${icon('shield-check')}<span>청약 프로필 변경이나 실시간 뉴스·경로 조회가 저장한 보고서를 자동으로 덮어쓰지 않습니다.</span></li>
           <li>${icon('eye-off')}<span>출처 이용 조건상 PDF 제외 섹션은 저장 보고서 화면에서만 표시합니다.</span></li>
         </ul>
 

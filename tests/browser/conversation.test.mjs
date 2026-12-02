@@ -309,7 +309,7 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (err) => errors.push(err.message));
 
       await page.goto(`${origin}/#run/${aid}/${rid1}`);
-      const toggle = page.getByRole('button', { name: '비교 대화', exact: true });
+      const toggle = page.getByRole('button', { name: '청약이에게 물어보기', exact: true });
       const input = page.locator('#conversation-input');
       if (width === 390) {
         await toggle.waitFor();
@@ -319,7 +319,7 @@ for (const width of [1440, 390]) {
         await toggle.press('Enter');
         assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
       }
-      await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+      await page.getByRole('heading', { name: '청약이에게 물어보기' }).waitFor();
       await page.getByText('이전 대화가 더 있습니다. 이 실행의 최근 대화를 표시합니다.').waitFor();
       await page.getByText('기존 질문입니다', { exact: true }).waitFor();
 
@@ -332,12 +332,12 @@ for (const width of [1440, 390]) {
         const chatBox = await chat.boundingBox();
         assert.ok(chatBox.x + chatBox.width < resultBox.x && Math.abs(chatBox.y - resultBox.y) <= 1);
         assert.equal(await chat.evaluate(el => getComputedStyle(el).position), 'sticky');
-        await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
-        assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'true');
+        await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+        assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'false');
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.setViewportSize({ width: 1280, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+        await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
         const stage1280 = await results.boundingBox();
         const conv1280 = await chat.boundingBox();
         assert.ok(conv1280.x + conv1280.width < stage1280.x);
@@ -371,8 +371,9 @@ for (const width of [1440, 390]) {
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
-      // 예시 버튼 클릭은 자동 전송하지 않고 입력란만 채우고 포커스를 둔다.
-      await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
+      // 기존 대화에는 처음 방문용 예시가 나타나지 않는다. 직접 입력은 전송 전 초안이다.
+      assert.equal(await page.locator('#conversation-examples').count(), 0);
+      await input.fill('왜 이 거래만 포함됐어?');
       assert.equal(await input.inputValue(), '왜 이 거래만 포함됐어?');
       assert.equal(await input.evaluate((el) => el === document.activeElement), true);
       assert.equal(postedMessages.length, 0);
@@ -407,10 +408,10 @@ for (const width of [1440, 390]) {
       await input.press('Enter');
       await page.getByText('안전한 답변 <img src=x onerror="window.__xss=1"><script>window.__xss=2</script>', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.__xss ?? null), null);
-      assert.equal(await page.locator('.conv-thread img, .conv-thread script').count(), 0);
+      assert.equal(await page.locator('.conv-thread img:not(.mascot), .conv-thread script').count(), 0);
 
       // 제안 거절 (reject): 새 실행을 시작하지 않고 기존 조건 유지.
-      await page.getByRole('button', { name: '최근 6개월로 다시 비교해줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('최근 6개월로 다시 비교해줘');
       await page.getByRole('button', { name: '보내기' }).click();
       const rejectCard = page.locator('.conv-approve').last();
       await rejectCard.getByText('이번 분석에만 적용', { exact: true }).waitFor();
@@ -420,7 +421,7 @@ for (const width of [1440, 390]) {
       assert.ok(page.url().endsWith(`#run/${aid}/${rid1}`));
 
       // 제안 취소 (cancel): 새 실행을 시작하지 않고 기존 조건 유지.
-      await page.getByRole('button', { name: '2026-10-12부터 2026-10-25까지로 바꿔줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('2026-10-12부터 2026-10-25까지로 바꿔줘');
       await input.press('Enter');
       const cancelCard = page.locator('.conv-approve').last();
       await cancelCard.getByRole('button', { name: '취소', exact: true }).click();
@@ -428,7 +429,7 @@ for (const width of [1440, 390]) {
       assert.ok(page.url().endsWith(`#run/${aid}/${rid1}`));
 
       // 명시적 승인 (approve): 새 실행 #run/{aid}/{rid2}로 이동해 queued -> running -> finished 추적 + 원래 실행 링크 유지.
-      await page.getByRole('button', { name: '2026-10-12부터 2026-10-25까지로 바꿔줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('2026-10-12부터 2026-10-25까지로 바꿔줘');
       await input.press('Enter');
       const approveCard = page.locator('.conv-approve').last();
       await approveCard.getByRole('button', { name: '이 조건으로 다시 비교' }).click();
@@ -436,7 +437,8 @@ for (const width of [1440, 390]) {
       await page.locator('[data-run-status="queued"]').waitFor();
       await page.getByRole('link', { name: '이전 결과와 대화 보기' }).waitFor();
 
-      // 상태 새로고침으로 running -> finished 전환 확인 (기존 경로 유지).
+      // 실행 정보를 펼치면 새로고침과 공고·모델 근거를 다룰 수 있다.
+      await page.locator('.journey-run-info summary').click();
       await page.getByRole('button', { name: '상태 새로고침' }).click();
       await page.locator('[data-run-status="running"]').waitFor();
       await page.getByRole('button', { name: '상태 새로고침' }).click();
@@ -592,7 +594,7 @@ test('errors, 409 conflict, retry with same client UUID, restore on reload/relog
     const page = await ctx.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(`${origin}/#run/${aidA}/${ridA}`);
-    await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+    await page.getByRole('heading', { name: '청약이에게 물어보기' }).waitFor();
 
     // 1) 503 -> 다시 시도 -> 409 conversation_conflict -> 다시 시도 -> 200: 모두 동일한 클라이언트 UUID 재사용!
     const input = page.locator('#conversation-input');
@@ -692,11 +694,14 @@ for (const width of [1440, 390]) {
       const page = await ctx.newPage();
       page.setDefaultTimeout(6500);
       await page.goto(`${origin}/#sample/saved`);
-      if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
       await page.getByText('합성 예시 대화', { exact: true }).waitFor();
 
       // 1) 실경로와 동일한 conversationExample 기반 근거 설명 및 후속 질문 확인
-      await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
+      await page.getByRole('button', { name: /주변 시세와 얼마나 차이 나나요/ }).click();
+      assert.equal(await page.locator('#conversation-input').inputValue(), '주변 시세와 얼마나 차이 나나요?');
+      assert.equal(await page.locator('#conversation-examples').isVisible(), false);
+      await page.locator('#conversation-input').fill('왜 이 거래만 포함됐어?');
       await page.locator('#conversation-input').press('Enter');
       await page.locator('.conv-msg-agent').last().getByText(/비교표에 포함된 주변 단지는 2곳입니다.*매매 1건, 분양권 1건, 입주권 1건.*해제된 거래를 제외했습니다.*계약 기간 밖의 거래를 제외했습니다/).waitFor();
 
@@ -705,13 +710,13 @@ for (const width of [1440, 390]) {
       await page.locator('.conv-msg-agent').last().getByText(/합성 비교 A의 2026-10-20 매매 신고금액은 515,000,000원입니다/).waitFor();
 
       // 2) 합성 예시(10월 10~31일) 범위를 벗어나는 최근 6개월 요청은 제안 카드를 만들지 않고 수집 기간을 설명한다.
-      await page.getByRole('button', { name: '최근 6개월로 다시 비교해줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('최근 6개월로 다시 비교해줘');
       await page.locator('#conversation-input').press('Enter');
       await page.locator('.conv-msg-agent').last().getByText('이 예시에서 수집한 계약 기간은 2026-10-10부터 2026-10-31까지입니다. 이 안의 날짜로 요청해 주세요.', { exact: true }).waitFor();
       assert.equal(await page.locator('.conv-approve.is-preview').count(), 0);
 
       // 3) 수집 범위 안의 2026-10-12 ~ 2026-10-25 요청은 기간 변경 제안 미리보기 카드를 표시한다 (실제 실행 없음, 로그인 직접 연결).
-      await page.getByRole('button', { name: '2026-10-12부터 2026-10-25까지로 바꿔줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('2026-10-12부터 2026-10-25까지로 바꿔줘');
       await page.locator('#conversation-input').press('Enter');
       const preview = page.locator('.conv-approve.is-preview').last();
       await preview.getByText('예시 미리보기 · 실행 안 함', { exact: true }).waitFor();
@@ -735,11 +740,14 @@ for (const width of [1440, 390]) {
 
       // 4) 보류 예시 화면에서도 같은 conversationExample 규칙으로 응답한다.
       await page.goto(`${origin}/#sample/9900000101/01`);
-      if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
-      await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
+      await page.getByRole('button', { name: /주변 시세와 얼마나 차이 나나요/ }).click();
+      assert.equal(await page.locator('#conversation-input').inputValue(), '주변 시세와 얼마나 차이 나나요?');
+      assert.equal(await page.locator('#conversation-examples').isVisible(), false);
+      await page.locator('#conversation-input').fill('왜 이 거래만 포함됐어?');
       await page.locator('#conversation-input').press('Enter');
       await page.locator('.conv-msg-agent').last().getByText(/0건이라고 확정할 수는 없습니다.*평형/).waitFor();
-      await page.getByRole('button', { name: '2026-10-12부터 2026-10-25까지로 바꿔줘', exact: true }).click();
+      await page.locator('#conversation-input').fill('2026-10-12부터 2026-10-25까지로 바꿔줘');
       await page.locator('#conversation-input').press('Enter');
       await page.locator('.conv-msg-agent').last().getByText('이 예시에는 날짜를 바꿔 비교할 수 있는 확정 계약 기간이 없습니다.', { exact: true }).waitFor();
       assert.equal(await page.locator('.conv-approve.is-preview').count(), 0);
@@ -803,7 +811,7 @@ test('initial GET conversation error offers reload recovery and preserves compar
     page.setDefaultTimeout(6500);
     await page.goto(`${origin}/#run/${aid}/${rid}`);
     // 비교 결과는 그대로 열람 가능하면서 대화 패널만 오류와 다시 불러오기 버튼을 보여준다.
-    await page.getByRole('heading', { name: '합성 가람 아파트' }).waitFor();
+    await page.getByRole('region', { name: '선택한 집' }).getByText('합성 가람 아파트', { exact: true }).waitFor();
     await page.locator('.conversation-panel').getByText('서비스에 연결할 수 없습니다. 잠시 후 다시 시도하세요.').waitFor();
     await page.getByRole('button', { name: '다시 불러오기' }).click();
     await page.getByText('다시 불러오기로 복구한 대화입니다.').waitFor();
@@ -906,11 +914,11 @@ test('browser UI integrates end-to-end with real createHandler conversation rout
     const page = await ctx.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(`${realOrigin}/#run/${aid}/${rid1}`);
-    await page.getByRole('button', { name: '왜 이 거래만 포함됐어?', exact: true }).click();
+    await page.locator('#conversation-input').fill('왜 이 거래만 포함됐어?');
     await page.locator('#conversation-input').press('Enter');
     await page.locator('.conv-msg-agent').getByText(/비교표에 포함된 주변 단지는 2곳입니다/).waitFor();
 
-    await page.getByRole('button', { name: '최근 6개월로 다시 비교해줘', exact: true }).click();
+    await page.locator('#conversation-input').fill('최근 6개월로 다시 비교해줘');
     await page.locator('#conversation-input').press('Enter');
     const card = page.locator('.conv-approve').last();
     await card.getByText('2026.05.11 – 2026.11.10').waitFor();
@@ -1091,7 +1099,7 @@ async function verifyCitedConversation(width) {
     const page = await ctx.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(`${origin}/#run/${aid}/${rid}`);
-    if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
+    if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
 
     // 최초 응답에서 규칙 기반 답변이 바로 보이고, queued 턴에만 'AI 설명 작성 중'이 표시된다.
     const turn1 = page.locator(`[data-turn-id="${tAnswered}"]`);
@@ -1111,6 +1119,7 @@ async function verifyCitedConversation(width) {
     await page.getByRole('heading', { name: '지역 뉴스', exact: true }).waitFor();
     const aiBlock = turn1.locator('.conv-msg-ai');
     await aiBlock.waitFor();
+    await aiBlock.locator('details.hc-response-meta summary').click();
     await aiBlock.getByText('AI 설명').waitFor();
     await aiBlock.getByText('gpt-6.2-sol').waitFor();
     await aiBlock.getByText('비교 결과 요약').waitFor();
@@ -1127,7 +1136,7 @@ async function verifyCitedConversation(width) {
       assert.equal(await link.getAttribute('target'), '_blank');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
     }
-    assert.equal(await aiBlock.locator('img').count(), 0);
+    assert.equal(await aiBlock.locator('img:not(.mascot)').count(), 0);
     await turn1.locator('.conv-msg-agent').getByText('규칙 기반: 비교표에 포함된 주변 단지는 2곳입니다.').waitFor();
     assert.equal(await page.locator('.conv-ai-pending').count(), 0);
     assert.equal(pollCount, 2);
@@ -1141,14 +1150,14 @@ async function verifyCitedConversation(width) {
     await page.goto(`${origin}/#analyses`);
     await page.getByRole('heading', { name: '내 분석', exact: true }).waitFor();
     await page.goto(`${origin}/#run/${aid}/${rid}`);
-    if (width === 390) await page.getByRole('button', { name: '비교 대화', exact: true }).click();
+    if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
     await titleLinks.first().waitFor();
     assert.equal(await titleLinks.first().getAttribute('href'), webUrl1);
     assert.equal(pollCount, 3);
 
     assert.equal(await page.getByRole('link', { name: '법령 근거', exact: true }).count(), 0);
     const lawInput = page.locator('#conversation-input');
-    assert.equal(await lawInput.getAttribute('placeholder'), `예: ${lawQuestion}`);
+    assert.equal(await lawInput.getAttribute('placeholder'), '이 집에 대해 궁금한 점을 입력하세요.');
     await lawInput.fill(lawQuestion);
     await lawInput.press('Enter');
     const lawAnswer = page.locator('.conv-msg-ai').filter({ hasText: '합성 규정은 법제처 원문에서 확인할 수 있습니다.' });

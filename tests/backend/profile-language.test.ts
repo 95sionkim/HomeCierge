@@ -64,6 +64,25 @@ test('명시적 범위의 한국어 분양가 예산 변경 요청을 정확한 
   });
 });
 
+test('청약 프로필은 기존 공유 프로필과 같은 변경 범위이며 입력한 이유를 보존한다', () => {
+  const budget = '청약 프로필의 분양가 예산을 8억 원으로 바꿔줘';
+  const region = '청약 프로필 희망 지역을 성동구로 바꿔줘';
+  assert.deepEqual(parseSharedProfileMessage(budget, sampleRegions), {
+    patch: { sale_price_budget_max_won: '800000000' }, reason: budget,
+  });
+  assert.deepEqual(parseSharedProfileMessage(region, sampleRegions), {
+    patch: { region_codes: ['11200'] }, reason: region,
+  });
+  for (const message of [
+    '청약 프로필은 바꾸지 말고 이번 분석의 예산을 8억 원으로 바꿔줘',
+    '청약 프로필 말고 이번 분석 예산을 8억 원으로 바꿔줘',
+    '청약 프로필의 예산을 8억 원으로 바꿔도 될까?',
+  ]) {
+    assert.equal(parseSharedProfileMessage(message, sampleRegions), null, message);
+    assert.equal(isSharedProfileMessage(message), false, message);
+  }
+});
+
 test('모호하거나 음수·범위·상대 증감·오버플로·비단위 예산 요청은 오류로 거절한다', () => {
   const rejected = [
     '공유 프로필의 구매 예산을 -7억 원으로 바꿔줘',

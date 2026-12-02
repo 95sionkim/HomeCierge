@@ -312,7 +312,7 @@ export function createConditionEditor({ dialog, announce, onSubmit, onSubmitted 
               <p class="cond-impact">${
                 guest
                   ? '예시 화면에서는 대화 패널에 변경 제안 카드만 미리 표시하며 실행하지 않습니다.'
-                  : '확인하면 대화에 승인 카드가 생깁니다. 승인 시 같은 수집본으로 새 실행을 접수하며 공유 프로필은 바뀌지 않습니다.'
+                  : '확인하면 대화에 승인 카드가 생깁니다. 승인 시 같은 수집본으로 새 실행을 접수하며 청약 프로필은 바뀌지 않습니다.'
               }</p>
             </div>`;
     return `<div class="cond-footer-summary">${summaryBody}${
@@ -442,7 +442,7 @@ export function createConditionEditor({ dialog, announce, onSubmit, onSubmitted 
       <header class="cond-header">
         <div>
           <h2 id="cond-drawer-title">비교 조건</h2>
-          <p class="cond-subtitle">이번 분석에만 적용됩니다. 공유 프로필은 바뀌지 않습니다.</p>
+          <p class="cond-subtitle">이번 분석에만 적용됩니다. 청약 프로필은 바뀌지 않습니다.</p>
         </div>
         <button type="button" class="cond-close" data-cond="cancel" aria-label="비교 조건 패널 닫기">${icon('x')}</button>
       </header>

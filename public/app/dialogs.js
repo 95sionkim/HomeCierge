@@ -97,6 +97,6 @@ export function accountDialog(session) {
   return frame(
     '내 계정',
     session.email,
-    `<p><a href="#privacy" data-action="open-privacy">내 데이터 관리</a></p><p class="form-message" id="form-message" role="status"></p><div class="form-actions"><button class="action secondary" type="button" data-action="logout">${icon('log-out')}로그아웃</button><button class="action primary" type="button" data-action="open-profile">공유 프로필 열기 ${icon('arrow-right')}</button></div>`,
+    `<p><a href="#privacy" data-action="open-privacy">내 데이터 관리</a></p><p class="form-message" id="form-message" role="status"></p><div class="form-actions"><button class="action secondary" type="button" data-action="logout">${icon('log-out')}로그아웃</button><button class="action primary" type="button" data-action="open-profile">청약 프로필 열기 ${icon('arrow-right')}</button></div>`,
   );
 }

@@ -314,6 +314,16 @@ function createAgentChatStore() {
             agentReply,
           };
         }
+        if (op.action === 'stopReply') {
+          const reply = replies.get(op.replyId);
+          if (!reply) throw new ApiError('chat_not_found');
+          if (reply.status === 'queued' || reply.status === 'leased') {
+            pendingSettlements.delete(op.replyId);
+            reply.status = 'cancelled';
+            reply.completedAt = nextIso();
+          }
+          return { contractVersion: 'chat-stop/v1', chatId: op.chatId, agentReply: structuredClone(reply) };
+        }
         if (op.action === 'prepareSearch') {
           const r = replies.get(op.replyId);
           if (!r?.searchProposal) throw new ApiError('chat_not_found');
@@ -483,16 +493,17 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
 
   await page.waitForSelector('[data-agent-reply="queued"]');
   const pendingText = await page.locator('[data-agent-reply="queued"]').innerText();
-  assert.match(pendingText, /AI 응답 작성 중/);
-  assert.match(pendingText, /gpt-6\.2-sol/);
+  assert.match(pendingText, /청약이가 응답을 준비하고 있어요/);
+  await page.getByRole('button', { name: '응답 중지' }).waitFor();
   assert.equal(store.getSearchExecutions(), 0);
 
-  // 2) 작업자 완료 -> 폴링으로 'AI 응답' + 모델명 + 확인 카드 + O-3 공유 프로필 변경안 표시
+  // 2) 작업자 완료 -> 폴링으로 'AI 응답' + 모델명 + 확인 카드 + O-3 청약 프로필 변경안 표시
   store.settleAllPending();
   await page.waitForSelector('[data-agent-reply="answered"]', { timeout: 6000 });
   assert.equal(await page.locator('[data-agent-reply="queued"]').count(), 0);
 
   const aiCard = page.locator('[data-agent-reply="answered"]').first();
+  await aiCard.locator('details.hc-response-meta summary').click();
   const aiText = await aiCard.innerText();
   assert.match(aiText, /AI 응답/);
   assert.match(aiText, /gpt-6\.2-sol/);
@@ -500,7 +511,7 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
   assert.match(aiText, /서울특별시 광진구/);
   assert.match(aiText, /서울특별시 성동구/);
   assert.match(aiText, /7억/);
-  assert.match(aiText, /공유 프로필 변경안/);
+  assert.match(aiText, /청약 프로필 변경안/);
   assert.equal(store.getSearchExecutions(), 0);
 
   assert.match(aiText, /희망 면적 \(선택\)\s*전용 84㎡형/);
@@ -535,7 +546,7 @@ test('desktop(1440px): immediate rule reply, AI badge + model name, confirmation
   await page.locator('[data-chat-search-summary]').waitFor();
   assert.equal(await page.locator('.lookup-panel').count(), 0);
 
-  // 4) 공유 프로필 변경안 -> O-3 다이얼로그에서 직접 승인 -> 채팅 카드 상태 '승인 반영됨' 갱신
+  // 4) 청약 프로필 변경안 -> O-3 다이얼로그에서 직접 승인 -> 채팅 카드 상태 '승인 반영됨' 갱신
   await page.locator('[data-chat-agent="review-profile"]').click();
   await page.waitForSelector('[data-profile-review-dialog]');
   await page.click('[data-review="approve"]');
@@ -623,4 +634,41 @@ test('mobile(390px): confirmation card, search summary and cancel flow render wi
   assert.ok(overflowAfter <= 1, `mobile after-cancel overflow: ${overflowAfter}`);
   assert.deepEqual(pageErrors, []);
   await context.close();
+});
+
+test('stopping a pending reply persists across reload and displays an answer that wins the race', async () => {
+  const context = await browser.newContext();
+  try {
+    await attachSyntheticSdk(context, store);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(origin + '/#home');
+    store.setBehavior('queued_then_search_only');
+    await page.locator('#chat-home-input').fill('합성 중지 질문');
+    await page.locator('#chat-home-input').press('Enter');
+    const stop = page.getByRole('button', { name: '응답 중지', exact: true });
+    await stop.waitFor();
+    assert.equal(await page.getByRole('button', { name: '보내기', exact: true }).count(), 0);
+    await page.locator('#chat-message-input').fill('중지 전 작성 중인 초안');
+    await page.locator('#chat-message-input').press('Enter');
+    assert.equal(await page.locator('#chat-message-input').inputValue(), '중지 전 작성 중인 초안');
+    await stop.click();
+    await page.locator('[data-agent-reply="cancelled"]').waitFor();
+    assert.equal(await stop.count(), 0);
+    await page.reload();
+    await page.locator('[data-agent-reply="cancelled"]').waitFor();
+
+    await page.locator('#chat-message-input').fill('완료와 경합하는 합성 질문');
+    await page.locator('#chat-message-input').press('Enter');
+    await stop.waitFor();
+    await page.route('**/replies/*/stop', route => {
+      store.settleAllPending();
+      return route.continue();
+    });
+    await stop.click();
+    await page.locator('[data-agent-reply="answered"]').waitFor();
+    assert.equal(await page.locator('[data-agent-reply="cancelled"]').count(), 1);
+  } finally {
+    await context.close();
+  }
 });

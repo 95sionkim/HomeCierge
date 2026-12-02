@@ -1,3 +1,4 @@
+import { chatAvatar, chatAurora } from './chat-presentation.js';
 import {
   decideConversationProposal,
   getConversation,
@@ -32,9 +33,9 @@ const AGENT_REPLY_STATUSES = new Set(['queued', 'leased', 'answered', 'rejected'
 const AGENT_POLL_MS = 2500;
 const MAX_CODE_POINTS = 800;
 const EXAMPLES = [
-  '왜 이 거래만 포함됐어?',
-  '최근 6개월로 다시 비교해줘',
-  '2026-10-12부터 2026-10-25까지로 바꿔줘',
+  '주변 시세와 얼마나 차이 나나요?',
+  '계약금과 잔금은 언제 준비해야 하나요?',
+  '이 공고에서 주의할 조건은 무엇인가요?',
 ];
 const clock = new Intl.DateTimeFormat('ko-KR', {
   timeZone: 'Asia/Seoul',
@@ -363,6 +364,8 @@ export function createConversationPanel({
     const trimmed = draft.trim();
     const count = codePointLength(trimmed);
     const over = count > MAX_CODE_POINTS;
+    const examples = slot.querySelector('#conversation-examples');
+    if (examples) examples.hidden = Boolean(draft) || Boolean(turns.length);
     const counter = slot.querySelector('#conversation-count');
     if (counter) {
       counter.textContent = `${count} / ${MAX_CODE_POINTS}`;
@@ -469,7 +472,7 @@ export function createConversationPanel({
           intent: 'help',
           createdAt: new Date().toISOString(),
           answer:
-            '공유 프로필 변경은 로그인한 계정에서만 검토하고 반영할 수 있습니다. 예시 화면에서는 저장하거나 변경하지 않습니다.',
+            '청약 프로필 변경은 로그인한 계정에서만 검토하고 반영할 수 있습니다. 예시 화면에서는 저장하거나 변경하지 않습니다.',
           proposal: null,
           profileGuest: true,
         };
@@ -477,7 +480,7 @@ export function createConversationPanel({
         draft = '';
         failedSubmission = null;
         statusMessage = '';
-        announce('공유 프로필 변경은 로그인 후 이용할 수 있습니다.');
+        announce('청약 프로필 변경은 로그인 후 이용할 수 있습니다.');
         syncPanel({ scrollBottom: true, focusSelector: '#conversation-input' });
         return;
       }
@@ -486,14 +489,14 @@ export function createConversationPanel({
         draft = '';
         failedSubmission = null;
         statusMessage = '';
-        announce('공유 프로필 변경안 검토 화면으로 이동합니다.');
+        announce('청약 프로필 변경안 검토 화면으로 이동합니다.');
         syncPanel();
         onSharedProfile(handoff);
         return;
       }
       failedSubmission = null;
       statusMessage = '';
-      validationError = '공유 프로필 변경은 공유 프로필 화면에서 검토하고 반영하세요.';
+      validationError = '청약 프로필 변경은 청약 프로필 화면에서 검토하고 반영하세요.';
       announce(validationError);
       updateComposerControls();
       root.querySelector('#conversation-input')?.focus({ preventScroll: true });
@@ -878,7 +881,7 @@ export function createConversationPanel({
               }</div></div></div>`
             : ''
         }
-        <p class="conv-approve-foot">응답하지 않으면 기존 조건을 유지합니다. 공유 프로필은 바뀌지 않습니다.</p>`;
+        <p class="conv-approve-foot">응답하지 않으면 기존 조건을 유지합니다. 청약 프로필은 바뀌지 않습니다.</p>`;
       }
     } else {
       const [sym, label] = resolvedMap[p.status] || ['info', '처리 상태를 확인하세요.'];
@@ -917,17 +920,17 @@ export function createConversationPanel({
   }
 
   function renderGuestProfileNotice(turn) {
-    return `<section class="conv-approve is-pending is-preview" data-profile-guest="${esc(turn.id)}" aria-label="공유 프로필 로그인 안내">
+    return `<section class="conv-approve is-pending is-preview" data-profile-guest="${esc(turn.id)}" aria-label="청약 프로필 로그인 안내">
       <header class="conv-approve-head">
         ${icon('user-round')}
-        <h3>공유 프로필 변경은 로그인 후 이용</h3>
+        <h3>청약 프로필 변경은 로그인 후 이용</h3>
         <span class="conv-approve-scope">로그인 필요 · 저장 안 함</span>
       </header>
       <div class="conv-approve-body">
         <div class="conv-approve-actions">
-          <button type="button" class="action primary compact" data-action="auth">${icon('log-in')}로그인하고 공유 프로필 열기</button>
+          <button type="button" class="action primary compact" data-action="auth">${icon('log-in')}로그인하고 청약 프로필 열기</button>
         </div>
-        <p class="conv-approve-foot">로그인 전에는 공유 프로필을 조회하거나 변경안을 저장하지 않습니다.</p>
+        <p class="conv-approve-foot">로그인 전에는 청약 프로필을 조회하거나 변경안을 저장하지 않습니다.</p>
       </div>
     </section>`;
   }
@@ -939,21 +942,19 @@ export function createConversationPanel({
       const aiTime = formatStamp(ar.completedAt);
       const citations = ar.citations ?? [];
       const webCitations = citations.filter(citation => citation.kind === 'external_web');
-      return `<article class="conv-msg conv-msg-ai" data-agent-reply="answered" aria-label="AI 설명">
-        <div class="conv-msg-meta">
-          <span class="conv-ai-badge">AI 설명</span>
+      return `<article class="hc-msg hc-msg-assistant conv-msg conv-msg-ai" data-agent-reply="answered" aria-label="AI 설명">
+        ${chatAvatar()}<div><details class="hc-response-meta"><summary>청약이</summary><span class="conv-ai-badge">AI 설명</span>
           <code class="conv-ai-model">${esc(ar.model)}</code>
           ${aiTime}
-        </div>
+        </details>
         <div class="conv-msg-body">${renderAgentAnswer(ar.answer, webCitations)}</div>
-        ${renderAgentCitations(citations, webCitations)}
+        ${renderAgentCitations(citations, webCitations)}</div>
       </article>`;
     }
     if (ar.status === 'queued' || ar.status === 'leased') {
       return `<div class="conv-ai-pending" data-agent-reply="${esc(ar.status)}" role="status">
         ${icon('loader-circle', 'spin')}
         <span>AI 설명 작성 중</span>
-        <code class="conv-ai-model">${esc(ar.model)}</code>
       </div>`;
     }
     // rejected · failed · expired 상태에서는 규칙 기반 답변만 보이고 '작성 중'을 표시하지 않는다(A-58).
@@ -961,20 +962,15 @@ export function createConversationPanel({
   }
 
   function renderTurn(turn) {
-    const time = formatStamp(turn.createdAt);
     const genericHelp = turn.intent === 'help' &&
       turn.answer.startsWith('이 비교에 포함된 거래, 보류 사유, 비교 지역, 호실 가격이나 계약 기간을 물어보세요.');
     const webCited = turn.agentReply?.citations?.some(citation => citation.kind === 'external_web');
     const pendingReply = ['queued', 'leased'].includes(turn.agentReply?.status);
     const showRuleAnswer = !genericHelp || !(webCited || pendingReply);
     return `<div class="conv-turn" data-turn-id="${esc(turn.id)}">
-      <article class="conv-msg conv-msg-user" aria-label="내 메시지">
-        <div class="conv-msg-body">${esc(turn.message)}</div>
-        ${time ? `<div class="conv-msg-meta conv-msg-meta-user">${time}</div>` : ''}
-      </article>
-      ${showRuleAnswer ? `<article class="conv-msg conv-msg-agent" aria-label="HomeCierge 메시지">
-        <div class="conv-msg-meta"><span class="conv-msg-author">HomeCierge</span>${time}</div>
-        <div class="conv-msg-body">${renderParagraphs(turn.answer)}</div>
+      <article class="conv-msg conv-msg-user hc-msg hc-msg-user" aria-label="내 메시지"><div class="hc-msg-body conv-msg-body">${esc(turn.message)}</div></article>
+      ${showRuleAnswer ? `<article class="conv-msg conv-msg-agent hc-msg hc-msg-assistant" aria-label="청약이 메시지">
+        ${chatAvatar()}<div><span class="hc-msg-name">청약이</span><div class="conv-msg-body">${renderParagraphs(turn.answer)}</div></div>
       </article>` : ''}
       ${renderAgentReply(turn)}
       ${turn.profileGuest ? renderGuestProfileNotice(turn) : renderProposal(turn)}
@@ -1042,53 +1038,25 @@ export function createConversationPanel({
       const loadWarn = loadError
         ? `<div class="conv-inline-error" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(loadError))}</p><div class="conv-error-actions"><button type="button" class="action secondary compact" data-conv="reload">다시 불러오기</button></div></div></div>`
         : '';
-      const intro = !turns.length
-        ? `<div class="conv-empty">
-            <p>${
-              demo
-                ? '합성 예시 결과에 포함된 거래와 제외 사유를 질문하거나 조건 변경 제안 카드를 미리 볼 수 있습니다.'
-                : '이 집의 비교 근거를 묻거나 주변 교통과 청약 관련 법령을 웹에서 찾아볼 수 있습니다. 비교 조건 변경은 승인할 때만 새 실행으로 접수합니다.'
-            }</p>
-          </div>`
-        : '';
-      threadContent = `${earlierBanner}${loadWarn}${intro}${turns.map(renderTurn).join('')}`;
+      const intro = !turns.length ? `<div id="conversation-examples" class="conv-ghost-prompts" aria-label="질문 예시" ${draft ? 'hidden' : ''}>
+        ${EXAMPLES.map(text => `<button type="button" class="conv-example" data-conv="example" data-message="${esc(text)}" ${composerLocked ? 'disabled' : ''}>${esc(text)}<span aria-hidden="true">↗</span></button>`).join('')}</div>` : '';
+      threadContent = `${earlierBanner}${loadWarn}${intro}<div class="hc-messages">${turns.map(renderTurn).join('')}</div>`;
     }
 
-    const subtitle = demo
-      ? '예시 대화는 이 화면에서만 볼 수 있어요.'
-      : '저장된 비교 결과를 바탕으로 답하고, 필요한 정보는 웹 출처와 함께 안내합니다.';
-
-    return `<section class="panel conversation-panel" aria-labelledby="conversation-heading">
-      <header class="conv-head">
-        <div class="conv-head-top">
-          <div class="panel-title">${icon('message-square')}<h2 id="conversation-heading">비교 대화</h2></div>
-          ${demo ? badge('closed', 'layers', '합성 예시 대화') : ''}
-        </div>
-        <div class="conv-head-meta">
-          <span>${esc(subtitle)}</span>
-          ${demo ? `<button type="button" class="text-button" data-action="auth">로그인하고 내 분석 시작 ${icon('arrow-right')}</button>` : ''}
-          ${originLink}
-        </div>
-      </header>
-      <div id="conversation-thread" class="conv-thread" role="region" aria-label="비교 대화 내역" tabindex="0">${threadContent}</div>
+    return `<section class="panel conversation-panel hc-chat hc-chat--compact" aria-labelledby="conversation-heading">
+      <header class="conv-head"><div class="conv-head-top"><div class="panel-title">${chatAvatar(true)}<h2 id="conversation-heading">청약이에게 물어보기</h2></div>
+        ${demo ? badge('closed', 'layers', '합성 예시 대화') : ''}</div>${originLink}</header>
+      <div id="conversation-thread" class="conv-thread" role="region" aria-label="이 집에 대한 대화 내역" tabindex="0">${chatAurora}${threadContent}</div>
       <div class="conv-footer">
         ${statusMessage ? `<p class="conv-status" role="status">${icon('loader-circle', 'spin')}<span>${esc(statusMessage)}</span></p>` : ''}
         ${renderSubmitError()}
-        <div class="conv-examples" aria-label="질문 예시">
-          ${EXAMPLES.map(
-            (text) =>
-              `<button type="button" class="conv-example" data-conv="example" data-message="${esc(text)}"${composerLocked ? ' disabled' : ''}>${esc(text)}</button>`,
-          ).join('')}
-        </div>
-        <form id="conversation-form" class="conv-composer" novalidate>
+        <form id="conversation-form" class="conv-composer hc-composer" novalidate>
           <label class="sr-only" for="conversation-input">이 집에 대해 질문하기</label>
-          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="${demo ? '왜 이 거래만 포함됐어? 또는 계약 기간 변경을 요청해 보세요' : '예: 이 공고에 적용되는 청약 규정은 어디에서 확인해?'}" aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
+          <textarea id="conversation-input" name="message" class="conv-input" rows="2" placeholder="이 집에 대해 궁금한 점을 입력하세요." aria-describedby="conversation-hint conversation-validation"${composerLocked ? ' readonly' : ''}>${esc(draft)}</textarea>
           <div class="conv-composer-bar">
-            <span id="conversation-hint" class="conv-hint"><span id="conversation-count" class="num${over ? ' is-over' : ''}">${trimmedCount} / ${MAX_CODE_POINTS}</span> · Enter 전송 · Shift+Enter 줄바꿈</span>
-            <button type="submit" id="conversation-send-btn" class="action primary compact conv-send" aria-label="보내기"${sendDisabled ? ' disabled' : ''}>${icon(sending ? 'loader-circle' : 'send', sending ? 'spin' : '')}<span>보내기</span></button>
-          </div>
-        </form>
-        <p id="conversation-validation" class="conv-validation" role="status">${esc(validationError)}</p>
+            <span id="conversation-hint" class="conv-hint"><span id="conversation-count" class="num${over ? ' is-over' : ''}">${trimmedCount} / ${MAX_CODE_POINTS}</span><span class="hc-keyboard-hint"> · Enter 전송 · Shift+Enter 줄바꿈</span></span>
+            <button type="submit" id="conversation-send-btn" class="conv-send hc-send" aria-label="보내기"${sendDisabled ? ' disabled' : ''}>${icon(sending ? 'loader-circle' : 'arrow-up', sending ? 'spin' : '')}</button>
+          </div></form><p id="conversation-validation" class="conv-validation" role="status">${esc(validationError)}</p>
       </div>
     </section>`;
   }
@@ -1096,7 +1064,7 @@ export function createConversationPanel({
   function view() {
     if (!ctx) return '';
     return `<aside class="analysis-chat" aria-label="분석 대화" data-expanded="${expanded}">
-      <button type="button" id="analysis-chat-toggle" class="action secondary analysis-chat-toggle" data-conv="toggle-chat" aria-expanded="${expanded}" aria-controls="conversation-panel-slot">${icon('message-square')}비교 대화 ${icon('chevron-down')}</button>
+      <button type="button" id="analysis-chat-toggle" class="action secondary analysis-chat-toggle" data-conv="toggle-chat" aria-expanded="${expanded}" aria-controls="conversation-panel-slot">${chatAvatar(true)}청약이에게 물어보기 ${icon('chevron-down')}</button>
       <div id="conversation-panel-slot">${innerView()}</div>
     </aside>`;
   }

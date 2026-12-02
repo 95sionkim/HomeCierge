@@ -240,8 +240,9 @@ for (const width of [1440, 390]) {
       await card.getByText('당첨자 발표일로부터 합성 기간', { exact: true }).waitFor();
       assert.equal(await card.locator('time[datetime="2026-10-05"]').innerText(), '2026.10.05.(월)');
       assert.equal(await card.locator('.complex-info-inquiry a').getAttribute('href'), 'tel:0200000000');
-      // 단일 확인 호실은 금액 구성을 펼쳐 보여 준다(부가세 서식).
-      const components = page.locator('.price-panel .price-components[open]');
+      // 확인 호실의 행에서 실제 금액 구성을 펼친다(부가세 서식).
+      await page.locator('[data-price-expand]').first().click();
+      const components = page.locator('.price-panel .notice-price-components');
       await components.getByText('공급금액표 · 대지비 + 건축비 + 부가가치세 = 분양가', { exact: true }).waitFor();
       assert.equal(await components.locator('dt', { hasText: '부가가치세' }).count(), 1);
       assert.equal(await page.locator('.price-crosscheck').count(), 0);
@@ -262,7 +263,8 @@ for (const width of [1440, 390]) {
       // 원문 값은 문자열로만 표시한다(태그로 해석하지 않는다).
       await card.getByText('<b>원문 그대로</b>', { exact: true }).waitFor();
       assert.equal(await card.locator('b').count(), 0);
-      const components = page.locator('.price-panel .price-components[open]');
+      await page.locator('[data-price-expand]').first().click();
+      const components = page.locator('.price-panel .notice-price-components');
       await components.getByText('재분양비(B)', { exact: true }).waitFor();
       await components.getByText('분양가 · 계(A+B)', { exact: true }).waitFor();
       await components.getByText('공고에 필수·승계 조건이 적힌 옵션 · 품목 합계 = 필수 옵션', { exact: true }).waitFor();
@@ -306,7 +308,7 @@ test('acquisition failure keeps the upload panel as the main action and a failed
     assert.equal(await panel.locator('#upload-supplement-form button[type="submit"].primary').count(), 1);
     await page.locator('.price-panel').waitFor();
     assert.equal(await page.locator('.complex-info-panel').count(), 0);
-    assert.equal(await page.locator('.price-components').count(), 0);
+    assert.equal(await page.locator('.notice-price-components').count(), 0);
   } finally {
     await ctx.close();
   }
@@ -320,7 +322,6 @@ for (const width of [1440, 390]) {
         const results = page.locator('[data-result-status="partial"]');
         await results.locator('.result-heading').getByText('공고 가격은 확인했습니다.', { exact: false }).waitFor();
         await results.locator('.result-heading').getByText('거래의 법정동·읍·면 소속과 단지의 직선거리 확인이 필요합니다.', { exact: false }).waitFor();
-        await page.locator('.tab-guide').getByText('공고 가격은 확인했어요.', { exact: false }).waitFor();
         const hold = results.locator('.hold-panel');
         await hold.getByRole('heading', { name: '주변 실거래 비교를 일부 보류했습니다' }).waitFor();
         await hold.getByText('거래가 어느 법정동·읍·면에 속하는지 확인해야 합니다.', { exact: true }).waitFor();

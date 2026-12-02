@@ -1,3 +1,4 @@
+import { chatAvatar, chatAurora } from './chat-presentation.js';
 import * as api from './client.js';
 import { mascot } from './mascot.js';
 import { isChatRecommendationResult, recommendationCard, recommendationId, recommendationInput, recommendationPublicationLabel } from './home-recommendations.js';
@@ -641,9 +642,9 @@ function renderProfileProposalCard(reply) {
   if (!pp || !pp.changeId) return '';
   const status = pp.status ?? 'pending';
   const patchEntries = Object.entries(pp.patch ?? {});
-  return `<section class="chat-proposal-card chat-profile-proposal-card" data-profile-proposal-status="${esc(status)}" aria-label="공유 프로필 변경안">
+  return `<section class="chat-proposal-card chat-profile-proposal-card" data-profile-proposal-status="${esc(status)}" aria-label="청약 프로필 변경안">
     <div class="chat-proposal-head chat-proposal-head-profile">
-      <strong>${icon('user-round')}공유 프로필 변경안</strong>
+      <strong>${icon('user-round')}청약 프로필 변경안</strong>
       ${badge(profileProposalStatusStyles[status] ?? 'unknown', status === 'approved' ? 'circle-check' : 'clock-3', profileProposalStatusLabels[status] ?? status)}
     </div>
     <div class="chat-proposal-body">
@@ -658,7 +659,7 @@ function renderProfileProposalCard(reply) {
           .join('')}
       </dl>
       ${pp.reason ? `<p class="small muted">사유: ${esc(pp.reason)}</p>` : ''}
-      <p class="chat-proposal-note">공유 프로필은 O-3(공유 프로필 변경 검토)에서 직접 승인하기 전까지 바뀌지 않습니다.</p>
+      <p class="chat-proposal-note">청약 프로필은 O-3(청약 프로필 변경 검토)에서 직접 승인하기 전까지 바뀌지 않습니다.</p>
       <div class="chat-proposal-actions">
         <button type="button" class="action secondary compact" data-chat-agent="review-profile" data-reply-id="${esc(reply.id)}" data-change-id="${esc(pp.changeId)}">${status === 'pending' ? 'O-3에서 검토·승인하기' : 'O-3 변경 내역 보기'}</button>
       </div>
@@ -696,13 +697,11 @@ function renderChatRecommendations(reply, s) {
 function renderAgentReplyMarkup(reply, s) {
   if (!reply || typeof reply !== 'object') return '';
   if (reply.status === 'queued' || reply.status === 'leased') {
-    return `<div class="chat-agent-pending" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="${esc(reply.status)}" data-reply-id="${esc(reply.id)}" role="status">
-      ${icon('loader-circle', 'spin')}
-      <span>AI 응답 작성 중</span>
-      <code class="chat-agent-model">${esc(reply.model)}</code>
+    return `<div class="chat-agent-pending hc-pending" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="${esc(reply.status)}" data-reply-id="${esc(reply.id)}" role="status">
+      <span class="hc-pending-dots" aria-hidden="true"><i></i><i></i><i></i></span> 청약이가 응답을 준비하고 있어요.
     </div>`;
   }
-  // rejected · failed · expired 상태에서는 '작성 중'을 표시하지 않고 규칙 기반 응답만 유지한다(A-58).
+  if (reply.status === 'cancelled') return `<p class="hc-stopped-note" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="cancelled" role="status">탐색을 멈췄어요. 조건을 바꾸거나 다시 질문해 주세요.</p>`;
   if (reply.status !== 'answered' || !reply.answer) return '';
 
   const citations =
@@ -718,20 +717,15 @@ function renderAgentReplyMarkup(reply, s) {
       </div>`
     : '';
 
-  return `<article class="chat-agent-card" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="answered" data-reply-id="${esc(reply.id)}" aria-label="AI 응답">
-    <header class="chat-agent-meta">
-      <div class="chat-agent-title-group">
-        <span class="chat-agent-badge">AI 응답</span>
-        <code class="chat-agent-model">${esc(reply.model)}</code>
-      </div>
-      ${reply.completedAt ? `<time datetime="${esc(reply.completedAt)}">${esc(formatStamp(reply.completedAt, true))}</time>` : ''}
-    </header>
-    <div class="chat-bubble-body">${renderMultiline(reply.answer)}</div>
+  return `<article class="chat-agent-card hc-msg hc-msg-assistant" data-chat-item="reply:${esc(reply.id)}" data-agent-reply="answered" data-reply-id="${esc(reply.id)}" aria-label="청약이 AI 응답">
+    ${chatAvatar()}<div><details class="hc-response-meta"><summary>청약이</summary><span>AI 응답</span>
+      <code>${esc(reply.model)}</code>${reply.completedAt ? `<time datetime="${esc(reply.completedAt)}">${esc(formatStamp(reply.completedAt))}</time>` : ''}</details>
+    <div class="chat-bubble-body hc-msg-body">${renderMultiline(reply.answer)}</div>
     ${citations}
     ${reply.intent === 'recommendations'
       ? renderChatRecommendations(reply, s)
       : lookupShortcut + renderSearchProposalCard(reply, s) + renderProfileProposalCard(reply)}
-  </article>`;
+    </div></article>`;
 }
 
 function renderTimelineList(s) {
@@ -770,12 +764,8 @@ function timelineItemMarkup(item, awaitingReply = false) {
       m.content.startsWith('공고명이나 10자리 공고번호를 입력하시면 게시된 청약홈 공유 색인에서')
       ? '지역과 분양가 예산을 알려 주면 조건에 맞는 공고를 찾아볼 수 있습니다. 공고명이나 번호로도 찾을 수 있습니다.'
       : m.content;
-    return `<article class="chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-assistant'}" data-chat-item="message:${esc(m.id)}">
-      <header class="chat-bubble-meta">
-        <strong>${isUser ? '나' : 'HomeCierge'}</strong>
-        <time datetime="${esc(m.createdAt)}">${esc(formatStamp(m.createdAt, true))}</time>
-      </header>
-      <div class="chat-bubble-body">${renderMultiline(content)}</div>
+    return `<article class="chat-bubble hc-msg ${isUser ? 'chat-bubble-user hc-msg-user' : 'chat-bubble-assistant hc-msg-assistant'}" data-chat-item="message:${esc(m.id)}" aria-label="${isUser ? '내 메시지' : '청약이 답변'}">
+      ${isUser ? '' : chatAvatar()}<div class="${isUser ? 'hc-msg-body' : 'hc-assistant-content'}">${isUser ? '' : '<span class="hc-msg-name">청약이</span>'}<div class="chat-bubble-body">${renderMultiline(content)}</div></div>
     </article>`;
   }
   const a = item.data;
@@ -805,6 +795,10 @@ function timelineItemMarkup(item, awaitingReply = false) {
   </article>`;
 }
 
+function activeReply(messages) {
+  return messages.findLast(message => ['queued', 'leased'].includes(message.agentReply?.status))?.agentReply;
+}
+
 function chatDetailMarkup(s) {
   // 세션 복원 직후 경로 진입 전에도 렌더될 수 있으므로 채팅이 없으면 불러오는 중으로 표시한다.
   if (!s.chat && !s.error) {
@@ -822,56 +816,25 @@ function chatDetailMarkup(s) {
       </div>
     </div>`;
   }
-  const chat = s.chat;
   const hasTimeline = s.messages.length > 0 || s.analyses.length > 0;
-  return `<div class="chat-page-wrap chat-detail-wrap">
-    <header class="chat-detail-header">
-      <div class="chat-header-main">
-        <a class="text-button compact-back" href="#home">${icon('arrow-left')}채팅 홈</a>
-        ${
-          s.editingTitle
-            ? `<form id="chat-rename-form" class="chat-rename-form" novalidate>
-                <label class="sr-only" for="chat-title-input">채팅 제목</label>
-                <input id="chat-title-input" name="title" type="text" maxlength="200" value="${esc(s.titleDraft)}" autocomplete="off" ${s.renaming ? 'disabled' : ''}>
-                <button type="submit" class="action primary compact" ${s.renaming ? 'disabled' : ''}>${icon('check')}저장</button>
-                <button type="button" class="action secondary compact" data-chat-view="cancel-rename" ${s.renaming ? 'disabled' : ''}>취소</button>
-              </form>`
-            : `<div class="chat-title-bar">
-                <h1 id="page-heading">${esc(chat.title)}</h1>
-                <button type="button" class="action secondary compact" data-chat-view="start-rename">제목 변경</button>
-              </div>`
-        }
-        ${s.renameError ? `<p class="plan-error" role="alert">${esc(s.renameError)}</p>` : ''}
-        <p class="chat-header-meta">
-          <span>최근 활동 ${esc(formatStamp(chat.lastActivityAt))}</span>
-          <span>연결된 분석 ${esc(s.analyses.length)}건</span>
-          <span>메시지 ${esc(s.messages.length)}건</span>
-        </p>
-      </div>
-    </header>
-
-    <section class="chat-thread-panel" aria-label="대화 및 분석 시간순 기록">
-      <div class="chat-timeline" id="chat-timeline" role="region" aria-label="채팅 기록" tabindex="0">
-        ${
-          hasTimeline
-            ? renderTimelineList(s)
-            : `<div class="empty-state compact-empty">${icon('message-square')}<h3>대화를 시작해 보세요.</h3><p>희망 지역과 분양가 예산을 말해 보세요. 접수 중이거나 예정된 공고를 찾아봅니다.</p></div>`
-        }
-        ${s.lookup?.notices?.length ? `<div class="chat-agent-inline-actions">
-          <button type="button" class="action secondary compact" data-chat-view="open-lookup-result">${icon('arrow-up-right')}조회한 공고 회차 보기</button>
-        </div>` : ''}
-      </div>
-      <form id="chat-message-form" class="chat-composer-card compact-composer" novalidate>
-        <label class="sr-only" for="chat-message-input">채팅 메시지 입력</label>
-        <textarea id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="예: 광진구에서 7억 이하로 접수 예정인 청약 찾아줘" ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
+  const pendingReply = activeReply(s.messages);
+  return `<section class="full-chat-workspace chat-detail-wrap" aria-labelledby="page-heading">
+    <div class="hc-chat hc-chat--full">${chatAurora}
+      <header class="hc-conversation-head"><div>${chatAvatar(true)}<h1 id="page-heading">청약이와 집 찾기</h1></div>
+        <a class="home-text-link" href="#home">${icon('arrow-left')}채팅 홈</a></header>
+      <div class="hc-thread-viewport" id="chat-timeline" role="region" aria-label="청약이와의 대화 내역" tabindex="0"><div class="hc-messages">
+        ${hasTimeline ? renderTimelineList(s) : '<p class="home-minor-copy">희망 지역과 분양가 예산을 알려 주세요. 알고 있는 공고도 찾을 수 있어요.</p>'}
+        ${s.lookup?.notices?.length ? `<div class="hc-inline-actions"><button type="button" data-chat-view="open-lookup-result">${icon('arrow-up-right')}조회한 공고 회차 보기</button></div>` : ''}
+      </div></div>
+      <div class="hc-composer-wrap"><form id="chat-message-form" class="hc-composer conv-composer" novalidate>
+        <label class="sr-only" for="chat-message-input">청약이에게 질문하기</label>
+        <textarea class="conv-input" id="chat-message-input" name="message" rows="2" maxlength="800" placeholder="이어서 궁금한 점을 이야기해 주세요." ${s.sendingMessage ? 'disabled' : ''}>${esc(s.messageDraft)}</textarea>
         ${s.messageError ? `<p class="plan-error" role="alert">${esc(s.messageError)}</p>` : ''}
-        <div class="chat-composer-foot">
-          <span class="small muted">Enter 전송 · Shift+Enter 줄바꿈</span>
-          <button type="submit" class="action primary compact" ${s.sendingMessage ? 'disabled' : ''}>${icon('send')}${s.sendingMessage ? '전송 중' : '전송'}</button>
-        </div>
-      </form>
-    </section>
-  </div>`;
+        <div class="conv-composer-bar"><span class="conv-hint"><span data-chat-count>${Array.from(s.messageDraft).length} / 800</span><span class="hc-keyboard-hint"> · Enter 전송 · Shift+Enter 줄바꿈</span></span>
+          <div class="chat-send-controls">${pendingReply ? `<button type="button" class="hc-stop" data-chat-agent="stop-reply" data-reply-id="${esc(pendingReply.id)}" ${s.stoppingReplyId ? 'disabled' : ''}>${s.stoppingReplyId ? '중지 요청 중' : '응답 중지'}</button>` : ''}
+          <button type="submit" class="hc-send" aria-label="보내기" ${pendingReply ? 'hidden' : ''} ${s.sendingMessage || !s.messageDraft.trim() ? 'disabled' : ''}>${icon('arrow-up')}</button></div>
+        </div></form><p class="hc-composer-footnote">공고 조건과 일정은 공식 모집공고에서 최종 확인해 주세요.</p></div>
+    </div></section>`;
 }
 
 function standaloneLookupMarkup(s) {
@@ -898,12 +861,9 @@ function initialState() {
     analyses: [],
     loading: false,
     error: null,
-    editingTitle: false,
-    titleDraft: '',
-    renaming: false,
-    renameError: '',
     messageDraft: '',
     sendingMessage: false,
+    stoppingReplyId: null,
     messageError: '',
     pendingMessageKey: null,
     recommendationModels: new Map(),
@@ -960,7 +920,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     stopFollowingOnScroll();
     const { element } = renderedTimeline;
     const top = element.getBoundingClientRect().top;
-    const item = [...element.children].find((child) => child.dataset.chatItem && child.getBoundingClientRect().bottom > top);
+    const item = [...element.querySelectorAll('[data-chat-item]')].find(child => child.getBoundingClientRect().bottom > top);
     return {
       state: s,
       scrollTop: element.scrollTop,
@@ -1045,7 +1005,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
 
   function scheduleAgentPoll() {
     clearPoll();
-    if (!hasPendingAgentReplies() || document.hidden || s.sendingMessage || Boolean(s.decisionBusyReplyId) || s.error) {
+    if (!hasPendingAgentReplies() || document.hidden || s.sendingMessage || s.stoppingReplyId || Boolean(s.decisionBusyReplyId) || s.error) {
       return;
     }
     const targetChatId = s.chatId;
@@ -1120,7 +1080,6 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       s.chat = detail.chat;
       s.messages = detail.messages;
       s.analyses = detail.analyses;
-      if (!s.editingTitle) s.titleDraft = detail.chat.title;
       s.error = null;
     } catch (error) {
       if (error?.name === 'AbortError' || !current()) return;
@@ -1182,6 +1141,34 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       s.messages = [...s.messages, resultMessage];
       if (s.chat && resultMessage.createdAt) {
         s.chat = { ...s.chat, lastActivityAt: resultMessage.createdAt, messageCount: s.messages.length };
+      }
+    }
+  }
+
+  async function stopReply(replyId) {
+    const chatId = s.chatId;
+    const ownerId = user()?.id;
+    if (!ownerId || !chatId || s.stoppingReplyId || !['queued','leased'].includes(findAgentReply(replyId)?.status)) return;
+    const token = generation;
+    const current = () => token === generation && user()?.id === ownerId && s.chatId === chatId;
+    s.stoppingReplyId = replyId;
+    s.messageError = '';
+    clearPoll();
+    detailController?.abort();
+    detailController = null;
+    render();
+    try {
+      const result = await api.cancelChatAgentReply(chatId, replyId);
+      if (!current()) return;
+      updateAgentReply(result.agentReply);
+      announce(result.agentReply.status === 'cancelled' ? '응답 생성을 중지했습니다.' : '최신 응답을 불러왔습니다.');
+    } catch (error) {
+      if (current()) s.messageError = errorText(error);
+    } finally {
+      if (current()) {
+        s.stoppingReplyId = null;
+        render();
+        scheduleAgentPoll();
       }
     }
   }
@@ -1369,41 +1356,9 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     }
   }
 
-  async function submitRename() {
-    const owner = user();
-    if (!owner || !s.chat || s.renaming) return;
-    const trimmed = s.titleDraft.trim();
-    if (!trimmed || Array.from(trimmed).length > 200) {
-      s.renameError = '채팅 제목은 1~200자 이내로 입력해 주세요.';
-      render();
-      return;
-    }
-    const token = generation;
-    const ownerId = owner.id;
-    s.renaming = true;
-    s.renameError = '';
-    render();
-    try {
-      const updated = await api.renameChat(s.chat.chatId, trimmed);
-      if (token !== generation || user()?.id !== ownerId) return;
-      s.chat = { ...s.chat, title: updated.chat.title, updatedAt: updated.chat.updatedAt, lastActivityAt: updated.chat.lastActivityAt };
-      s.titleDraft = updated.chat.title;
-      s.editingTitle = false;
-      s.renaming = false;
-      onChatsChanged?.();
-      announce('채팅 제목을 변경했습니다.');
-      render();
-    } catch (error) {
-      if (token !== generation || user()?.id !== ownerId) return;
-      s.renaming = false;
-      s.renameError = errorText(error);
-      render();
-    }
-  }
-
   async function submitMessage() {
     const owner = user();
-    if (!owner || !s.chat || s.sendingMessage) return;
+    if (!owner || !s.chat || s.sendingMessage || activeReply(s.messages)) return;
     const text = s.messageDraft.trim();
     if (!text) {
       s.messageError = '공고명, 공고번호 또는 질문을 입력해 주세요.';
@@ -1571,7 +1526,9 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     if (agentBtn) {
       const action = agentBtn.dataset.chatAgent;
       const replyId = agentBtn.dataset.replyId;
-      if (action === 'confirm-search' && replyId) {
+      if (action === 'stop-reply' && replyId) {
+        void stopReply(replyId);
+      } else if (action === 'confirm-search' && replyId) {
         void submitSearchDecision(replyId, 'confirm');
       } else if (action === 'reject-search' && replyId) {
         void submitSearchDecision(replyId, 'reject');
@@ -1617,17 +1574,6 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     const action = control.dataset.chatView;
     if (action === 'reload-chat' && s.chatId) {
       void loadChatDetail(s.chatId);
-    } else if (action === 'start-rename' && s.chat) {
-      s.editingTitle = true;
-      s.titleDraft = s.chat.title;
-      s.renameError = '';
-      render();
-      document.getElementById('chat-title-input')?.focus();
-    } else if (action === 'cancel-rename') {
-      s.editingTitle = false;
-      s.renameError = '';
-      s.titleDraft = s.chat?.title ?? '';
-      render();
     } else if (action === 'retry-lookup') {
       void runLookup(s.lookupQuery, s.lookupMode);
     } else if (action === 'open-lookup-result' && s.chat && s.lookup) {
@@ -1663,11 +1609,13 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   });
 
   root.addEventListener('input', (event) => {
-    if (event.target.id === 'chat-title-input') {
-      s.titleDraft = event.target.value;
-      if (s.renameError) s.renameError = '';
-    } else if (event.target.id === 'chat-message-input') {
+    if (event.target.id === 'chat-message-input') {
       s.messageDraft = event.target.value;
+      const form = event.target.form;
+      const count = form?.querySelector('[data-chat-count]');
+      if (count) count.textContent = Array.from(s.messageDraft).length + ' / 800';
+      const send = form?.querySelector('button[type="submit"]');
+      if (send) send.disabled = s.sendingMessage || !s.messageDraft.trim();
       s.pendingMessageKey = null;
       if (s.messageError) s.messageError = '';
     } else if (event.target.id === 'lookup-query') {
@@ -1697,12 +1645,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
         event.preventDefault();
         void submitMessage();
       }
-    } else if (event.target.id === 'chat-title-input' && event.key === 'Escape') {
-      event.preventDefault();
-      s.editingTitle = false;
-      s.renameError = '';
-      s.titleDraft = s.chat?.title ?? '';
-      render();
+
     }
   });
 
@@ -1713,10 +1656,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
       submitInlineEdit(editForm.dataset.chatEditForm);
       return;
     }
-    if (event.target.id === 'chat-rename-form') {
-      event.preventDefault();
-      void submitRename();
-    } else if (event.target.id === 'chat-message-form') {
+    if (event.target.id === 'chat-message-form') {
       event.preventDefault();
       void submitMessage();
     } else if (event.target.id === 'notice-lookup-form') {

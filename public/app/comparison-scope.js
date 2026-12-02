@@ -381,7 +381,7 @@ function renderCandidateCard(candidate, role, isAreaClass) {
     </dl>
     <div class="scope-card-foot">
       <button type="button" class="text-button scope-detail-btn" data-open-complex="${esc(candidate.complexId)}" data-complex-role="${esc(role)}">
-        ${icon('building-2')}단지 상세 · 거래 목록 ${icon('chevron-right')}
+        ${icon('building-2')}<span>단지 상세 · 거래 목록</span>${icon('chevron-right', 'scope-detail-chevron')}
       </button>
     </div>
   </article>`;
@@ -518,8 +518,7 @@ export function comparisonScopeView(data) {
   const candidateCardsHtml = comparables.length
     ? `<div class="scope-candidates-wrap">
         <div class="scope-subhead">
-          <h3>확인된 비교 단지 <span class="num">${comparables.length}곳</span></h3>
-          <span class="small muted">카드를 누르면 식별 근거와 제외 거래까지 확인할 수 있습니다.</span>
+          <h3>비교 단지 <span class="num">${comparables.length}곳</span></h3>
         </div>
         <div class="scope-candidate-grid">${comparables.map((c) => renderCandidateCard(c, 'comparable', isAreaClass)).join('')}</div>
       </div>`
@@ -592,13 +591,16 @@ export function comparisonScopeView(data) {
   return `<section class="panel scope-panel" aria-label="비교 대상 판정" data-scope-level="${esc(info.level)}">
     <div class="scope-head">
       <div class="scope-head-main">
-        <div class="panel-title">${icon('map-pin')}<h2>비교 대상 판정</h2></div>
+        <div class="panel-title">${icon('map-pin')}<h2>비교 매물 탐색</h2></div>
         ${scopeBadge(data)}
         ${criterion.basis !== 'unknown' ? `<span class="scope-criterion-chip" data-comparison-criterion>${icon('sliders-horizontal')}${esc(criterion.banner)}</span>` : ''}
       </div>
       ${info.code ? `<span class="scope-code-chip code" title="적용 지역 코드">코드 ${esc(info.code)}</span>` : ''}
     </div>
     ${noticeHtml}
+    ${candidateCardsHtml}
+    ${targetRefHtml}
+    <details class="keypage-scope-method"><summary>비교 대상 판정 근거</summary>
     ${countMetrics}
     ${configuredKinds.length ? `<div class="scope-kinds-wrap" aria-label="거래 종류별 판정">
       <div class="scope-subhead">
@@ -608,9 +610,8 @@ export function comparisonScopeView(data) {
       <div class="scope-kind-grid">${kindCards}</div>
       <p class="scope-kind-note">${icon('info')}${esc(kindFootnote)}</p>
     </div>` : ''}
-    ${candidateCardsHtml}
-    ${targetRefHtml}
     ${breakdownHtml}
     ${ruleNote ? `<p class="scope-rule-note" role="note">${icon('info')}<span>${esc(ruleNote)}</span></p>` : ''}
+    </details>
   </section>`;
 }

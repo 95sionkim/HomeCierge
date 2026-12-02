@@ -37,17 +37,17 @@ const newDraft = (kind) => ({
   certainty: 'confirmed',
   requestKey: crypto.randomUUID(),
 });
-function sourceAmount(component) {
+function sourceAmount(component, suffix) {
   const chip = evidenceChip(
     component.evidence,
-    `funding:component:${component.item}`,
+    `funding:component:${component.item}${suffix}`,
     items[component.item] + ' 납부 금액',
   );
   const detail = evidence(component.evidence, items[component.item] + ' 근거');
   return `<section class="component"><div><h3>${items[component.item]}</h3><strong>${esc(amount(component.totalWon))}</strong></div>
     ${component.status !== 'confirmed' ? `<p class="field-help">${esc(reasons(component.reasons) || '이 항목의 공식 납부 근거가 필요합니다.')}</p>` : ''}
     ${chip || detail ? `<div class="evidence-action-row">${chip}${detail}</div>` : ''}
-    ${component.installments.length ? `<details class="payment-parts"><summary>납부 항목 ${component.installments.length}건</summary>${component.installments.map((p, idx) => paymentLine(p, `comp:${component.item}:${idx}`)).join('')}</details>` : ''}</section>`;
+    ${component.installments.length ? `<details class="payment-parts"><summary>납부 항목 ${component.installments.length}건</summary>${component.installments.map((p, idx) => paymentLine(p, `comp:${component.item}:${idx}${suffix}`)).join('')}</details>` : ''}</section>`;
 }
 function paymentLine(p, keyPrefix) {
   const t = p.timing;
@@ -64,13 +64,14 @@ function checkpoint(label, cp) {
   return `<div class="checkpoint"><span>${label} 부족액</span><strong>${cp.shortfallWon == null ? '판정 보류' : esc(won(cp.shortfallWon))}</strong>
     <small>가용 자금 ${esc(amount(cp.fundsWon))}</small>${cp.holdReasons.length ? `<p>${esc(reasons(cp.holdReasons))}</p>` : ''}</div>`;
 }
-function timeline(plan, scenario) {
+function timeline(plan, scenario, slotName) {
+  const suffix = slotName === 'a' ? '' : ':b';
   if (plan.scheduleStatus !== 'available')
     return `<div class="planning-box plan-empty">${icon('calendar-clock')}<h2>납부 일정 확인 필요</h2><p>${esc(statusText[plan.scheduleStatus])}</p></div>`;
   return `<div class="fund-total"><div><p>분양대금 + 필수 옵션</p><h2>${plan.requiredTotalWon == null ? '합계 확인 필요' : esc(won(plan.requiredTotalWon))}</h2></div>
     <div>${plan.requiredTotalWon == null && plan.knownRequiredTotalWon != null ? `<p>확인한 항목 ${esc(won(plan.knownRequiredTotalWon))}</p>` : ''}<small>세금·금융비용 제외</small></div></div>
     ${plan.subtotalHoldReasons.length ? `<p class="hold-note">${esc(reasons(plan.subtotalHoldReasons))}</p>` : ''}
-    <div class="component-grid">${plan.components.map(sourceAmount).join('')}</div>
+    <div class="component-grid">${plan.components.map(component => sourceAmount(component, suffix)).join('')}</div>
     <section class="planning-box schedule-box"><div class="box-heading">${icon('calendar-days')}<h2>날짜별 납부와 부족액</h2></div>
     <div class="scenario-switch" role="group" data-choice-group aria-label="자금 계산 시나리오">${[
       ['confirmedOnly', '확정 자금만'],
@@ -78,7 +79,7 @@ function timeline(plan, scenario) {
     ]
       .map(
         ([key, label]) =>
-          `<button data-fund-scenario="${key}" aria-pressed="${scenario === key}" tabindex="${scenario === key ? 0 : -1}">${label}</button>`,
+          `<button data-fund-slot="${slotName}" data-fund-scenario="${key}" aria-pressed="${scenario === key}" tabindex="${scenario === key ? 0 : -1}">${label}</button>`,
       )
       .join('')}</div>
     ${
@@ -93,11 +94,11 @@ function timeline(plan, scenario) {
         .join('') || '<p class="group-empty">날짜별로 합산할 수 있는 납부 일정이 없습니다.</p>'
     }
     </section>
-    ${plan.undatedInstallments.length ? `<section class="planning-box undated"><div class="box-heading">${icon('calendar-clock')}<h2>날짜 미확정 납부</h2></div>${plan.undatedInstallments.map((p, idx) => paymentLine(p, `undated:${idx}`)).join('')}</section>` : ''}`;
+    ${plan.undatedInstallments.length ? `<section class="planning-box undated"><div class="box-heading">${icon('calendar-clock')}<h2>날짜 미확정 납부</h2></div>${plan.undatedInstallments.map((p, idx) => paymentLine(p, `undated:${idx}${suffix}`)).join('')}</section>` : ''}`;
 }
 function fundsPanel(s) {
   const d = s.draft;
-  return `<aside class="planning-box personal-funds" aria-labelledby="funds-heading"><div class="box-heading">${icon('layers')}<h2 id="funds-heading" tabindex="-1">내 자금</h2></div>
+  return `<section class="planning-box personal-funds" id="fund-management" aria-labelledby="funds-heading"><div class="box-heading">${icon('layers')}<h2 id="funds-heading" tabindex="-1">자금 관리</h2><button type="button" class="text-action" data-fund-jump aria-label="자금 관리 닫기">${icon('x')}</button></div>
     <p class="field-help">${s.ctx.guest ? '합성 예시입니다. 변경한 금액은 이 화면에서만 사용합니다.' : '이 분석에 입력한 보유 잔액과 추가 자금입니다.'}</p>
     ${
       s.fundsError
@@ -117,29 +118,29 @@ function fundsPanel(s) {
     <div class="fund-actions"><button type="button" class="action secondary compact" data-fund-discard ${s.saving ? 'disabled' : ''}>취소</button><button type="submit" class="action primary compact" ${s.saving ? 'disabled' : ''}>${s.saving ? '저장 중' : s.ctx.guest ? '예시에 적용' : '이 분석에 저장'}</button></div></form>`
         : ''
     }
-    ${s.message ? `<p class="${s.problem ? 'plan-error' : 'field-help'}" role="status">${esc(s.message)}</p>` : ''}</aside>`;
+    ${s.message ? `<p class="${s.problem ? 'plan-error' : 'field-help'}" role="status">${esc(s.message)}</p>` : ''}</section>`;
 }
-export function createFundingPage({ root, render, onRoomSelected }) {
-  let s = {},
-    generation = 0,
-    readVersion = 0;
+export function createFundingPage({ root, render }) {
+  let s = {}, generation = 0;
+
   function reset() {
-    ++generation;
-    ++readVersion;
+    generation++;
     s = {};
   }
-  async function fetchPlan() {
-    if (!s.ctx || !s.room) return;
-    const token = ++readVersion,
-      { ctx, room } = s;
-    s.plan = null;
-    s.planError = null;
+
+  async function fetchPlan(slotName) {
+    const ctx = s.ctx;
+    const slot = s.slots?.[slotName];
+    if (!ctx || !slot?.room) return;
+    const { room } = slot;
+    const token = Symbol();
+    Object.assign(slot, { token, plan: null, error: null });
     render();
     try {
       const p = ctx.guest
         ? ctx.example.fundingExample(room, s.funds)
         : await api.readFundingPlan(ctx.analysisId, ctx.snapshotId, ctx.modelNo, room);
-      if (token !== readVersion) return;
+      if (s.slots?.[slotName] !== slot || slot.token !== token) return;
       if (
         p.contractVersion !== 'funding-plan/v1' ||
         p.dataOrigin !== ctx.origin ||
@@ -149,11 +150,16 @@ export function createFundingPage({ root, render, onRoomSelected }) {
         p.selection.snapshotId !== ctx.snapshotId
       )
         throw new Error('invalid funding result');
-      s.plan = p;
+      slot.plan = p;
     } catch (err) {
-      if (token === readVersion) s.planError = err;
+      if (s.slots?.[slotName] === slot && slot.token === token) slot.error = err;
     }
-    if (token === readVersion) render();
+    if (s.slots?.[slotName] === slot && slot.token === token) render();
+  }
+
+  async function refreshPlans() {
+    if (!s.slots.b.token) return fetchPlan('a');
+    return Promise.all([fetchPlan('a'), fetchPlan('b')]);
   }
   async function fetchFunds() {
     const token = generation,
@@ -174,6 +180,10 @@ export function createFundingPage({ root, render, onRoomSelected }) {
     if (token === generation) render();
   }
   async function enter(ctx) {
+    const previous = s.ctx;
+    if (previous && previous.guest === ctx.guest && previous.modelNo === ctx.modelNo &&
+        (ctx.guest ? previous.price === ctx.price : previous.analysisId === ctx.analysisId &&
+          previous.snapshotId === ctx.snapshotId && previous.ownerId === ctx.ownerId)) return;
     reset();
     const token = generation;
     const rooms = [
@@ -183,15 +193,10 @@ export function createFundingPage({ root, render, onRoomSelected }) {
           .filter((r) => typeof r === 'string' && r.trim()),
       ),
     ];
+    const slot = room => ({ room: ctx.modelNo ? room ?? '' : '', scenario: 'confirmedOnly' });
     s = {
-      ctx,
-      rooms,
-      room: ctx.modelNo ? (rooms[0] ?? '') : '',
-      funds: null,
-      scenario: 'confirmedOnly',
-      draft: null,
-      message: '',
-      saving: false,
+      ctx, rooms, slots: { a: slot(rooms[0]), b: slot(rooms[1] ?? rooms[0]) },
+      comparing: false, managing: false, funds: null, draft: null, message: '', saving: false,
     };
     if (ctx.guest) {
       try {
@@ -204,37 +209,51 @@ export function createFundingPage({ root, render, onRoomSelected }) {
         });
       } catch (err) {
         if (token === generation) {
-          s.planError = s.fundsError = err;
+          s.slots.a.error = s.fundsError = err;
           render();
         }
         return;
       }
       await fetchFunds();
-      if (token === generation) await fetchPlan();
-    } else await Promise.all([fetchFunds(), fetchPlan()]);
+      if (token === generation) await fetchPlan('a');
+    } else await Promise.all([fetchFunds(), fetchPlan('a')]);
   }
+
+  function planView(slotName, unitNoun) {
+    const { room, plan, error, scenario } = s.slots[slotName];
+    const selectId = slotName === 'a' ? 'fund-room' : 'fund-room-b';
+    const label = s.comparing ? '자금표 ' + slotName.toUpperCase() + ' · ' + unitNoun : '납부 일정을 볼 ' + unitNoun;
+    let panel;
+    if (!room) panel = `<div class="planning-box plan-empty">${icon('circle-help')}<h2>${esc(unitNoun)} 확인이 필요합니다</h2><p>선택한 주택형의 공식 ${esc(unitNoun)} 근거가 들어오면 납부 일정을 볼 수 있습니다.</p></div>`;
+    else if (error)
+      panel = `<div class="planning-box plan-empty"><h2>자금표를 불러올 수 없습니다</h2><p>${esc(errorText(error))}</p><button class="action secondary" data-plan-reload="${slotName}">다시 조회</button></div>`;
+    else if (!plan) panel = '<p class="planning-box plan-empty" role="status">납부 일정을 불러오는 중입니다.</p>';
+    else panel = timeline(plan, scenario, slotName);
+    return `<section class="fund-main keypage-funding-card">${room ? `<div class="room-control"><label for="${selectId}">${esc(label)}</label>
+      <select id="${selectId}" data-fund-room="${slotName}">${s.rooms.map((r) => `<option${flag(room, r)}>${esc(r)}</option>`).join('')}</select></div>` : ''}${panel}</section>`;
+  }
+
   function view() {
     if (!s.ctx) return '<p class="planning-box plan-empty" role="status">자금표를 준비하고 있습니다.</p>';
     const { ctx } = s;
     const unitNoun = priceUnitNoun(ctx.price);
-    let panel;
-    if (!s.room)
-      panel = `<div class="planning-box plan-empty">${icon('circle-help')}<h2>${esc(unitNoun)} 확인이 필요합니다</h2><p>선택한 주택형의 공식 ${esc(unitNoun)} 근거가 들어오면 납부 일정을 볼 수 있습니다.</p></div>`;
-    else if (s.planError)
-      panel = `<div class="planning-box plan-empty"><h2>자금표를 불러올 수 없습니다</h2><p>${esc(errorText(s.planError))}</p><button class="action secondary" data-plan-reload>다시 조회</button></div>`;
-    else if (!s.plan)
-      panel = '<p class="planning-box plan-empty" role="status">납부 일정을 불러오는 중입니다.</p>';
-    else panel = timeline(s.plan, s.scenario);
-    return `<section class="section-header"><h1>${unitNoun === '가격 구간' ? '가격 구간별 자금표' : '호실별 자금표'}</h1><p>${esc(ctx.name || '선택한 공고')}${ctx.houseType ? ' · ' + esc(ctx.houseType) : ''}${ctx.guest ? ' · 합성 예시' : ctx.origin === 'synthetic' ? ' · 합성 수집본' : ''}</p><button type="button" class="text-action fund-jump" data-fund-jump>내 자금 보기 ${icon('chevron-down')}</button></section>
-      <div class="fund-layout"><div class="fund-main">${s.rooms.length && ctx.modelNo ? `<div class="room-control"><label for="fund-room">납부 일정을 볼 ${esc(unitNoun)}</label><select id="fund-room">${s.rooms.map((r) => `<option${flag(s.room, r)}>${esc(r)}</option>`).join('')}</select></div>` : ''}${panel}</div>${fundsPanel(s)}</div>`;
+    return `<section class="section-header keypage-funding-heading"><div><h1>${unitNoun === '가격 구간' ? '가격 구간별 자금표' : '호실별 자금표'}</h1>
+      ${ctx.guest || ctx.origin === 'synthetic' ? '<p>합성 자료</p>' : ''}</div>
+      <div class="keypage-analysis-actions">${s.rooms.length > 1 ? `<button type="button" class="action secondary compact" data-fund-compare aria-pressed="${s.comparing}">${s.comparing ? '비교 닫기' : '비교하기'}</button>` : ''}
+      <button type="button" class="action secondary compact" data-fund-jump aria-controls="fund-management" aria-expanded="${s.managing}">${icon('layers')}자금 관리</button></div></section>
+      ${s.managing ? fundsPanel(s) : ''}
+      ${s.comparing && s.slots.a.room === s.slots.b.room ? '<p class="small muted">두 자금표에 같은 대상을 선택했습니다.</p>' : ''}
+      <div class="fund-layout keypage-fund-layout${s.comparing ? ' is-comparing' : ''}">${planView('a', unitNoun)}${s.comparing ? planView('b', unitNoun) : ''}</div>`;
   }
+
   root.addEventListener('change', (e) => {
     const f = e.target;
     if (!s.ctx) return;
-    if (f.id === 'fund-room' && s.rooms.includes(f.value)) {
-      s.room = f.value;
-      onRoomSelected?.(s.room);
-      void fetchPlan();
+    if (f.dataset.fundRoom && s.rooms.includes(f.value)) {
+      const name = f.dataset.fundRoom;
+      s.slots[name].room = f.value;
+      void fetchPlan(name);
+      root.querySelector(`[data-fund-room="${name}"]`)?.focus({ preventScroll: true });
     }
     if (f.id === 'fund-kind' && s.draft) {
       s.draft.kind = f.value;
@@ -254,16 +273,27 @@ export function createFundingPage({ root, render, onRoomSelected }) {
     const b = e.target.closest('button');
     if (!b || !s.ctx) return;
     if (b.hasAttribute('data-fund-jump')) {
-      document.getElementById('funds-heading')?.focus();
+      s.managing = !s.managing;
+      render();
+      root.querySelector(s.managing ? '#funds-heading' : '.keypage-funding-heading [data-fund-jump]')?.focus();
+      return;
+    }
+    if (b.hasAttribute('data-fund-compare')) {
+      s.comparing = !s.comparing;
+      if (s.comparing && !s.slots.b.plan && !s.slots.b.token) void fetchPlan('b');
+      else render();
+      root.querySelector('[data-fund-compare]')?.focus({ preventScroll: true });
       return;
     }
     if (b.dataset.fundScenario) {
-      s.scenario = b.dataset.fundScenario;
+      const { fundSlot, fundScenario } = b.dataset;
+      s.slots[fundSlot].scenario = fundScenario;
       render();
+      root.querySelector(`[data-fund-slot="${fundSlot}"][data-fund-scenario="${fundScenario}"]`)?.focus({ preventScroll: true });
       return;
     }
-    if (b.hasAttribute('data-plan-reload')) {
-      void fetchPlan();
+    if (b.dataset.planReload) {
+      void fetchPlan(b.dataset.planReload);
       return;
     }
     if (b.hasAttribute('data-fund-reload')) {
@@ -312,14 +342,14 @@ export function createFundingPage({ root, render, onRoomSelected }) {
       s.draft = null;
       s.problem = false;
       s.message = s.ctx.guest ? '예시 자금표에 적용했습니다.' : '이 분석에 자금을 저장했습니다.';
-      await Promise.all([fetchFunds(), fetchPlan()]);
+      await Promise.all([fetchFunds(), refreshPlans()]);
     } catch (err) {
       if (token !== generation) return;
       s.problem = true;
       s.message = errorText(err);
       if (err?.code === 'fund_changed') {
         s.draft = null;
-        await Promise.all([fetchFunds(), fetchPlan()]);
+        await Promise.all([fetchFunds(), refreshPlans()]);
       }
     } finally {
       if (token === generation) {
@@ -328,15 +358,17 @@ export function createFundingPage({ root, render, onRoomSelected }) {
       }
     }
   });
-  function getEvidenceItems() {
-    const plan = s.plan;
+  function planEvidenceItems(slotName) {
+    const slot = s.slots?.[slotName];
+    const plan = slot?.plan;
     if (!plan || plan.scheduleStatus !== 'available') return [];
     const list = [];
-    const roomPrefix = s.room ? s.room + ' ' : '';
+    const suffix = slotName === 'a' ? '' : ':b';
+    const roomPrefix = slot.room ? slot.room + ' ' : '';
     for (const component of plan.components ?? []) {
       if (component.evidence?.length) {
         list.push({
-          id: `funding:component:${component.item}`,
+          id: `funding:component:${component.item}${suffix}`,
           label: `${roomPrefix}${items[component.item]} 납부 금액`,
           displayValue: amount(component.totalWon),
           rawValue: rawWon(component.totalWon),
@@ -347,7 +379,7 @@ export function createFundingPage({ root, render, onRoomSelected }) {
       (component.installments ?? []).forEach((p, idx) => {
         if (p.timing?.evidence?.length) {
           list.push({
-            id: `funding:timing:comp:${component.item}:${idx}`,
+            id: `funding:timing:comp:${component.item}:${idx}${suffix}`,
             label: `${roomPrefix}${items[p.item]} ${stages[p.stage]} 납부일`,
             displayValue: timingLabel(p.timing) + (p.won != null ? ' · ' + won(p.won) : ''),
             rawValue: rawWon(p.won),
@@ -360,7 +392,7 @@ export function createFundingPage({ root, render, onRoomSelected }) {
     (plan.undatedInstallments ?? []).forEach((p, idx) => {
       if (p.timing?.evidence?.length) {
         list.push({
-          id: `funding:timing:undated:${idx}`,
+          id: `funding:timing:undated:${idx}${suffix}`,
           label: `${roomPrefix}${items[p.item]} ${stages[p.stage]} (날짜 미확정)`,
           displayValue: timingLabel(p.timing) + (p.won != null ? ' · ' + won(p.won) : ''),
           rawValue: rawWon(p.won),
@@ -371,5 +403,7 @@ export function createFundingPage({ root, render, onRoomSelected }) {
     });
     return list;
   }
-  return { reset, enter, view, getEvidenceItems };
+  return { reset, enter, view, getEvidenceItems: () => [
+    ...planEvidenceItems('a'), ...(s.comparing ? planEvidenceItems('b') : []),
+  ] };
 }
