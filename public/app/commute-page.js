@@ -441,7 +441,7 @@ export function createCommutePage({ root, render }) {
       ${!demo && saved && !change ? '<button class="text-action" type="button" data-commute="clear">공유 목적지 해제</button>' : ''}
       ${profileError && !profileRequest ? '<button class="text-action" type="button" data-commute="reload">공유 목적지 다시 읽기</button>' : ''}</div>
       ${profileError ? '<p class="ref-meta">저장한 목적지를 불러오지 못했습니다. 이번 조회에 쓸 주소를 입력할 수 있습니다.</p>' : ''}
-      ${!demo ? '<details class="commute-provider-info"><summary>경로 조회에 쓰이는 정보</summary><p>서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회합니다. 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.</p></details>' : ''}
+      ${!demo ? '<details class="commute-provider-info" data-preserve-disclosure="commute-provider-info"><summary>경로 조회에 쓰이는 정보</summary><p>서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회합니다. 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.</p></details>' : ''}
       ${!demo && result?.status !== 'ready' ? '<small class="ref-meta">대중교통 · <a class="ref-link" href="https://lab.odsay.com/" target="_blank" rel="noopener noreferrer">powered by www.ODsay.com</a></small>' : ''}</form>
       ${change ? `<section class="panel commute-confirm" aria-labelledby="confirm-destination"><h2 id="confirm-destination" tabindex="-1">공유 목적지 변경 확인</h2><p>다른 분석에서 불러올 목적지가 바뀝니다.</p><dl class="commute-facts"><div><dt>현재</dt><dd>${esc(saved || '미설정')}</dd></div><div><dt>변경 후</dt><dd>${esc(change.value || '미설정')}</dd></div></dl>
         <div class="commute-actions"><button class="action primary compact" data-commute="apply" ${saving ? 'disabled' : ''}>확인하고 반영</button><button class="action secondary compact" data-commute="cancel" ${saving ? 'disabled' : ''}>취소</button></div></section>` : ''}

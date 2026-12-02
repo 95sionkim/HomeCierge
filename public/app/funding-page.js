@@ -37,19 +37,19 @@ const newDraft = (kind) => ({
   certainty: 'confirmed',
   requestKey: crypto.randomUUID(),
 });
-function sourceAmount(component, suffix) {
+function sourceAmount(component, suffix, room) {
   const chip = evidenceChip(
     component.evidence,
     `funding:component:${component.item}${suffix}`,
     items[component.item] + ' 납부 금액',
   );
-  const detail = evidence(component.evidence, items[component.item] + ' 근거');
+  const detail = evidence(component.evidence, items[component.item] + ' 근거', `funding:component:${room}:${component.item}${suffix}`);
   return `<section class="component"><div><h3>${items[component.item]}</h3><strong>${esc(amount(component.totalWon))}</strong></div>
     ${component.status !== 'confirmed' ? `<p class="field-help">${esc(reasons(component.reasons) || '이 항목의 공식 납부 근거가 필요합니다.')}</p>` : ''}
     ${chip || detail ? `<div class="evidence-action-row">${chip}${detail}</div>` : ''}
-    ${component.installments.length ? `<details class="payment-parts"><summary>납부 항목 ${component.installments.length}건</summary>${component.installments.map((p, idx) => paymentLine(p, `comp:${component.item}:${idx}${suffix}`)).join('')}</details>` : ''}</section>`;
+    ${component.installments.length ? `<details class="payment-parts" data-preserve-disclosure="${esc(`funding:parts:${room}:${component.item}${suffix}`)}"><summary>납부 항목 ${component.installments.length}건</summary>${component.installments.map((p, idx) => paymentLine(p, `comp:${component.item}:${idx}${suffix}`, room)).join('')}</details>` : ''}</section>`;
 }
-function paymentLine(p, keyPrefix) {
+function paymentLine(p, keyPrefix, room) {
   const t = p.timing;
   const when = timingLabel(t);
   const chip = evidenceChip(
@@ -57,21 +57,21 @@ function paymentLine(p, keyPrefix) {
     `funding:timing:${keyPrefix}`,
     `${items[p.item]} ${stages[p.stage]} 납부일`,
   );
-  const detail = evidence(t.evidence, '납부일 근거');
+  const detail = evidence(t.evidence, '납부일 근거', `funding:timing:${room}:${keyPrefix}`);
   return `<div class="payment-line"><div>${esc(items[p.item])} · ${esc(stages[p.stage])}<small>${esc(when)}</small></div><div>${esc(amount(p.won))}${chip || detail ? `<div class="evidence-action-row">${chip}${detail}</div>` : ''}</div></div>`;
 }
 function checkpoint(label, cp) {
   return `<div class="checkpoint"><span>${label} 부족액</span><strong>${cp.shortfallWon == null ? '판정 보류' : esc(won(cp.shortfallWon))}</strong>
     <small>가용 자금 ${esc(amount(cp.fundsWon))}</small>${cp.holdReasons.length ? `<p>${esc(reasons(cp.holdReasons))}</p>` : ''}</div>`;
 }
-function timeline(plan, scenario, slotName) {
+function timeline(plan, scenario, slotName, room) {
   const suffix = slotName === 'a' ? '' : ':b';
   if (plan.scheduleStatus !== 'available')
     return `<div class="planning-box plan-empty">${icon('calendar-clock')}<h2>납부 일정 확인 필요</h2><p>${esc(statusText[plan.scheduleStatus])}</p></div>`;
   return `<div class="fund-total"><div><p>분양대금 + 필수 옵션</p><h2>${plan.requiredTotalWon == null ? '합계 확인 필요' : esc(won(plan.requiredTotalWon))}</h2></div>
     <div>${plan.requiredTotalWon == null && plan.knownRequiredTotalWon != null ? `<p>확인한 항목 ${esc(won(plan.knownRequiredTotalWon))}</p>` : ''}<small>세금·금융비용 제외</small></div></div>
     ${plan.subtotalHoldReasons.length ? `<p class="hold-note">${esc(reasons(plan.subtotalHoldReasons))}</p>` : ''}
-    <div class="component-grid">${plan.components.map(component => sourceAmount(component, suffix)).join('')}</div>
+    <div class="component-grid">${plan.components.map(component => sourceAmount(component, suffix, room)).join('')}</div>
     <section class="planning-box schedule-box"><div class="box-heading">${icon('calendar-days')}<h2>날짜별 납부와 부족액</h2></div>
     <div class="scenario-switch" role="group" data-choice-group aria-label="자금 계산 시나리오">${[
       ['confirmedOnly', '확정 자금만'],
@@ -94,7 +94,7 @@ function timeline(plan, scenario, slotName) {
         .join('') || '<p class="group-empty">날짜별로 합산할 수 있는 납부 일정이 없습니다.</p>'
     }
     </section>
-    ${plan.undatedInstallments.length ? `<section class="planning-box undated"><div class="box-heading">${icon('calendar-clock')}<h2>날짜 미확정 납부</h2></div>${plan.undatedInstallments.map((p, idx) => paymentLine(p, `undated:${idx}${suffix}`)).join('')}</section>` : ''}`;
+    ${plan.undatedInstallments.length ? `<section class="planning-box undated"><div class="box-heading">${icon('calendar-clock')}<h2>날짜 미확정 납부</h2></div>${plan.undatedInstallments.map((p, idx) => paymentLine(p, `undated:${idx}${suffix}`, room)).join('')}</section>` : ''}`;
 }
 function fundsPanel(s) {
   const d = s.draft;
@@ -228,7 +228,7 @@ export function createFundingPage({ root, render }) {
     else if (error)
       panel = `<div class="planning-box plan-empty"><h2>자금표를 불러올 수 없습니다</h2><p>${esc(errorText(error))}</p><button class="action secondary" data-plan-reload="${slotName}">다시 조회</button></div>`;
     else if (!plan) panel = '<p class="planning-box plan-empty" role="status">납부 일정을 불러오는 중입니다.</p>';
-    else panel = timeline(plan, scenario, slotName);
+    else panel = timeline(plan, scenario, slotName, room);
     return `<section class="fund-main keypage-funding-card">${room ? `<div class="room-control"><label for="${selectId}">${esc(label)}</label>
       <select id="${selectId}" data-fund-room="${slotName}">${s.rooms.map((r) => `<option${flag(room, r)}>${esc(r)}</option>`).join('')}</select></div>` : ''}${panel}</section>`;
   }

@@ -177,15 +177,15 @@ function priceView(data, evidenceDetail = null) {
       <tbody data-price-rows>${confirmed.map((room, index) => {
         const components = priceComponentsView(evidenceDetail, room.room, { embedded: true });
         const sources = [
-          ['분양가', room.evidence?.salePrice, `room:${index}:salePrice`],
-          ['필수 옵션', room.evidence?.requiredOptions, `room:${index}:requiredOptions`],
-        ].map(([label, refs, id]) => evidenceChip(refs, id, room.room + ' ' + label) +
-          evidence(refs, room.room + ' ' + label + ' 근거')).join('');
+          ['분양가', room.evidence?.salePrice, `room:${index}:salePrice`, `room:${room.room ?? index}:salePrice`],
+          ['필수 옵션', room.evidence?.requiredOptions, `room:${index}:requiredOptions`, `room:${room.room ?? index}:requiredOptions`],
+        ].map(([label, refs, id, preserveKey]) => evidenceChip(refs, id, room.room + ' ' + label) +
+          evidence(refs, room.room + ' ' + label + ' 근거', preserveKey)).join('');
         const detailId = 'notice-price-detail-' + index;
-        return `<tr class="room-breakdown" data-price-row data-buildings="${esc(JSON.stringify(priceBuildings(room)))}" data-total="${esc(room.subtotalWon)}">
+        return `<tr class="room-breakdown" data-price-row data-room-key="${esc(room.room ?? '')}" data-buildings="${esc(JSON.stringify(priceBuildings(room)))}" data-total="${esc(room.subtotalWon)}">
           <th scope="row">${esc(room.room)}</th><td data-price-value="분양가">${esc(rawWon(room.salePriceWon) ?? '미확인')}</td>
           <td data-price-value="필수 옵션">${esc(rawWon(room.requiredOptionsWon) ?? '미확인')}</td><td class="notice-price-total" data-price-value="합계">${esc(rawWon(room.subtotalWon) ?? '미확인')}</td>
-          <td><button class="text-action" type="button" data-price-expand aria-expanded="false" aria-controls="${detailId}">구성 ${icon('chevron-down')}</button></td></tr>
+          <td><button class="text-action" type="button" data-price-expand="${esc(room.room ?? detailId)}" aria-expanded="false" aria-controls="${detailId}">구성 ${icon('chevron-down')}</button></td></tr>
           <tr class="notice-price-detail" id="${detailId}" hidden><td colspan="5">${components || '<p class="small muted">세부 구성 자료를 확인하지 못했습니다.</p>'}
           ${sources ? `<div class="evidence-action-row">${sources}</div>` : '<p class="small muted">문서 쪽수 미확인</p>'}</td></tr>`;
       }).join('')}</tbody></table>
@@ -212,9 +212,9 @@ function evidenceView(data) {
   };
   return `<section class="panel result-evidence"><div class="panel-title">${icon('file-text')}<h2>자료 근거</h2></div>
     <dl><div><dt>주거전용면적</dt><dd><strong>${esc(area.areaClass !== null ? `${area.areaClass}㎡형` : area.primary)}</strong>${area.exclusiveM2 !== null ? `<small>전용 ${esc(area.exclusiveM2)}㎡</small>` : ''}${target?.houseType ? `<small>주택형 ${esc(target.houseType)} 표기 기준</small>` : ''}</dd></div>
-    <div><dt>공급면적 <small>(부가 정보)</small></dt><dd>${supply?.status === 'confirmed' ? `<span>${esc(supplyLabel(supply.m2))}</span>${supply.evidence?.length ? `<div class="evidence-action-row">${evidenceChip(supply.evidence, 'target:supplyArea', '공급면적')}${evidence(supply.evidence, '공급면적 근거')}</div>` : ''}` : '근거 미확인'}</dd></div>
+    <div><dt>공급면적 <small>(부가 정보)</small></dt><dd>${supply?.status === 'confirmed' ? `<span>${esc(supplyLabel(supply.m2))}</span>${supply.evidence?.length ? `<div class="evidence-action-row">${evidenceChip(supply.evidence, 'target:supplyArea', '공급면적')}${evidence(supply.evidence, '공급면적 근거', 'target:supplyArea')}</div>` : ''}` : '근거 미확인'}</dd></div>
     <div><dt>분석 기준일</dt><dd>${esc(dateText(data.conditions?.asOf))}</dd></div>
-    </dl>${records.length ? `<details class="collection-disclosure"><summary>${icon('database')}실거래 수집 기록 ${records.length}개${icon('chevron-down')}</summary><ul>${records.map(record => {
+    </dl>${records.length ? `<details class="collection-disclosure" data-preserve-disclosure="collection-disclosure"><summary>${icon('database')}실거래 수집 기록 ${records.length}개${icon('chevron-down')}</summary><ul>${records.map(record => {
       const status = states[record.status] || ['unknown', 'circle-help', '미확인'];
       const observed = dateText(todayKst(record.collectedAt ?? null));
       return `<li><div><strong>${esc(feed[record.source] || '출처 미확인')}</strong>${badge(...status)}</div><small>계약월 ${esc(record.month)} · 지역 ${esc(record.requestRegionCode)}${observed === '—' ? '' : ' · ' + observed + ' 수집'}</small></li>`;

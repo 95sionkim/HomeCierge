@@ -533,7 +533,7 @@ export function comparisonScopeView(data) {
   // 사유별 보류/제외 내역
   const breakdownHtml =
     holdsByReason.length || exclusionsByReason.length
-      ? `<details class="scope-breakdown"${holdsByReason.length ? ' open' : ''}>
+      ? `<details class="scope-breakdown" data-preserve-disclosure="scope-breakdown"${holdsByReason.length ? ' open' : ''}>
           <summary>${icon('list')}보류·제외 사유별 건수 보기 (보류 ${holds.length}건 · 제외 ${exclusions.length}건)${icon('chevron-down')}</summary>
           <div class="scope-breakdown-grid">
             <div class="scope-breakdown-col">
@@ -596,7 +596,7 @@ export function comparisonScopeView(data) {
     ${noticeHtml}
     ${candidateCardsHtml}
     ${targetRefHtml}
-    <details class="keypage-scope-method"><summary>비교 대상 판정 근거</summary>
+    <details class="keypage-scope-method" data-preserve-disclosure="scope-method"><summary>비교 대상 판정 근거</summary>
     ${countMetrics}
     ${configuredKinds.length ? `<div class="scope-kinds-wrap" aria-label="거래 종류별 판정">
       <div class="scope-subhead">

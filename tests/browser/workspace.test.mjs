@@ -280,11 +280,16 @@ async function installRunReadFixture(context, onRead, recent = []) {
     let session = { user: owner, access_token: owner.id };
     let listener;
     window.__switchRunReader = user => {
-      session = { user, access_token: user.id };
-      listener('SIGNED_IN', session);
+      session = user ? { user, access_token: user.id } : null;
+      listener(user ? 'SIGNED_IN' : 'SIGNED_OUT', session);
     };
     const auth = {
       getSession: async () => ({ data: { session } }),
+      signOut: async () => {
+        session = null;
+        listener?.('SIGNED_OUT', null);
+        return { error: null };
+      },
       onAuthStateChange: cb => {
         listener = cb;
         return { data: { subscription: { unsubscribe() {} } } };
@@ -323,6 +328,591 @@ async function retryComparison() {
   const result = JSON.parse(await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url)));
   return { json: { ...retryRun, result } };
 }
+
+async function comparisonWithPriceRows(specs = null) {
+  const response = await retryComparison();
+  const price = response.json.result.noticePrice;
+  const base = price.confirmedRooms[0];
+  const entries = specs ?? Array.from({ length: 9 }, (_, index) => ({
+    building: index === 8 ? '102' : '101',
+    room: `${index === 8 ? '102' : '101'}동 ${201 + index}호`,
+    extra: BigInt(index) * 1000000n,
+  }));
+  price.confirmedRooms = entries.map((entry, index) => {
+    const extra = entry.extra ?? BigInt(index) * 1000000n;
+    const buildings = entry.buildings ?? (entry.building ? [entry.building] : undefined);
+    return {
+      ...base,
+      room: entry.room,
+      salePriceWon: String(BigInt(base.salePriceWon) + extra),
+      subtotalWon: String(BigInt(base.subtotalWon) + extra),
+      ...(buildings ? { unit: { kind: 'room', buildings } } : {}),
+    };
+  });
+  const totals = price.confirmedRooms.map(room => BigInt(room.subtotalWon));
+  price.minWon = String(totals.reduce((min, value) => (value < min ? value : min), totals[0]));
+  price.maxWon = String(totals.reduce((max, value) => (value > max ? value : max), totals[0]));
+  return response;
+}
+
+// 같은 화면의 재렌더 경로를 그대로 재현해 새 공고 가격표(합성 자료)가 이전 조작 상태를 받아 보정하는지 확인한다.
+async function remountNoticePrices(page, comparisonResult, previousViewMode = 'current') {
+  return page.evaluate(async ({ comparisonResult, previousViewMode }) => {
+    const { comparisonView } = await import('/app/result-view.js');
+    const current = document.querySelector('hc-notice-prices');
+    const captured = current?.getViewState?.() ?? null;
+    const viewMap = {
+      current: captured,
+      undefinedBuilding: { ...captured, building: undefined },
+      negativePage: { ...captured, page: -2, building: '' },
+      nanPage: { ...captured, page: Number.NaN, building: '' },
+      floatPage: { ...captured, page: 1.5, building: '' },
+      infinityPage: { ...captured, page: Number.POSITIVE_INFINITY, building: '' },
+      desktopPageTwo: { page: 1, descending: false, size: 5, building: '', expandedRoom: null },
+      mobilePageThree: { page: 2, descending: false, size: 3, building: '', expandedRoom: null },
+    };
+    const nextView = typeof previousViewMode === 'string' ? viewMap[previousViewMode] : previousViewMode;
+    const template = document.createElement('template');
+    template.innerHTML = comparisonView(comparisonResult, null, 'sale', null, '', null);
+    const nextPrices = template.content.querySelector('hc-notice-prices');
+    if (nextPrices && nextView !== null) nextPrices.initialView = nextView;
+    current.replaceWith(nextPrices);
+    return nextPrices.getViewState();
+  }, { comparisonResult, previousViewMode });
+}
+
+for (const [width, size] of [[1920, 5], [390, 3]]) {
+  test(`a run keeps the chosen price rows when delayed evidence and other reads arrive at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    const comparison = await comparisonWithPriceRows();
+    const rooms = comparison.json.result.noticePrice.confirmedRooms;
+    const evidence = Promise.withResolvers(), supplement = Promise.withResolvers(), conversation = Promise.withResolvers();
+    try {
+      await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : comparison);
+      await context.route('**' + retryRunPath + '/evidence', async route => {
+        await evidence.promise;
+        await route.fulfill({ json: { ...retryRun, contractVersion: 'comparison-evidence-detail/v1',
+          priceBreakdowns: rooms.map(room => ({ room: room.room, salePrice: { won: room.salePriceWon, items: [] } })) } });
+      });
+      await context.route('**' + retryRunPath + '/conversation', async route => {
+        await conversation.promise;
+        await route.fulfill({ json: { ...retryRun, contractVersion: 'analysis-conversation/v1',
+          turns: [], previousRunId: null, hasEarlier: false } });
+      });
+      await context.route('**' + retryRunPath + '/upload-supplement', async route => {
+        await supplement.promise;
+        await route.fulfill(temporaryReadError);
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(6500);
+      await page.goto(origin + '/' + retryRunHash);
+      const prices = page.locator('hc-notice-prices');
+      const filter = prices.locator('[data-price-filter]'), sort = prices.getByRole('button', { name: '합계 정렬' });
+      await prices.locator('[data-price-page-status]').getByText(`1–${size} / 9개`).waitFor();
+      await filter.selectOption('101');
+      await sort.click();
+      await prices.getByRole('button', { name: '다음' }).click();
+      const row = prices.locator('[data-price-row]:visible').first();
+      await row.getByRole('button', { name: '구성' }).click();
+      const expectedRoom = rooms[7 - size].room;
+      const assertChoices = async () => {
+        assert.equal(await sort.innerText(), '합계 높은 순');
+        assert.equal(await filter.inputValue(), '101');
+        assert.equal(await prices.locator('[data-price-page-status]').innerText(), `${size + 1}–${Math.min(8, size * 2)} / 8개`);
+        assert.equal(await row.getByRole('rowheader').innerText(), expectedRoom);
+        assert.equal(await row.getByRole('button').getAttribute('aria-expanded'), 'true');
+        assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+      };
+      await assertChoices();
+      await prices.getByText('세부 구성 자료를 확인하지 못했습니다.').filter({ visible: true }).waitFor();
+      conversation.resolve();
+      supplement.resolve();
+      await page.getByRole('heading', { name: '공고 PDF 보완 상태를 불러오지 못했습니다' }).waitFor();
+      await page.locator('#conversation-thread .conv-example').first().waitFor({ state: 'attached' });
+      await assertChoices();
+      evidence.resolve();
+      await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
+      await assertChoices();
+      await prices.locator('.notice-price-detail:visible').getByRole('heading', { name: '분양가 구성' }).waitFor();
+      await page.locator('[data-action="toggle-condition-details"]').click();
+      await assertChoices();
+      if (width === 1920) {
+        await page.locator('[data-action="toggle-rail"]').click();
+        await assertChoices();
+      }
+    } finally {
+      evidence.resolve(); conversation.resolve(); supplement.resolve();
+      await context.close();
+    }
+  });
+}
+
+test('price choices reset when leaving the comparison tab, run, analysis or account and obey read restrictions', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const comparison = await comparisonWithPriceRows();
+  const denied = { status: 403, json: { error: 'comparison_source_restricted' } };
+  const unavailable = { status: 409, json: { error: 'comparison_not_available' } };
+  let readOverride = null;
+  try {
+    await installRunReadFixture(context, ({ part, owner }) => {
+      if (part === 'status') return retryRunState('finished');
+      if (owner !== retryOwner.id) return denied;
+      return readOverride ?? comparison;
+    });
+    const otherRun = { ...retryRun, runId: 'b3000000-0000-4000-8000-000000000010' };
+    const otherAnalysis = { ...otherRun, analysisId: 'b3000000-0000-4000-8000-000000000011',
+      runId: 'b3000000-0000-4000-8000-000000000012' };
+    for (const target of [otherRun, otherAnalysis]) {
+      const path = '/api/v1/analyses/' + target.analysisId + '/runs/' + target.runId;
+      await context.route('**' + path, route => route.fulfill({ json: { ...retryRunState('finished').json, ...target } }));
+      await context.route('**' + path + '/result', route => route.fulfill({ json: { ...comparison.json, ...target } }));
+    }
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices'), filter = prices.locator('[data-price-filter]');
+    const sort = prices.getByRole('button', { name: '합계 정렬' });
+    const choose = async () => {
+      await filter.selectOption('101');
+      await sort.click();
+      await prices.getByRole('button', { name: '다음' }).click();
+      await prices.locator('[data-price-expand]:visible').first().click();
+    };
+    const expectDefaults = async () => {
+      await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+      assert.equal(await sort.innerText(), '합계 낮은 순');
+      assert.equal(await filter.inputValue(), '');
+      assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+    };
+    // 다른 검토 탭(내 자금·출퇴근·보고서)을 다녀오면 가격표 선택이 초기화된다.
+    for (const tabName of ['내 자금', '출퇴근', '보고서']) {
+      await choose();
+      await page.getByRole('link', { name: tabName, exact: true }).click();
+      await prices.waitFor({ state: 'detached' });
+      await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+      await expectDefaults();
+    }
+    // 다른 실행·다른 분석·같은 실행 재진입 시에도 이전 표 상태가 남지 않는다.
+    for (const target of [otherRun, otherAnalysis, retryRun]) {
+      await choose();
+      await page.goto(origin + '/#run/' + target.analysisId + '/' + target.runId);
+      await expectDefaults();
+    }
+    // 권한 제한(403 comparison_source_restricted) 후 다시 조회로 복구 시 초기화된다.
+    await choose();
+    readOverride = denied;
+    await page.goto(origin + '/#analyses');
+    await page.goto(origin + '/' + retryRunHash);
+    await page.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.', { exact: true }).waitFor();
+    assert.equal(await prices.count(), 0);
+    readOverride = null;
+    await page.getByRole('button', { name: '다시 조회', exact: true }).click();
+    await expectDefaults();
+    // 결과 조회 오류 후 다시 조회로 복구할 때도 초기화된다.
+    await choose();
+    readOverride = unavailable;
+    await page.goto(origin + '/#analyses');
+    await page.goto(origin + '/' + retryRunHash);
+    await page.getByRole('heading', { name: '분석을 불러오지 못했습니다.' }).waitFor();
+    assert.equal(await prices.count(), 0);
+    readOverride = null;
+    await page.getByRole('button', { name: '다시 조회', exact: true }).click();
+    await expectDefaults();
+    // 계정 전환(epoch 변경) 시 권한 제한을 따르고 재진입 시 초기화된다.
+    await choose();
+    await page.evaluate(user => window.__switchRunReader(user), retryOtherOwner);
+    await page.waitForURL(url => url.hash === '#home');
+    await page.goto(origin + '/' + retryRunHash);
+    await page.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.', { exact: true }).waitFor();
+    assert.equal(await prices.count(), 0);
+    await page.evaluate(user => window.__switchRunReader(user), retryOwner);
+    await page.waitForURL(url => url.hash === '#home');
+    await page.goto(origin + '/' + retryRunHash);
+    await expectDefaults();
+    // 로그아웃 후 다시 로그인하여 같은 실행에 들어가도 초기화된다.
+    await choose();
+    await page.locator('.topbar [data-action="account"]').click();
+    await page.getByRole('dialog').getByRole('button', { name: '로그아웃', exact: true }).click();
+    await page.waitForURL(url => url.hash === '#home');
+    await page.evaluate(user => window.__switchRunReader(user), retryOwner);
+    await page.goto(origin + '/' + retryRunHash);
+    await expectDefaults();
+    // 화면 숨김(세션 중단) 후 복구될 때도 이전 표 상태가 남지 않는다.
+    await choose();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.getByRole('heading', { name: '세션을 확인하고 있습니다.' }).waitFor();
+    assert.equal(await prices.count(), 0);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expectDefaults();
+  } finally {
+    await context.close();
+  }
+});
+
+test('게스트 예시 화면에서도 같은 화면 재렌더는 표 선택을 유지하고 탭·예시 전환 시 초기화한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const sample = (await comparisonWithPriceRows()).json.result;
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    return url.pathname === '/app/assets/comparison-example.json' ? route.fulfill({ json: sample }) : route.continue();
+  });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/#sample/saved');
+    const prices = page.locator('hc-notice-prices');
+    const filter = prices.locator('[data-price-filter]');
+    const sort = prices.getByRole('button', { name: '합계 정렬' });
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+    await filter.selectOption('101');
+    await sort.click();
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.locator('[data-price-expand]:visible').first().click();
+    // 같은 예시 화면에서 분석 조건을 펼쳐 재렌더해도 선택이 유지된다.
+    await page.locator('[data-action="toggle-condition-details"]').click();
+    assert.equal(await filter.inputValue(), '101');
+    assert.equal(await sort.innerText(), '합계 높은 순');
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–8 / 8개');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+    // 다른 탭(내 자금)을 다녀오면 초기화된다.
+    await page.getByRole('link', { name: '내 자금', exact: true }).click();
+    await prices.waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+    assert.equal(await filter.inputValue(), '');
+    assert.equal(await sort.innerText(), '합계 낮은 순');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+    // 다른 합성 예시(#sample/expanded)로 이동했다가 돌아와도 초기화된다.
+    await filter.selectOption('101');
+    await sort.click();
+    await page.getByRole('link', { name: '구 자동 확대', exact: true }).click();
+    await page.getByRole('link', { name: '같은 동 비교', exact: true }).click();
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+    assert.equal(await filter.inputValue(), '');
+    assert.equal(await sort.innerText(), '합계 낮은 순');
+  } finally {
+    await context.close();
+  }
+});
+
+test('새 응답에서 이전 동 필터가 사라지거나 비어 있으면 전체로 복원하고 페이지·펼침을 일관되게 보정한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const initialSpecs = [
+    ...Array.from({ length: 6 }, (_, i) => ({ building: '102', room: `102동 ${301 + i}호`, extra: BigInt(i) * 1000000n })),
+    ...Array.from({ length: 4 }, (_, i) => ({ building: '101', room: `101동 ${201 + i}호`, extra: BigInt(6 + i) * 1000000n })),
+  ];
+  const initialComparison = await comparisonWithPriceRows(initialSpecs);
+  const without102 = (await comparisonWithPriceRows([
+    ...Array.from({ length: 4 }, (_, i) => ({ building: '101', room: `101동 ${201 + i}호`, extra: BigInt(i) * 1000000n })),
+    ...Array.from({ length: 4 }, (_, i) => ({ building: '103', room: `103동 ${401 + i}호`, extra: BigInt(4 + i) * 1000000n })),
+  ])).json.result;
+  const singleBuilding = (await comparisonWithPriceRows(
+    Array.from({ length: 7 }, (_, i) => ({ building: '101', room: `101동 ${501 + i}호`, extra: BigInt(i) * 1000000n })),
+  )).json.result;
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : initialComparison);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices');
+    const filter = prices.locator('[data-price-filter]');
+    const sort = prices.getByRole('button', { name: '합계 정렬' });
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 10개').waitFor();
+    await filter.selectOption('102');
+    await sort.click();
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.locator('[data-price-expand]:visible').first().click();
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–6 / 6개');
+
+    // 1) 선택했던 102동이 새 응답에서 사라지면 전체("")로 복원되고 selectedIndex >= 0, page = 0, 펼침 해제.
+    const nextState = await remountNoticePrices(page, without102);
+    assert.equal(nextState.building, '');
+    assert.equal(nextState.page, 0);
+    assert.equal(nextState.descending, true);
+    assert.equal(nextState.expandedRoom, null);
+    assert.equal(await filter.evaluate(el => el.selectedIndex), 0);
+    assert.equal(await filter.inputValue(), '');
+    assert.equal(await sort.innerText(), '합계 높은 순');
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 8개');
+    assert.match(await prices.locator('[data-price-summary]').innerText(), /^가격이 확인된 대상 8개/);
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+    assert.equal(await prices.locator('[data-price-row]:visible').first().getByRole('rowheader').innerText(), '103동 404호');
+
+    // 2) previousView.building이 undefined여도 빈 선택(selectedIndex = -1)이 되지 않는다.
+    const undefState = await remountNoticePrices(page, without102, 'undefinedBuilding');
+    assert.equal(undefState.building, '');
+    assert.equal(await filter.evaluate(el => el.selectedIndex), 0);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 8개');
+
+    // 3) 동 필터를 고른 상태에서 새 응답에 1개 동만 남아 select가 사라져도 1페이지로 안전하게 복원된다.
+    await filter.selectOption('103');
+    const singleState = await remountNoticePrices(page, singleBuilding, {
+      page: 1, descending: false, size: 5, building: '103', expandedRoom: '103동 404호',
+    });
+    assert.equal(singleState.building, '');
+    assert.equal(singleState.page, 0);
+    assert.equal(singleState.expandedRoom, null);
+    assert.equal(await filter.count(), 0);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 7개');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('새 응답에서 행 수가 줄어 이전 페이지가 범위를 넘거나 비정상 값이 와도 마지막 유효 페이지로 보정한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const makeRooms = count => Array.from({ length: count }, (_, i) => ({
+    building: i % 2 === 0 ? '101' : '102',
+    room: `${i % 2 === 0 ? '101' : '102'}동 ${201 + i}호`,
+    extra: BigInt(i) * 1000000n,
+  }));
+  const initialComparison = await comparisonWithPriceRows(makeRooms(12));
+  const sevenRows = (await comparisonWithPriceRows(makeRooms(7))).json.result;
+  const twoRows = (await comparisonWithPriceRows(makeRooms(2))).json.result;
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : initialComparison);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices');
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 12개').waitFor();
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.getByRole('button', { name: '다음' }).click();
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '11–12 / 12개');
+
+    // 12개(3페이지, page = 2) -> 7개(2페이지)로 줄면 마지막 유효 페이지(page = 1, 6–7 / 7개)로 보정.
+    const clampedSeven = await remountNoticePrices(page, sevenRows);
+    assert.equal(clampedSeven.page, 1);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–7 / 7개');
+    assert.equal(await prices.locator('[data-price-row]:visible').count(), 2);
+    assert.equal(await prices.getByRole('button', { name: '이전' }).isDisabled(), false);
+    assert.equal(await prices.getByRole('button', { name: '다음' }).isDisabled(), true);
+
+    // 2개(1페이지)로 줄면 page = 0, 페이지네이션 숨김.
+    const clampedTwo = await remountNoticePrices(page, twoRows);
+    assert.equal(clampedTwo.page, 0);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–2 / 2개');
+    assert.equal(await prices.locator('[data-price-pagination]').isHidden(), true);
+
+    // 음수·NaN·비정수·Infinity 같은 비정상 page 값도 모두 0페이지로 방어한다.
+    for (const mode of ['negativePage', 'nanPage', 'floatPage', 'infinityPage']) {
+      const recovered = await remountNoticePrices(page, initialComparison.json.result, mode);
+      assert.equal(recovered.page, 0, mode);
+      assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 12개', mode);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test('새 응답에서 행 순서가 바뀌거나 펼친 호실이 사라져도 호실명 기준으로 정확히 펼침을 유지하거나 닫는다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const initialComparison = await comparisonWithPriceRows();
+  const baseRooms = initialComparison.json.result.noticePrice.confirmedRooms;
+  // 1) 순서 변경: 기존 6번 인덱스(101동 207호)를 1번 인덱스로 옮기고, 6번 인덱스 자리에 다른 호실(101동 208호)을 둔다.
+  const reorderedSpecs = [
+    baseRooms[0], baseRooms[6], baseRooms[2], baseRooms[3], baseRooms[4],
+    baseRooms[5], baseRooms[7], baseRooms[1], baseRooms[8],
+  ].map(entry => ({
+    building: entry.room.startsWith('102') ? '102' : '101',
+    room: entry.room,
+    extra: BigInt(entry.subtotalWon) - BigInt(baseRooms[0].subtotalWon),
+  }));
+  const reorderedResult = (await comparisonWithPriceRows(reorderedSpecs)).json.result;
+  // 2) 삭제: 101동 207호를 제거하고 같은 6번 인덱스·같은 금액대에 새 호실(101동 299호)을 넣는다.
+  const removedSpecs = baseRooms.map(entry => ({
+    building: entry.room.startsWith('102') ? '102' : '101',
+    room: entry.room === '101동 207호' ? '101동 299호' : entry.room,
+    extra: BigInt(entry.subtotalWon) - BigInt(baseRooms[0].subtotalWon),
+  }));
+  const removedResult = (await comparisonWithPriceRows(removedSpecs)).json.result;
+  // 3) 범위 이탈: 101동 207호가 최저가가 되어 1페이지로 밀려나면 2페이지에서는 닫힌다.
+  const movedOffPageSpecs = baseRooms.map(entry => ({
+    building: entry.room.startsWith('102') ? '102' : '101',
+    room: entry.room,
+    extra: entry.room === '101동 207호' ? -1000000n : BigInt(entry.subtotalWon) - BigInt(baseRooms[0].subtotalWon),
+  }));
+  const movedOffPageResult = (await comparisonWithPriceRows(movedOffPageSpecs)).json.result;
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : initialComparison);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices');
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+    await prices.getByRole('button', { name: '다음' }).click();
+    const targetRow = prices.locator('[data-price-row][data-room-key="101동 207호"]');
+    await targetRow.getByRole('button', { name: '구성' }).click();
+    assert.equal(await targetRow.getByRole('button').getAttribute('aria-expanded'), 'true');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+
+    // 순서가 뒤바뀌어 detailId 인덱스가 달라져도 정확히 101동 207호만 펼쳐진다.
+    const reorderedState = await remountNoticePrices(page, reorderedResult);
+    assert.equal(reorderedState.expandedRoom, '101동 207호');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+    assert.equal(await prices.locator('[data-price-row][data-room-key="101동 207호"] [data-price-expand]').getAttribute('aria-expanded'), 'true');
+    assert.equal(await prices.locator('[data-price-row][data-room-key="101동 208호"] [data-price-expand]').getAttribute('aria-expanded'), 'false');
+
+    // 펼친 호실이 사라지고 다른 호실이 같은 인덱스에 들어오면 아무 행도 펼쳐지지 않는다.
+    const removedState = await remountNoticePrices(page, removedResult);
+    assert.equal(removedState.expandedRoom, null);
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+    assert.equal(await prices.locator('[data-price-expand][aria-expanded="true"]').count(), 0);
+
+    // 101동 207호가 새 데이터에 남아 있지만 현재 2페이지 범위 밖(1페이지)으로 이동하면 닫힌다.
+    await remountNoticePrices(page, initialComparison.json.result, {
+      page: 1, descending: false, size: 5, building: '', expandedRoom: '101동 207호',
+    });
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+    const offPageState = await remountNoticePrices(page, movedOffPageResult);
+    assert.equal(offPageState.expandedRoom, null);
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
+    assert.equal(await prices.locator('[data-price-expand][aria-expanded="true"]').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('데스크톱과 모바일 폭 전환 시 첫 행 기준으로 페이지를 보정하고 숨김(width=0)과 마운트 폭 불일치를 방어한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const comparison = await comparisonWithPriceRows();
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : comparison);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices');
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+
+    // 데스크톱(5개) 2페이지(6–9 / 9개, 첫 행 인덱스 5 = 101동 206호)에서 첫 행 펼침.
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.locator('[data-price-page-status]').getByText('6–9 / 9개').waitFor();
+    await prices.locator('[data-price-row][data-room-key="101동 206호"] [data-price-expand]').click();
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+
+    // 컨테이너가 display: none(width = 0)이 되어도 모바일(size = 3)로 잘못 전환되지 않는다.
+    const hiddenState = await page.evaluate(async () => {
+      const panel = document.querySelector('.price-panel');
+      panel.style.display = 'none';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const stateWhileHidden = document.querySelector('hc-notice-prices').getViewState();
+      panel.style.display = '';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { stateWhileHidden, stateAfterShow: document.querySelector('hc-notice-prices').getViewState() };
+    });
+    assert.equal(hiddenState.stateWhileHidden.size, 5);
+    assert.equal(hiddenState.stateWhileHidden.page, 1);
+    assert.equal(hiddenState.stateAfterShow.size, 5);
+    assert.equal(hiddenState.stateAfterShow.page, 1);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–9 / 9개');
+
+    // 데스크톱(1920px, size 5, page 1 -> 인덱스 5) -> 모바일(390px, size 3): floor(5 / 3) = 1 -> 4–6 / 9개, 101동 206호 펼침 유지.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await prices.locator('[data-price-page-status]').getByText('4–6 / 9개').waitFor();
+    assert.equal(await prices.locator('[data-price-row][data-room-key="101동 206호"] [data-price-expand]').getAttribute('aria-expanded'), 'true');
+    assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
+
+    // 모바일 3페이지(7–9 / 9개, 인덱스 6) -> 데스크톱(1920px, size 5): floor(6 / 5) = 1 -> 6–9 / 9개.
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.locator('[data-price-page-status]').getByText('7–9 / 9개').waitFor();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await prices.locator('[data-price-page-status]').getByText('6–9 / 9개').waitFor();
+
+    // 모바일 2페이지(4–6 / 9개, 인덱스 3) -> 데스크톱(1920px, size 5): floor(3 / 5) = 0 -> 1–5 / 9개.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await prices.locator('[data-price-page-status]').getByText('4–6 / 9개').waitFor();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+
+    // 마운트 직후 previousView.size(3)와 실제 폭(1920px -> 5)이 다를 때도 즉시 보정된다.
+    const mountedDesktop = await remountNoticePrices(page, comparison.json.result, 'mobilePageThree');
+    assert.equal(mountedDesktop.size, 5);
+    assert.equal(mountedDesktop.page, 1);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–9 / 9개');
+
+    // 마운트 직후 previousView.size(5)와 실제 폭(390px -> 3)이 다를 때도 즉시 보정된다.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await prices.locator('[data-price-page-status]').getByText('4–6 / 9개').waitFor();
+    const mountedMobile = await remountNoticePrices(page, comparison.json.result, 'desktopPageTwo');
+    assert.equal(mountedMobile.size, 3);
+    assert.equal(mountedMobile.page, 1);
+    assert.equal(await prices.locator('[data-price-page-status]').innerText(), '4–6 / 9개');
+  } finally {
+    await context.close();
+  }
+});
+
+test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격표 포커스를 유지하고 탭 이동 시 초기화한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+  const comparison = await comparisonWithPriceRows();
+  const rooms = comparison.json.result.noticePrice.confirmedRooms;
+  const evidence = Promise.withResolvers();
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : comparison);
+    await context.route('**' + retryRunPath + '/evidence', async route => {
+      await evidence.promise;
+      await route.fulfill({
+        json: {
+          ...retryRun,
+          contractVersion: 'comparison-evidence-detail/v1',
+          priceBreakdowns: rooms.map(room => ({ room: room.room, salePrice: { won: room.salePriceWon, items: [] } })),
+        },
+      });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6500);
+    await page.goto(origin + '/' + retryRunHash);
+    const prices = page.locator('hc-notice-prices');
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+
+    const marketToggle = page.locator('details.market-row-toggle').first();
+    const scopeMethod = page.locator('details.keypage-scope-method');
+    const scopeBreakdown = page.locator('details.scope-breakdown');
+    const collectionDisclosure = page.locator('details.collection-disclosure');
+    await marketToggle.locator('> summary').click();
+    await scopeMethod.locator('> summary').click();
+    await scopeBreakdown.locator('> summary').click();
+    await collectionDisclosure.locator('> summary').click();
+    assert.equal(await marketToggle.evaluate(node => node.open), true);
+    assert.equal(await scopeMethod.evaluate(node => node.open), true);
+    assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
+    assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
+
+    await prices.getByRole('button', { name: '다음' }).click();
+    await prices.locator('[data-price-page-status]').getByText('6–9 / 9개').waitFor();
+    const expandButton = prices.locator('[data-price-expand="101동 206호"]');
+    await expandButton.click();
+    await expandButton.focus();
+
+    evidence.resolve();
+    await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
+    assert.equal(await marketToggle.evaluate(node => node.open), true);
+    assert.equal(await scopeMethod.evaluate(node => node.open), true);
+    assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
+    assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-price-expand')), '101동 206호');
+
+    await page.getByRole('link', { name: '내 자금', exact: true }).click();
+    await prices.waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+    await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
+    assert.equal(await marketToggle.evaluate(node => node.open), false);
+    assert.equal(await scopeMethod.evaluate(node => node.open), false);
+    assert.equal(await scopeBreakdown.evaluate(node => node.open), false);
+    assert.equal(await collectionDisclosure.evaluate(node => node.open), false);
+  } finally {
+    evidence.resolve();
+    await context.close();
+  }
+});
 
 const marketInput = {
   kind: 'notice', noticeSource: 'applyhome_remainder', houseManageNo: '9900000001',
