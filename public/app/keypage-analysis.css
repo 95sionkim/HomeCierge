@@ -20,6 +20,13 @@
   gap: 10px;
   margin-block: 0 10px;
 }
+.keypage-comparison .result-heading .badge.verified {
+  color: var(--primary);
+  background: linear-gradient(115deg, var(--primary-soft), #f4edff);
+  border: 1px solid #dfd8f4;
+  gap: 5px;
+  padding: 5px 9px;
+}
 .keypage-comparison .result-heading p {
   margin-block: 0;
 }

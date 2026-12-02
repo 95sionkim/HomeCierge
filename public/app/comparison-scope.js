@@ -347,11 +347,7 @@ function renderCandidateCard(candidate, role, isAreaClass) {
     : Number.isSafeInteger(candidate.rank)
       ? `<span class="scope-rank-chip">${candidate.rank}순위</span>`
       : badge('partial', 'circle-pause', '순위 보류');
-  const cardStatus = isTarget
-    ? ''
-    : trade.hasProvisional
-      ? badge('partial', 'chart-pie', '잠정 · 일부 확인')
-      : badge('verified', 'circle-check', dist?.status === 'confirmed' ? '비교 가능' : '거래 통계 확인');
+  const cardStatus = !isTarget && trade.hasProvisional ? badge('partial', 'chart-pie', '잠정 · 일부 확인') : '';
   const distHtml =
     dist?.status === 'confirmed' && typeof dist.meters === 'number'
       ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">${esc(distanceBasisLabel(dist) || '직선거리')}</small>`
@@ -371,7 +367,7 @@ function renderCandidateCard(candidate, role, isAreaClass) {
       <div class="scope-card-title">
         <div class="scope-card-tags">${rankLabel}${cardStatus}${charChips}</div>
         <h3>${esc(candidate.name || '단지명 미확인')}</h3>
-        <span class="scope-card-meta code">${esc(candidate.localityCode || '지역코드 미확인')}</span>
+        ${candidate.localityCode ? '' : '<span class="scope-card-meta">지역코드 미확인</span>'}
       </div>
     </div>
     <dl class="scope-card-dl">
