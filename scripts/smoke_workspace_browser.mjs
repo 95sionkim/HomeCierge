@@ -72,6 +72,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.locator('[data-result-status]').waitFor({ timeout: 35_000 });
     step = 'fund_entry';
     await page.getByRole('link',{name:'내 자금',exact:true}).click();
+    await page.getByRole('button',{name:'자금 관리',exact:true}).click();
     await page.getByRole('button',{name:'자금 입력'}).click();
     await page.locator('#fund-amount').fill('9007199254740993');
     await page.locator('#fund-date').fill('2026-10-20');
@@ -97,6 +98,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await page.locator('[data-result-status]').waitFor();
     check(new URL(page.url()).hash === hash, 'be11_browser_restore_same_run');
     await page.getByRole('link',{name:'내 자금',exact:true}).click();
+    await page.getByRole('button',{name:'자금 관리',exact:true}).click();
     await page.locator('.fund-entry strong').getByText('0원',{exact:true}).waitFor();
     step = 'analysis_legacy_law_address';
     let lawRequests = 0;
@@ -115,7 +117,7 @@ export async function checkWorkspaceInBrowser({ apiPort, dbOrigin, owner, notice
     await original.waitFor();
     check(newsRequests === 1 && await original.getAttribute('href') === 'https://example.org/article/1','workspace_news_original');
     await referenceDisplay(false);
-    await page.getByRole('button',{name:'다시 조회'}).click();
+    await page.getByRole('button',{name:'새로고침',exact:true}).click();
     await page.getByText('출처 표시 보류',{exact:true}).waitFor();
     check(await original.count() === 0,'workspace_revoked_news_removed');
   } catch {
