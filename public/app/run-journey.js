@@ -87,7 +87,7 @@ export function runJourney(run, title, caption, region, originLink) {
       <p class="journey-current-task" role="status"><span class="journey-status-dot" aria-hidden="true"></span><span id="journey-status">${esc(task)}</span></p></div>
     <div class="journey-actions"><button class="journey-cancel" type="button" data-action="cancel">분석 취소</button>${originLink}</div>
     <details class="journey-run-info"${detailsOpen ? ' open' : ''}><summary>분석 정보 ${icon('chevron-down')}</summary><p>${esc(caption)}</p>${region || ''}
-      <dl><div><dt>접수일</dt><dd>${esc(dateText(todayKst(run.submittedAt)))}</dd></div><div><dt>공고 번호</dt><dd>${esc(run.input?.noticeNo ?? '—')}</dd></div><div><dt>모델 번호</dt><dd>${esc(run.input?.modelNo ?? '—')}</dd></div></dl>
+      <dl><div><dt>접수일</dt><dd>${esc(dateText(todayKst(run.submittedAt)))}</dd></div><div><dt>공고 번호</dt><dd>${esc(run.input?.noticeNo ?? '—')}</dd></div><div><dt>모델 번호</dt><dd>${esc(run.input?.modelNo ?? run.selection?.modelNo ?? '—')}</dd></div></dl>
       <button class="text-button" type="button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></details>
   </div></section>`;
 }

@@ -411,6 +411,27 @@ test('upload-supplement private tables keep RLS and zero direct grants while RPC
   );
 });
 
+test('an upload supplement of a managed capture keeps its request code separate from a verified notice location', async () => {
+  const owner = await createUser();
+  const { analysisId } = await createNoticeWorkspace(owner);
+  const { request, result, comparison } = buildCollectedCapture({ docMode: 'missing', withEvidence: false });
+  await as('service_role');
+  const snapshotId = await rpc('save_ingestion_snapshot', owner, analysisId, randomUUID(), json(request), json(result));
+  await as('authenticated', owner);
+  const base = await rpc('enqueue_analysis_run', analysisId, randomUUID(), json({ kind: 'snapshot', snapshotId }));
+  await as('service_role');
+  const job = await rpc('claim_analysis_run', 300, base.runId);
+  await rpc('finish_analysis_comparison', job.runId, job.generation, job.leaseToken, null, null, json(comparison));
+
+  const upload = await registerUpload(owner, analysisId);
+  await as('authenticated', owner);
+  const supplement = await rpc('enqueue_upload_supplement_run', analysisId, base.runId, upload.id, randomUUID());
+  const { selection } = await rpc('get_analysis_run', analysisId, supplement.runId);
+  assert.equal(selection.regionName, '지역 코드 99999');
+  assert.equal(selection.addressRegion, null);
+  assert.equal(selection.houseType, houseType);
+});
+
 test('enqueue, context and status enforce verified ownership, storage presence, idempotency and cross-account 404', async () => {
   const owner = await createUser();
   const peer = await createUser();
@@ -539,6 +560,9 @@ test('bound owner upload persists snapshot, funding schedules, recomputed compar
   const comp = await rpc('get_analysis_comparison', analysisId, finished.runId);
   const projected = await rpc('get_analysis_comparison_evidence', analysisId, finished.runId);
   assert.deepEqual(projected.comparison, comp);
+  const { selection } = await rpc('get_analysis_run', analysisId, finished.runId);
+  assert.equal(selection.regionName, '합성 가람구');
+  assert.equal(selection.addressRegion, null);
   assert.ok(projected.snapshot.result_snapshot.catalog.documents.some(doc => doc.id === 'upload:' + upload.id));
   assert.equal(comp.result.target.supplyArea.status, 'confirmed');
   assert.equal(comp.result.target.supplyArea.evidence[0].document, `upload:${upload.id}`);

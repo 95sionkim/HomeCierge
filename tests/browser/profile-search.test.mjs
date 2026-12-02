@@ -716,7 +716,7 @@ test('comparison chat separates explicit shared profile requests for guests and 
       contractVersion: 'shared-profile/v1',
       revision: 1,
       updatedAt: '2026-11-20T09:00:00Z',
-      conditions: { region_codes: ['11215'], budget_max_won: '700000000' },
+      conditions: { region_codes: ['11215'], sale_price_budget_max_won: '700000000' },
       destination: null,
       proposals: [],
       nextCursor: null,

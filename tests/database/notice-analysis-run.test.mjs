@@ -171,6 +171,108 @@ beforeEach(async () => {
 
 after(async () => db?.close());
 
+test('run selection uses the frozen owner capture and a scoped region name after the listed edition changes', async () => {
+  const owner = await createAnalysis(), peer = await createAnalysis();
+  const { input, run, job, captureWork } = await start(owner, listing(), fixtureBasis);
+  await db.exec('reset role');
+  await db.query("update public.analyses set title='합성 고정 단지' where id=$1", [owner.analysisId]);
+  // 다른 회차·주택형의 목록으로 바뀌어도 접수 때 확정한 모델만 표시한다.
+  await db.exec(`update private.notice_directory_publication
+    set index_value = jsonb_set(
+      jsonb_set(
+        jsonb_set(index_value, '{notices,0,edition}', '"2000-01-01"'::jsonb),
+        '{notices,0,models,0,houseType}', '"059.1234B"'::jsonb
+      ),
+      '{notices,0,sourceIds}', '["applyhome_remainder","applyhome_remainder_model"]'::jsonb
+    )`);
+  const selection = { title: '합성 고정 단지', modelNo, houseType, regionName: '합성 가람구', addressRegion: null };
+  await as('authenticated', owner.userId);
+  assert.deepEqual((await getRun(owner, run)).selection, selection);
+  await as('authenticated', peer.userId);
+  await assert.rejects(getRun(owner, run), missing);
+
+  const { request, result } = capture(input, captureWork);
+  await as('service_role');
+  const done = await finish(job, request, result);
+  await as('authenticated', owner.userId);
+  const recalculated = await enqueue(owner, { kind: 'snapshot', snapshotId: done.snapshotId });
+  assert.deepEqual((await getRun(owner, recalculated)).selection, selection);
+
+  for (const regionCodes of [[], [regionCode, '11110'], [99999], [regionCode]]) {
+    await db.exec('reset role');
+    await db.query(`update private.analysis_runs
+      set notice_request = jsonb_set(notice_request, '{requestRegionCodes}', $2::jsonb)
+      where id = $1`, [run.runId, JSON.stringify(regionCodes)]);
+    await as('authenticated', owner.userId);
+    const regionName = regionCodes.length === 1 && regionCodes[0] === regionCode ? selection.regionName : null;
+    assert.equal((await getRun(owner, run)).selection.regionName, regionName);
+    assert.equal((await getRun(owner, recalculated)).selection.regionName, regionName);
+  }
+
+  await db.exec('reset role; delete from private.notice_directory_publication');
+  await as('authenticated', owner.userId);
+  assert.deepEqual((await getRun(owner, run)).selection, { ...selection, regionName: '지역 코드 99999' });
+
+  await db.exec('reset role');
+  await setPermission('mois_legal_region_codes', 'display_permission', 'denied');
+  await as('authenticated', owner.userId);
+  assert.deepEqual((await getRun(owner, run)).selection, { ...selection, regionName: null });
+  const blocked = (await getRun(owner, recalculated)).selection;
+  assert.equal(blocked.title, selection.title);
+  assert.equal(blocked.houseType, null);
+  assert.equal(blocked.regionName, null);
+});
+
+test('a managed capture uses an exact same-edition address display only while the publication is available', async () => {
+  const owner = await createAnalysis();
+  const { input, run, captureWork } = await start(owner, listing(), fixtureBasis);
+  const { request, result } = capture(input, captureWork);
+  const snapshotId = await rpc('save_ingestion_snapshot', owner.userId, owner.analysisId, randomUUID(),
+    JSON.stringify(request), JSON.stringify(result));
+  await as('authenticated', owner.userId);
+  const managed = await enqueue(owner, { kind: 'snapshot', snapshotId });
+  assert.equal((await getRun(owner, managed)).selection.regionName, '지역 코드 99999');
+
+  const sourceNotice = listing().notices[0];
+  const addressOnly = { ...sourceNotice, edition: input.edition, regionCode: null, addressRegion: '경기도 합성시' };
+  const setPublishedNotice = async candidate => {
+    await db.exec('reset role');
+    await db.query(`update private.notice_directory_publication
+      set index_value = jsonb_set(index_value, '{notices,0}', $1::jsonb)`, [JSON.stringify(candidate)]);
+    await as('authenticated', owner.userId);
+  };
+  for (const same of [
+    { edition: '2000-01-01' },
+    { houseManageNo: '9900000077' },
+    { noticeNo: '9900000077' },
+    { sourceIds: ['applyhome_remainder', 'applyhome_remainder_model'] },
+    { sourceIds: ['applyhome_apt', 'applyhome_apt_model', 'applyhome_remainder'] },
+  ]) {
+    await setPublishedNotice({ ...addressOnly, ...same });
+    assert.equal((await getRun(owner, managed)).selection.addressRegion, null);
+  }
+
+  await setPublishedNotice(addressOnly);
+  let selected = (await getRun(owner, managed)).selection;
+  assert.equal(selected.addressRegion, '경기도 합성시');
+  assert.equal(selected.regionName, null);
+  assert.equal(selected.houseType, houseType);
+  selected = (await getRun(owner, run)).selection;
+  assert.equal(selected.regionName, '합성 가람구');
+  assert.equal(selected.addressRegion, null);
+
+  await db.exec('reset role');
+  await setPermission('applyhome_remainder', 'display_permission', 'denied');
+  await as('authenticated', owner.userId);
+  assert.equal((await getRun(owner, managed)).selection.addressRegion, null);
+  await db.exec('reset role');
+  await setPermission('applyhome_remainder', 'display_permission', 'allowed');
+  await db.exec(`update private.notice_directory_publication
+    set index_value = jsonb_set(index_value, '{observedAt}', '"2000-01-01T00:00:00Z"'::jsonb)`);
+  await as('authenticated', owner.userId);
+  assert.equal((await getRun(owner, managed)).selection.addressRegion, null);
+});
+
 test('a leased notice stores validated payments and its comparison atomically for the owner', async () => {
   const owner = await createAnalysis(), peer = await createAnalysis();
   const {input,job,captureWork} = await start(owner,listing(),fixtureBasis);

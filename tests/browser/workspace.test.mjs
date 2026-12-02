@@ -349,6 +349,64 @@ function marketRunState(input = marketInput) {
   return response;
 }
 
+test('direct run links show the selected notice and region with zero directory requests', async () => {
+  const context = await browser.newContext();
+  const selection = { title: '합성 실행 고정 단지', modelNo: '01', houseType: '059.9314B', regionName: '서울특별시 동대문구' };
+  let status = 'running';
+  let managed = false;
+  await installRunReadFixture(context, async ({ part }) => {
+    if (part === 'status') {
+      const { json } = retryRunState(status);
+      return { json: { ...json,
+        input: managed ? { kind: 'snapshot', snapshotId: retryRun.snapshotId } : marketInput,
+        selection: managed ? { ...selection, regionName: null, addressRegion: '경기도 합성시' } : selection,
+      } };
+    }
+    const { json } = await retryComparison();
+    return { json: { ...json, result: { ...json.result, target: {
+      ...json.result.target, name: selection.title, houseType: selection.houseType, exclusiveAreaM2: '59.9314', areaClass: 59,
+    } } } };
+  });
+  const directory = JSON.parse(await readFile(new URL('../../public/app/assets/directory-example.json', import.meta.url)));
+  directory.dataOrigin = 'collected';
+  await context.route('**/api/v1/notices?*', route => route.fulfill({ json: directory }));
+  try {
+    const page = await context.newPage();
+    const directoryRequests = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (['/api/v1/notices', '/api/v1/notices/regions', '/api/v1/notices/lookup'].includes(path)) directoryRequests.push(path);
+    });
+    await page.goto(origin + '/' + retryRunHash);
+    const active = page.locator('[data-run-status="running"]');
+    await active.getByRole('heading').filter({ hasText: selection.title }).waitFor();
+    await active.locator('.journey-run-info summary').click();
+    await active.locator('.region-chip').getByText(selection.regionName).waitFor();
+    await active.getByText(marketInput.noticeNo, { exact: true }).waitFor();
+
+    status = 'finished';
+    await page.goto(origin + '/' + retryRunHash + '/news');
+    const summary = page.getByRole('region', { name: '선택한 집' });
+    await summary.getByText(selection.title, { exact: true }).waitFor();
+    await summary.getByText('59㎡형 · 전용 59.9314㎡').waitFor();
+    await page.locator('.analysis-context .region-chip').getByText(selection.regionName).waitFor();
+
+    await page.goto(origin + '/' + retryRunHash);
+    await summary.getByText(selection.title, { exact: true }).waitFor();
+    await page.getByRole('heading', { name: /공고 가격/ }).waitFor();
+    managed = true;
+    await page.goto(origin + '/' + retryRunHash + '/news');
+    await page.locator('.analysis-context .region-chip-address').getByText('경기도 합성시').waitFor();
+    assert.deepEqual(directoryRequests, []);
+
+    await summary.getByRole('link', { name: '다른 공고 보기' }).click();
+    await page.locator('button.notice-card').first().waitFor();
+    assert.deepEqual(directoryRequests, ['/api/v1/notices']);
+  } finally {
+    await context.close();
+  }
+});
+
 test('refreshing held sales keeps the same analysis, input and retry key and opens a new run', { timeout: 18000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   let firstStarted, releaseFirst;
