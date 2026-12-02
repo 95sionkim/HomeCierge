@@ -403,3 +403,41 @@ test('partial, failed, confirmed empty, and undecided date windows remain distin
   assert.equal((await one(`select count(*)::int as count from public.ingestion_collections
     where snapshot_id = $1 and collection_kind = 'trade'`, [undecidedId])).count, 0);
 });
+
+test('comparison source metadata agrees with recorded collections across historical trade scopes and D-02', async () => {
+  const cases = [
+    { kinds: ['sale'], document: 'official' },
+    { kinds: ['presale_right'], document: 'upload' },
+    { kinds: ['occupancy_right'], document: null },
+    { kinds: ['presale_right', 'occupancy_right'], document: null },
+    { kinds: ['sale', 'presale_right', 'occupancy_right'], document: 'official', incomplete: true },
+    { kinds: ['sale', 'occupancy_right'], document: 'official', undecided: true },
+  ];
+  for (const { kinds, document, incomplete, undecided } of cases) {
+    const capture = replay(fixture => {
+      fixture.request.tradeKinds = kinds;
+      if (undecided) {
+        fixture.request.asOf = '2028-02-29';
+        delete fixture.request.start;
+        delete fixture.request.end;
+      }
+      if (incomplete) fixture.pages = fixture.pages.filter(page => page.page === 1 && page.source !== 'apt_rights');
+      if (document) {
+        for (const row of fixture.evidence) row.document.source = document;
+      } else {
+        fixture.evidence = [];
+      }
+    });
+    await setRole('service_role');
+    const id = await save(ownerA, randomUUID(), capture.result, capture.request);
+    await db.exec('reset role');
+    const recorded = (await db.query('select distinct source_id from public.ingestion_collections where snapshot_id = $1', [id])).rows;
+    const expected = new Set(recorded.map(row => row.source_id));
+    if (document) expected.add(document === 'official' ? 'applyhome_notice_pdf' : 'user_upload');
+    expected.add('synthetic_external');
+    const { sources } = await one('select private.comparison_sources($1, $2) as sources', [id, ['synthetic_external', 'synthetic_external']]);
+    assert.deepEqual(sources.slice().sort(), [...expected].sort());
+  }
+  const missing = await one('select private.comparison_sources($1, $2) as sources', [randomUUID(), ['synthetic_external', null, 'synthetic_external']]);
+  assert.deepEqual(missing.sources.slice().sort(), [null, 'synthetic_external'].sort());
+});
