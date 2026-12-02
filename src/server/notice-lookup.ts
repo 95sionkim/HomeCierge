@@ -99,9 +99,11 @@ export type ChatHomeOperation =
       requestId: string;
       message: string;
       replyAction: ChatReplyAction;
+      profile?: { id: string; revision: number };
       query: string | null;
       mode: ResolvedLookupMode | null;
     }
+  | { action: 'stopReply'; chatId: string; replyId: string }
   | { action: 'prepareSearch'; chatId: string; replyId: string }
   | {
       action: 'decideSearch';
@@ -591,7 +593,7 @@ export function buildChatSearchSummary(
 
 export type ChatRouteTarget = {
   chatId?: string;
-  sub?: 'messages' | 'analyses' | 'replyDecision';
+  sub?: 'messages' | 'analyses' | 'replyDecision' | 'stopReply';
   replyId?: string;
 };
 
@@ -697,13 +699,19 @@ export async function serveChatHome(
 
   if (target.sub === 'messages') {
     const body = await readJsonRequest(request, 'invalid_chat_input');
-    if (!isDataRecord(body) || !Object.keys(body).every(k => k === 'requestId' || k === 'message' || k === 'mode')) {
+    if (!isDataRecord(body) || !Object.keys(body).every(k => ['requestId','message','mode','profileId','profileRevision'].includes(k))) {
       throw new ApiError('invalid_chat_input');
     }
     if (!isUuid(body.requestId)) throw new ApiError('invalid_chat_input');
     const explicitMode = body.mode === undefined ? 'auto' : body.mode;
     if (explicitMode !== 'auto' && explicitMode !== 'name' && explicitMode !== 'number') {
       throw new ApiError('invalid_chat_input');
+    }
+    let profile: { id: string; revision: number } | undefined;
+    if (Object.hasOwn(body, 'profileId') || Object.hasOwn(body, 'profileRevision')) {
+      if (!isUuid(body.profileId) || typeof body.profileRevision !== 'number' ||
+          !Number.isSafeInteger(body.profileRevision) || body.profileRevision < 0) throw new ApiError('invalid_chat_input');
+      profile = { id: body.profileId.toLowerCase(), revision: body.profileRevision };
     }
     const classified = classifyChatInput(body.message, explicitMode);
     if (!classified) throw new ApiError('invalid_chat_input');
@@ -715,6 +723,7 @@ export async function serveChatHome(
         requestId: body.requestId.toLowerCase(),
         message: classified.message,
         replyAction: classified.action,
+        ...(profile ? { profile } : {}),
         query: classified.query,
         mode: classified.mode,
       },
@@ -748,6 +757,14 @@ export async function serveChatHome(
     }
 
     return respond(await withChatRecommendations({ ...saved, lookup, lookupError }, deps.asOf, request.signal, deps.getNoticeSearchIndex), 200);
+  }
+
+  if (target.sub === 'stopReply') {
+    if (!isUuid(target.replyId)) throw new ApiError('invalid_chat_input');
+    const body = await readJsonRequest(request, 'invalid_chat_input');
+    if (!isDataRecord(body) || Object.keys(body).length) throw new ApiError('invalid_chat_input');
+    const stopped = await deps.chatHome({ action: 'stopReply', chatId, replyId: target.replyId.toLowerCase() }, request.signal);
+    return respond(stopped, 200);
   }
 
   if (target.sub === 'replyDecision') {

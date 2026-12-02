@@ -56,7 +56,9 @@ export function createBackend(config: BackendConfig): Backend {
       return data;
     },
     async chatHome(op, signal) {
-      const rpc = op.action === 'list'
+      const rpc = op.action === 'stopReply'
+        ? client.rpc('cancel_chat_agent_reply', { p_chat_id: op.chatId, p_reply_id: op.replyId })
+        : op.action === 'list'
         ? client.rpc('list_chats', { ...(op.before ? { p_before: op.before } : {}), p_limit: op.limit })
         : op.action === 'create'
           ? client.rpc('create_chat', { p_request_key: op.requestId, ...(op.title !== null ? { p_title: op.title } : {}) })
@@ -65,7 +67,8 @@ export function createBackend(config: BackendConfig): Backend {
             : op.action === 'rename'
               ? client.rpc('rename_chat', { p_chat_id: op.chatId, p_title: op.title })
               : op.action === 'message'
-                ? client.rpc('post_chat_message', {
+                ? client.rpc(op.profile ? 'post_profile_chat_message' : 'post_chat_message', {
+                    ...(op.profile ? { p_profile_id: op.profile.id, p_profile_revision: op.profile.revision } : {}),
                     p_chat_id: op.chatId,
                     p_request_key: op.requestId,
                     p_message: op.message,

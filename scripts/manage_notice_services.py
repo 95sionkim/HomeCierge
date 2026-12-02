@@ -20,7 +20,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent_llm import OpenAIResponsesProvider
-from agent_worker import process_once as process_agent_reply
+from agent_worker import cancellable_chat, process_once as process_agent_reply
+from functools import partial
 from notice_run_capture import NoticeWorkerConfigurationError, live_notice_transports
 from process_data_deletion import process_once as process_deletion
 from run_analysis_worker import run_once
@@ -260,6 +261,7 @@ def serve(secret_dir, role, environment='development'):
                     outcome = process_agent_reply(
                         client,
                         lambda model: OpenAIResponsesProvider(model=model, api_key=llm_key),
+                        chat_runner=partial(cancellable_chat, api_key=llm_key),
                     )['status']
                     record(path, state, outcome, **({} if outcome == 'idle' else {'lastJobStatus': outcome}))
                     if outcome != 'idle':

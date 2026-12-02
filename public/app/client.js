@@ -294,10 +294,21 @@ export async function renameChat(chatId, title, signal) {
   return data;
 }
 
-export async function sendChatMessage(chatId, { requestId, message, mode = 'auto' } = {}, signal) {
+export async function sendChatMessage(chatId, { requestId, message, mode = 'auto', profileId, profileRevision } = {}, signal) {
   if (!uuid.test(chatId) || !uuid.test(requestId) || typeof message !== 'string') throw apiError('invalid_chat_input');
-  const data = await request('/api/v1/chats/' + chatId + '/messages', 'POST', { requestId, message, mode }, signal);
+  const selected = profileId === undefined && profileRevision === undefined ? {} : { profileId, profileRevision };
+  if (Object.keys(selected).length && (!uuid.test(profileId) || !validRevision(profileRevision))) throw apiError('invalid_chat_input');
+  const data = await request('/api/v1/chats/' + chatId + '/messages', 'POST', { requestId, message, mode, ...selected }, signal);
   if (data?.contractVersion !== 'chat-message/v1' || data.chatId !== chatId) throw apiError('backend_unavailable');
+  return data;
+}
+
+export async function cancelChatAgentReply(chatId, replyId, signal) {
+  if (!uuid.test(chatId) || !uuid.test(replyId)) throw apiError('invalid_chat_input');
+  const data = await request('/api/v1/chats/' + chatId + '/replies/' + replyId + '/stop', 'POST', {}, signal);
+  if (data?.contractVersion !== 'chat-stop/v1' || data.chatId !== chatId || data.agentReply?.id !== replyId) {
+    throw apiError('backend_unavailable');
+  }
   return data;
 }
 
@@ -568,6 +579,14 @@ function validProfileProposal(p) {
     && Object.keys(p.patch).length > 0 && Object.keys(p.previous).length === Object.keys(p.patch).length
     && Object.keys(p.patch).every(key => Object.hasOwn(p.previous, key));
 }
+function validNamedProfiles(data) {
+  if (data.profiles === undefined) return true;
+  return Array.isArray(data.profiles) && data.profiles.every(p => p && uuid.test(p.id)
+    && typeof p.name === 'string' && profileValues(p.conditions) && (p.destination === null || typeof p.destination === 'string'))
+    && (data.selectedProfile === null || data.profiles.some(p =>
+      p.id === data.selectedProfile?.id && p.name === data.selectedProfile.name))
+    && Array.isArray(data.namedHistory);
+}
 async function profileRpc(name, params, signal) {
   const session = await currentSession();
   if (!identity(session)) throw apiError('authentication_required');
@@ -586,7 +605,7 @@ async function profileRpc(name, params, signal) {
     if (error.code === 'PT403') throw apiError('profile_regions_unavailable');
     throw databaseError(error);
   }
-  if (data?.contractVersion !== 'shared-profile/v1' || !validRevision(data.revision) ||
+  if (data?.contractVersion !== 'shared-profile/v1' || !validRevision(data.revision) || !validNamedProfiles(data) ||
       (data.updatedAt !== null && !validTimestamp(data.updatedAt)) ||
       (data.destination !== null && typeof data.destination !== 'string') ||
       !profileValues(data.conditions) || !Array.isArray(data.proposals) || data.proposals.length > 30 ||
@@ -597,6 +616,10 @@ async function profileRpc(name, params, signal) {
 }
 export function readSharedProfile(signal, before = null) {
   return profileRpc('read_search_profile', { p_before: before }, signal);
+}
+export function manageSearchProfile({ action, requestId, baseRevision, profileId = null, changes = {} }, signal) {
+  return profileRpc('manage_search_profile', { p_action: action, p_request_id: requestId, p_base_revision: baseRevision,
+    p_profile_id: profileId, p_changes: changes }, signal);
 }
 export async function listProfileRegions(signal) {
   const session = await currentSession();

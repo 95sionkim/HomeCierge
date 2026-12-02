@@ -733,6 +733,8 @@ export type Database = {
         Args: { p_analysis_id: string; p_run_id: string }
         Returns: Json
       }
+      cancel_chat_agent_reply: { Args: { p_chat_id: string; p_reply_id: string }; Returns: Json }
+      chat_agent_lease_active: { Args: { p_generation: number; p_lease_token: string; p_reply_id: string }; Returns: boolean }
       claim_agent_reply: {
         Args: { p_lease_seconds?: number; p_reply_id?: string }
         Returns: Json
@@ -1015,6 +1017,11 @@ export type Database = {
           p_run_id: string
           p_sha256: string
         }
+        Returns: Json
+      }
+      manage_search_profile: { Args: { p_action: string; p_base_revision: number; p_changes?: Json; p_profile_id?: string; p_request_id: string }; Returns: Json }
+      post_profile_chat_message: {
+        Args: { p_chat_id: string; p_request_key: string; p_message: string; p_action: string; p_profile_id: string; p_profile_revision: number; p_query?: string; p_mode?: string }
         Returns: Json
       }
       post_chat_message: {

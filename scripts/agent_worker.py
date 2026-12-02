@@ -2,6 +2,7 @@
 """비교 대화 에이전트 응답 대기열 한 건을 임대·실행·검증·저장한다."""
 import argparse
 import json
+import multiprocessing
 import os
 import sys
 import time
@@ -39,7 +40,47 @@ def _lease_identity(job):
         raise WorkerRpcError() from None
 
 
-def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None):
+def _read_live_chat(sender, context, model, api_key):
+    """별도 프로세스가 외부 HTTP 연결을 소유해 사용자의 중지 시 함께 닫힌다."""
+    try:
+        provider = OpenAIResponsesProvider(model=model, api_key=api_key)
+        sender.send((True, run_chat_turn(context['message'], context, provider)))
+    except AgentLLMError as error:
+        sender.send((False, error.code))
+    finally:
+        sender.close()
+
+
+def cancellable_chat(context, model, still_active, *, api_key=None, read_turn=_read_live_chat, interval=2):
+    if not still_active():
+        return None
+    runtime = multiprocessing.get_context('spawn')
+    receiver, sender = runtime.Pipe(duplex=False)
+    process = runtime.Process(target=read_turn, args=(sender, context, model, api_key), daemon=True)
+    try:
+        process.start()
+        sender.close()
+        while not receiver.poll(interval):
+            if not still_active():
+                return None
+        try:
+            success, value = receiver.recv()
+        except EOFError:
+            raise AgentLLMError('llm_unavailable') from None
+        if not success:
+            raise AgentLLMError(value)
+        return value
+    finally:
+        receiver.close()
+        sender.close()
+        if process.pid is not None:
+            if process.is_alive():
+                process.terminate()
+            process.join()
+            process.close()
+
+
+def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None, chat_runner=None):
     """채팅 홈 에이전트 응답 대기열에서 만료된 임대를 정리한 뒤 한 건을 처리한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
@@ -62,8 +103,16 @@ def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SEC
             client.post('fail_chat_agent_reply', {**lease, 'p_failure_code': 'invalid_context'})
             return {'status': 'failed', 'replyId': claimed_id, 'failureCode': 'invalid_context'}
 
-        provider = provider_factory(context.get('model') or model)
-        result = run_chat_turn(context['message'], context, provider)
+        model = context.get('model') or model
+        if chat_runner is None:
+            result = run_chat_turn(context['message'], context, provider_factory(model))
+        else:
+            def still_active():
+                return client.post('chat_agent_lease_active', lease) is True
+            result = chat_runner(context, model, still_active)
+            if result is None:
+                return {'status': 'lease_lost', 'replyId': claimed_id}
+
         completion = {
             **lease,
             'p_answer': result['answer'],
@@ -126,7 +175,7 @@ def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SEC
         raise
 
 
-def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None):
+def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None, chat_runner=None):
     """대기열에서 만료된 임대를 정리한 뒤 에이전트 응답 작업 한 건을 처리한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
@@ -136,7 +185,7 @@ def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS,
     job = client.post('claim_agent_reply', claim_args)
     if job is None:
         if reply_id is None:
-            return process_chat_once(client, provider_factory, lease_seconds=lease_seconds)
+            return process_chat_once(client, provider_factory, lease_seconds=lease_seconds, chat_runner=chat_runner)
         return {'status': 'idle'}
     lease, model = _lease_identity(job)
     claimed_id = lease['p_reply_id']
@@ -200,7 +249,7 @@ def main():
 
     while True:
         try:
-            outcome = process_once(client, factory, lease_seconds=args.lease_seconds)
+            outcome = process_once(client, factory, lease_seconds=args.lease_seconds, chat_runner=cancellable_chat)
         except WorkerRpcError as exc:
             print(str(exc), file=sys.stderr, flush=True)
             if not args.watch:

@@ -320,6 +320,7 @@ test('only verified non-anonymous owners can call RPCs or receive managed propos
   const otherView = await readProfile();
   assert.deepEqual(otherView, {
     contractVersion: 'shared-profile/v1',
+    selectedProfile: null, profiles: [], namedHistory: [],
     revision: 0,
     updatedAt: null,
     conditions: {},
@@ -346,6 +347,7 @@ test('validates public keys, exact paired exclusive area class ranges (Q-53), re
   // 최초 빈 상태는 user_profiles 행을 만들지 않으며 updatedAt은 null이다.
   assert.deepEqual(await readProfile(), {
     contractVersion: 'shared-profile/v1',
+    selectedProfile: null, profiles: [], namedHistory: [],
     revision: 0,
     updatedAt: null,
     conditions: {},
@@ -1283,4 +1285,46 @@ test('newest-first 30 pagination and owner-scoped cursor isolate legacy rows and
   const exact30 = await readProfile();
   assert.equal(exact30.proposals.length, 30);
   assert.equal(exact30.nextCursor, null);
+});
+
+test('이름 있는 프로필을 복사·전환해도 선택 당시의 채팅 조건, 프로필별 이력과 소유권을 유지한다', async () => {
+  const owner = await createUser(), outsider = await createUser();
+  const manage = (action, revision, id, changes, requestId = randomUUID()) =>
+    rpc('manage_search_profile', action, requestId, revision, id, json(changes));
+  await publishDirectory(['11110']);
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const first = await manage('create', 0, null, {name:'기본 조건', destination:'합성 서울역',
+    conditions:{sale_price_budget_max_won:'500000000',region_codes:['11110']}});
+  const a = first.selectedProfile.id;
+  const retry = randomUUID();
+  const second = await manage('copy', first.revision, a, {name:'다른 조건', conditions:{sale_price_budget_max_won:'700000000'}}, retry);
+  const b = second.selectedProfile.id;
+  assert.notEqual(a,b);
+  assert.equal(second.profiles.length,2);
+  assert.equal(second.conditions.sale_price_budget_max_won,'700000000');
+  assert.equal(second.destination,'합성 서울역');
+  assert.deepEqual((await manage('copy',first.revision,a,{name:'다른 조건',conditions:{sale_price_budget_max_won:'700000000'}}, retry)).selectedProfile,second.selectedProfile);
+  await assert.rejects(manage('select',first.revision,a,{}),{code:'PT409'});
+  assert.ok(second.proposals.every(p=>p.patch.sale_price_budget_max_won!=='500000000'));
+  const chat = (await rpc('create_chat',randomUUID(),'합성 새 대화')).chat;
+  const req = randomUUID();
+  const send = () => rpc('post_profile_chat_message',chat.chatId,req,'내 예산에서 찾아줘','help',b,second.revision,null,null);
+  const msg = await send();
+  const selected = await manage('select',second.revision,a,{});
+  assert.equal(selected.conditions.sale_price_budget_max_won,'500000000');
+  assert.equal((await send()).userMessage.id,msg.userMessage.id);
+  await assert.rejects(rpc('post_profile_chat_message',chat.chatId,req,'내 예산에서 찾아줘','help',a,selected.revision,null,null),{code:'PT409'});
+  await as('service_role');
+  const job=await rpc('claim_chat_agent_reply',60,msg.agentReply.id);
+  const context=await rpc('read_chat_agent_reply_context',job.replyId,job.generation,job.leaseToken);
+  assert.equal(context.sharedProfile.conditions.sale_price_budget_max_won,'700000000');
+  await as('authenticated', outsider);
+  await assert.rejects(manage('select',0,b,{}),{code:'PT404'});
+  assert.deepEqual((await readProfile()).profiles,[]);
+  await as('authenticated',owner);
+  await rpc('delete_personal_data','profile',randomUUID(),null);
+  assert.deepEqual((await readProfile()).profiles,[]);
+  assert.deepEqual((await readProfile()).namedHistory,[]);
 });

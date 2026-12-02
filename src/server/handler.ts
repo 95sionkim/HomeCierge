@@ -62,7 +62,7 @@ const saveReportPath = /^\/api\/v1\/analyses\/([^/]+)\/runs\/([^/]+)\/reports$/;
 const savedReportPath = /^\/api\/v1\/reports(?:\/([^/]+)(?:\/(pdf))?)?$/;
 const fundingPlanPath = /^\/api\/v1\/analyses\/([^/]+)\/funding-plan$/;
 const snapshotServicePath = /^\/api\/v1\/analyses\/([^/]+)\/snapshots\/([^/]+)\/(legal-evidence|regional-news|commute)$/;
-const chatHomePath = /^\/api\/v1\/chats(?:\/([^/]+)(?:\/(messages|analyses)|\/replies\/([^/]+)\/decision)?)?$/;
+const chatHomePath = /^\/api\/v1\/chats(?:\/([^/]+)(?:\/(messages|analyses)|\/replies\/([^/]+)\/(decision|stop))?)?$/;
 
 function readConfig(env: Environment, token: string): BackendConfig {
   const url = env.SUPABASE_URL;
@@ -228,7 +228,7 @@ export function createHandler(deps: {
           headers,
           {
             chatId: chatHome[1],
-            sub: chatHome[3] ? 'replyDecision' : (chatHome[2] as 'messages' | 'analyses' | undefined),
+            sub: chatHome[3] ? (chatHome[4] === 'stop' ? 'stopReply' : 'replyDecision') : (chatHome[2] as 'messages' | 'analyses' | undefined),
             replyId: chatHome[3],
           },
           { chatHome: backend.chatHome, getNoticeSearchIndex: backend.getNoticeSearchIndex, asOf },
