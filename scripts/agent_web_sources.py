@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 MAX_WEB_QUERY_CHARS = 240
 MAX_WEB_URL_CHARS = 2048
 MAX_WEB_LABEL_UNITS = 120
-MAX_WEB_PASSAGE_CHARS = 300
+MAX_WEB_PASSAGE_CHARS = 340
 MAX_WEB_PASSAGES = 4
 MAX_WEB_CITATIONS_PER_PASSAGE = 3
 MAX_WEB_TOOL_CALLS = 3
@@ -84,13 +84,14 @@ def safe_web_citation_url(value):
 
 
 def safe_web_citation_label(value, url):
-    """공개 출처 제목을 표시 가능한 텍스트로 확인한다."""
-    if not isinstance(value, str) or _has_controls(value):
+    """공개 출처 제목을 표시 가능한 텍스트로 확인한다. 제목이 비어 있으면 공개 호스트명을 사용한다."""
+    if value is None:
+        label = ''
+    elif not isinstance(value, str) or _has_controls(value):
         return None
-    label = value.strip()
-    if not label:
-        return None
-    if _URL_TEXT.search(label) or _CONTACT_TEXT.search(label) or re.search(r'[@<>]', label):
+    else:
+        label = value.strip()
+    if not label or _URL_TEXT.search(label) or _CONTACT_TEXT.search(label) or re.search(r'[@<>]', label):
         label = (urlsplit(url).hostname or '').removeprefix('www.')
     if label and len(label.encode('utf-16-le')) // 2 <= MAX_WEB_LABEL_UNITS:
         return label
@@ -116,13 +117,21 @@ def safe_public_web_query(value):
     return query
 
 
+_OPENAI_UTM_SOURCES = frozenset({'openai', 'openai.com', 'chatgpt.com'})
+
+
 def _same_document_key(url):
     parts = urlsplit(url)
     # 주석에는 출처 목록에 없는 OpenAI 추적값과 인페이지 이동용 fragment가 붙을 수 있다.
-    query = '&'.join(segment for segment in parts.query.split('&') if segment not in (
-        'utm_source=openai', 'utm_source=openai.com', 'utm_source=chatgpt.com',
-    ))
-    return urlunsplit(('https', parts.hostname, parts.path or '/', query, ''))
+    kept = []
+    for segment in parts.query.split('&'):
+        if not segment:
+            continue
+        key, sep, value = segment.partition('=')
+        if sep and unquote(key).lower() == 'utm_source' and unquote(value).lower() in _OPENAI_UTM_SOURCES:
+            continue
+        kept.append(segment)
+    return urlunsplit(('https', parts.hostname, unquote(parts.path or '/'), '&'.join(kept), ''))
 
 
 def _official_source(url):

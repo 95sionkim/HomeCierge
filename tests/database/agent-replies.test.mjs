@@ -67,7 +67,7 @@ print(json.dumps(compare_snapshot(ingestion, selection, evidence, comparison_con
   }));
 }
 
-async function createOwner() {
+async function createOwner(conditions = defaultConditions) {
   await db.exec('reset role');
   const userId = randomUUID();
   await db.query('insert into auth.users(id, confirmed_at) values ($1, now())', [userId]);
@@ -76,7 +76,7 @@ async function createOwner() {
   const chat = await one("insert into public.chats(user_id, title) values ($1, '합성 대화') returning id", [userId]);
   const analysis = await one(
     'insert into public.analyses(user_id, chat_id, conditions_snapshot) values ($1, $2, $3) returning id',
-    [userId, chat.id, JSON.stringify(defaultConditions)],
+    [userId, chat.id, JSON.stringify(conditions)],
   );
   return { userId, chatId: chat.id, analysisId: analysis.id };
 }
@@ -120,6 +120,60 @@ async function finishCollectedRun(owner, llmAllowedSources = []) {
   return { runId: finished.runId, snapshotId, comparison };
 }
 
+async function allowLawSource() {
+  await db.exec('reset role');
+  await db.exec(`insert into public.source_registry(id, display_name, storage_permission, reuse_permission, display_permission)
+    values ('law_eflaw', '합성 법령', 'allowed', 'allowed', 'allowed')
+    on conflict (id) do update set storage_permission = 'allowed', reuse_permission = 'allowed',
+      display_permission = 'allowed', retention_days = null`);
+}
+
+function syntheticLawRecord(asOf, overrides = {}) {
+  return {
+    contractVersion: 'law-reference/v1',
+    dataOrigin: 'collected',
+    asOf,
+    title: '주택공급에 관한 규칙',
+    mst: '999001',
+    lawId: '99900',
+    promulgatedOn: '2026-06-01',
+    effectiveOn: '2026-06-05',
+    observedAt: `${asOf}T15:00:00Z`,
+    articles: [{ number: '2', branch: null, heading: '합성 정의' }],
+    ...overrides,
+  };
+}
+
+function expectedLawVersion(law) {
+  return {
+    title: law.title,
+    asOf: law.asOf,
+    mst: law.mst,
+    lawId: law.lawId,
+    promulgatedOn: law.promulgatedOn,
+    effectiveOn: law.effectiveOn,
+  };
+}
+
+async function publishSyntheticLaw(asOf, overrides = {}) {
+  const law = syntheticLawRecord(asOf, overrides);
+  await as('service_role');
+  await rpc('publish_law_reference', json(law));
+  return law;
+}
+
+async function readContextForMessage(owner, runId, message) {
+  await as('authenticated', owner.userId);
+  const conv = await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'help');
+  const turnId = conv.turns.at(-1).id;
+  await db.exec('reset role');
+  const { id: replyId } = await one('select id from private.analysis_agent_replies where turn_id = $1', [turnId]);
+  await as('service_role');
+  const claimed = await rpc('claim_agent_reply', 60, replyId);
+  const context = await rpc('read_agent_reply_context', claimed.replyId, claimed.generation, claimed.leaseToken);
+  return { claimed, context };
+}
+
 before(async () => {
   db = await createBe03Db();
   await db.exec(`
@@ -144,9 +198,10 @@ beforeEach(async () => {
     private.data_deletion_requests, private.analysis_agent_replies, private.analysis_chat_turns,
     private.saved_report_funding_refs, private.saved_analysis_reports, private.deleted_report_requests,
     private.analysis_report_versions, private.comparison_results, private.comparison_evidence,
-    private.analysis_funding_schedule_snapshots, private.analysis_runs, public.analysis_input_snapshots,
-    public.reports, public.funding_entries, public.analyses, public.chat_messages, public.chats,
-    public.profile_change_requests, public.user_profiles, public.source_registry, auth.users cascade;
+    private.analysis_funding_schedule_snapshots, private.analysis_runs, private.law_references,
+    public.analysis_input_snapshots, public.reports, public.funding_entries, public.analyses,
+    public.chat_messages, public.chats, public.profile_change_requests, public.user_profiles,
+    public.source_registry, auth.users cascade;
     update private.agent_settings set enabled = false, model = 'gpt-6.2-sol';`);
 });
 
@@ -171,13 +226,34 @@ test('private agent tables enable RLS with zero grants, store no raw prompt/resu
   assert.ok(!cols.includes('prompt_text'));
   assert.ok(!cols.includes('raw_result'));
   assert.ok(!cols.includes('comparison_result'));
-  for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
-    const urlValidator = await one(
-      "select has_function_privilege($1, 'private.valid_agent_external_url(text)', 'EXECUTE') as allowed",
-      [role],
-    );
-    assert.equal(urlValidator.allowed, false, role);
+  for (const fn of [
+    'private.valid_agent_external_url(text)',
+    'private.read_bound_analysis_legal_evidence(uuid,uuid,uuid)',
+    'private.read_base_analysis_agent_reply_context(uuid,integer,uuid)',
+  ]) {
+    for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
+      const priv = await one('select has_function_privilege($1, $2, \'EXECUTE\') as allowed', [role, fn]);
+      assert.equal(priv.allowed, false, `${fn} -> ${role}`);
+    }
   }
+  const ctxMeta = await one(`select p.provolatile, p.prosecdef, p.proconfig,
+    has_function_privilege('public', p.oid, 'EXECUTE') as pub,
+    has_function_privilege('anon', p.oid, 'EXECUTE') as anon,
+    has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth,
+    has_function_privilege('service_role', p.oid, 'EXECUTE') as svc
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'read_agent_reply_context'`);
+  assert.equal(ctxMeta.provolatile, 'v');
+  assert.equal(ctxMeta.prosecdef, true);
+  assert.ok(ctxMeta.proconfig?.includes('search_path=""'));
+  assert.deepEqual({ pub: ctxMeta.pub, anon: ctxMeta.anon, auth: ctxMeta.auth, svc: ctxMeta.svc },
+    { pub: false, anon: false, auth: false, svc: true });
+  const boundMeta = await one(`select p.provolatile, p.prosecdef, p.proconfig
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'private' and p.proname = 'read_bound_analysis_legal_evidence'`);
+  assert.equal(boundMeta.provolatile, 's');
+  assert.equal(boundMeta.prosecdef, false);
+  assert.ok(boundMeta.proconfig?.includes('search_path=""'));
 
   const owner = await createOwner();
   for (const role of ['anon', 'authenticated']) {
@@ -189,6 +265,351 @@ test('private agent tables enable RLS with zero grants, store no raw prompt/resu
     await assert.rejects(rpc('complete_agent_reply', randomUUID(), 1, randomUUID(), 'rejected'), forbidden);
     await assert.rejects(rpc('fail_agent_reply', randomUUID(), 1, randomUUID(), 'llm_timeout'), forbidden);
   }
+});
+
+test('an official-law request uses the leased owner capture and stores only validated dated citations', async () => {
+  const owner = await createOwner({
+    ...defaultConditions, ingestion_target: { noticeSource: fixtureRequest.noticeSource, ...fixtureRequest.target },
+  });
+  const { runId } = await finishCollectedRun(owner, ['applyhome_apt']);
+  const noticeDate = '2026-10-05';
+  const law = { contractVersion: 'law-reference/v1', dataOrigin: 'collected', asOf: noticeDate,
+    title: '주택공급에 관한 규칙', mst: '999001', lawId: '99900', promulgatedOn: '2026-09-01',
+    observedAt: '2026-10-06T01:00:00Z', effectiveOn: '2026-09-05',
+    articles: [{ number: '2', branch: null, heading: '합성 정의' }],
+  };
+  await db.exec('reset role');
+  await db.exec(`insert into public.source_registry(id,display_name,storage_permission,reuse_permission,display_permission)
+    values ('law_eflaw','합성 법령','allowed','allowed','allowed')
+    on conflict (id) do update set storage_permission='allowed',reuse_permission='allowed',
+      display_permission='allowed',retention_days=null`);
+  await as('service_role');
+  await rpc('publish_law_reference', json(law));
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  await as('authenticated', owner.userId);
+  const message = '이 공고가 나온 날짜에 시행되던 「주택공급에 관한 규칙」 제2조의 무주택세대구성원 정의를 국가법령정보센터 원문에서 찾아 조문 링크를 붙여 주세요.';
+  await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'help');
+  await as('service_role');
+  const claimed = await rpc('claim_agent_reply', 60);
+  const lease = [claimed.replyId, claimed.generation, claimed.leaseToken];
+  await assert.rejects(rpc('read_agent_reply_context', claimed.replyId, claimed.generation + 1, claimed.leaseToken), staleLease);
+  const context = await rpc('read_agent_reply_context', ...lease);
+  assert.equal(context.lawBasis.noticeDate, noticeDate);
+  assert.deepEqual(Object.keys(context.lawBasis.versions[noticeDate]).sort(),
+    ['asOf', 'effectiveOn', 'lawId', 'mst', 'promulgatedOn', 'title']);
+  assert.deepEqual(context.lawBasis.versions[noticeDate], expectedLawVersion(law));
+  assert.equal(JSON.stringify(context.lawBasis).includes('합성 정의'), false);
+
+  await db.exec('reset role');
+  await db.exec("update public.source_registry set llm_permission='denied' where id='applyhome_apt'");
+  await as('service_role');
+  const restrictedNotice = await rpc('read_agent_reply_context', ...lease);
+  assert.equal(restrictedNotice.lawBasis.noticeDate, null);
+  assert.equal(restrictedNotice.lawBasis.versions[noticeDate], undefined);
+  await db.exec('reset role');
+  await db.exec("update public.source_registry set llm_permission='allowed' where id='applyhome_apt';"
+    + "update public.source_registry set display_permission='denied' where id='law_eflaw'");
+  await as('service_role');
+  const restrictedLaw = await rpc('read_agent_reply_context', ...lease);
+  assert.deepEqual(restrictedLaw.lawBasis.versions, {});
+  await db.exec('reset role');
+  await db.exec("update public.source_registry set display_permission='allowed' where id='law_eflaw'");
+  await as('service_role');
+
+  const python = `
+import json, sys
+sys.path.insert(0, 'scripts')
+from agent_llm import StubProvider
+from agent_orchestrator import run_turn
+context = json.load(sys.stdin)
+provider = StubProvider(scripted=[{
+    'intent': 'help', 'proposal': None, 'answer': '확인 없이 작성한 법령 답변입니다.', 'citations': [], 'externalQuery': None,
+}], web_scripted=[{'passages': [{
+    'text': '합성 제2조의 예시는 무주택세대구성원의 정의를 다룹니다.',
+    'citations': [{'reference': 'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=999001&efYd=20260905'}],
+}]}])
+result = run_turn(context['message'], context, provider)
+assert len(provider.web_calls) == 1
+print(json.dumps(result, ensure_ascii=False))
+`;
+  const result = JSON.parse(execFileSync('python3', ['-B', '-c', python], {
+    cwd: root, input: JSON.stringify(context), encoding: 'utf8',
+  }));
+  assert.equal(result.citations.length, 1);
+  assert.match(result.answer, /2026-10-05/u);
+  await rpc('complete_agent_reply', ...lease, result.status, result.intent, result.answer, json(result.citations),
+    json(result.proposal), json(result.usage), json(result.validation), result.promptVersion);
+  await as('authenticated', owner.userId);
+  const conversation = await rpc('read_analysis_conversation', owner.analysisId, runId);
+  assert.deepEqual(conversation.turns[0].agentReply.citations, result.citations);
+  assert.equal(conversation.turns[0].agentReply.answer, result.answer);
+});
+
+test('lawBasis loads noticeDate and currentDate (KST), handles unregistered noticeDate, and scopes regex triggers cleanly', async () => {
+  const owner = await createOwner({
+    ...defaultConditions, ingestion_target: { noticeSource: fixtureRequest.noticeSource, ...fixtureRequest.target },
+  });
+  const peer = await createOwner();
+  const { runId } = await finishCollectedRun(owner, ['applyhome_apt']);
+  const noticeDate = '2026-10-05';
+
+  await allowLawSource();
+  const { today: currentDate, now_utc: nowUtc } = await one(`select
+    to_char((statement_timestamp() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD') as today,
+    to_char(statement_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as now_utc`);
+  assert.notEqual(currentDate, noticeDate);
+
+  const currentLaw = await publishSyntheticLaw(currentDate, {
+    mst: '999002', lawId: '99900', promulgatedOn: '2026-10-10', effectiveOn: '2026-10-15',
+    observedAt: nowUtc, articles: [{ number: '2', branch: null, heading: '합성 현행 정의' }],
+  });
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  // 1) noticeDate 판본이 미등록이면 noticeDate는 확인되지만 versions[noticeDate]는 없고 currentDate만 로드된다.
+  const { context: unregisteredCtx } = await readContextForMessage(
+    owner, runId, '공고일 당시 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.equal(unregisteredCtx.lawBasis.noticeDate, noticeDate);
+  assert.equal(unregisteredCtx.lawBasis.currentDate, currentDate);
+  assert.equal(unregisteredCtx.lawBasis.versions[noticeDate], undefined);
+  assert.deepEqual(Object.keys(unregisteredCtx.lawBasis.versions[currentDate]).sort(),
+    ['asOf', 'effectiveOn', 'lawId', 'mst', 'promulgatedOn', 'title']);
+  assert.deepEqual(unregisteredCtx.lawBasis.versions[currentDate], expectedLawVersion(currentLaw));
+  assert.equal(JSON.stringify(unregisteredCtx.lawBasis).includes('합성 현행 정의'), false);
+
+  // 2) noticeDate와 currentDate 판본이 모두 있으면 두 키 모두 로드된다.
+  const noticeLaw = await publishSyntheticLaw(noticeDate, {
+    mst: '999001', lawId: '99900', promulgatedOn: '2026-09-01', effectiveOn: '2026-09-05',
+    observedAt: '2026-10-06T01:00:00Z', articles: [{ number: '2', branch: null, heading: '합성 공고일 정의' }],
+  });
+  const { context: bothCtx } = await readContextForMessage(
+    owner, runId, '이 공고가 나온 날짜에 시행되던 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.equal(bothCtx.lawBasis.noticeDate, noticeDate);
+  assert.equal(bothCtx.lawBasis.currentDate, currentDate);
+  assert.deepEqual(Object.keys(bothCtx.lawBasis.versions).sort(), [noticeDate, currentDate].sort());
+  assert.deepEqual(bothCtx.lawBasis.versions[noticeDate], expectedLawVersion(noticeLaw));
+  assert.deepEqual(bothCtx.lawBasis.versions[currentDate], expectedLawVersion(currentLaw));
+  assert.equal(JSON.stringify(bothCtx.lawBasis).includes('합성 공고일 정의'), false);
+  assert.equal(JSON.stringify(bothCtx.lawBasis).includes('합성 현행 정의'), false);
+
+  // 3) 줄임말·무주택세대구성원·청약 규정·국가법령정보센터·타 법령 요청에서도 lawBasis가 붙는다.
+  for (const legalMessage of [
+    '주택공급규칙 제2조 정의 알려줘',
+    '공고일 기준 무주택세대구성원 정의를 원문에서 찾아줘',
+    '이 공고에 적용되는 청약 규정은 어디에서 확인해?',
+    '국가법령정보센터에서 청약 기준을 확인하고 싶어요',
+    '주택법 시행령 제58조 원문 링크 찾아줘',
+    '관련 법령 출처 어디에서 확인해?',
+    '적용 시행규칙 조문 찾아줘',
+    '적용 법률 원문 링크 알려줘',
+    '공고일 기준 무주택세대구성원 규정 알려줘',
+    '공고일 기준 건축법 원문 링크 알려줘',
+    '주택공급규칙 무주택세대구성원',
+  ]) {
+    const { context } = await readContextForMessage(owner, runId, legalMessage);
+    assert.equal(Object.hasOwn(context, 'lawBasis'), true, legalMessage);
+    assert.equal(context.lawBasis.noticeDate, noticeDate, legalMessage);
+    assert.deepEqual(context.lawBasis.versions[noticeDate], expectedLawVersion(noticeLaw), legalMessage);
+  }
+
+  // 4) 일반 분석 질문에는 lawBasis 키를 아예 추가하지 않는다.
+  for (const generalMessage of [
+    '왜 이 거래만 포함됐어?',
+    '보류 사유 알려줘',
+    '분양가와 비교 거래 알려줘',
+    '수집 출처 알려줘',
+    '매매 거래만 따로 볼 수 있을까?',
+    '외부 자료를 알려줘',
+    '나는 무주택세대구성원인데 이 단지 분양가 알려줘',
+    '이 단지 시행사가 어디야?',
+  ]) {
+    const { context } = await readContextForMessage(owner, runId, generalMessage);
+    assert.equal(Object.hasOwn(context, 'lawBasis'), false, generalMessage);
+  }
+
+  // 타 계정은 소유자 분석에 법령 질문을 제출하거나 대화를 읽을 수 없다.
+  await as('authenticated', peer.userId);
+  await assert.rejects(
+    rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), '주택공급규칙 제2조 원문', 'help'),
+    runNotFound,
+  );
+});
+
+test('lawBasis normalizes YYYY-MM-DD, YYYY.MM.DD, and Korean dates and safely ignores invalid calendar dates', async () => {
+  const owner = await createOwner({
+    ...defaultConditions, ingestion_target: { noticeSource: fixtureRequest.noticeSource, ...fixtureRequest.target },
+  });
+  const { runId } = await finishCollectedRun(owner, ['applyhome_apt']);
+  await allowLawSource();
+
+  const lawIso = await publishSyntheticLaw('2026-06-15', {
+    mst: '998001', lawId: '99900', promulgatedOn: '2026-06-01', effectiveOn: '2026-06-15',
+  });
+  const lawDot = await publishSyntheticLaw('2026-07-05', {
+    mst: '998002', lawId: '99900', promulgatedOn: '2026-06-20', effectiveOn: '2026-07-01',
+  });
+  const lawKor = await publishSyntheticLaw('2026-08-03', {
+    mst: '998003', lawId: '99900', promulgatedOn: '2026-07-20', effectiveOn: '2026-08-01',
+  });
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  const { context: isoCtx } = await readContextForMessage(
+    owner, runId, '2026-06-15 기준 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.deepEqual(isoCtx.lawBasis.versions['2026-06-15'], expectedLawVersion(lawIso));
+  assert.equal(isoCtx.lawBasis.versions['2026-07-05'], undefined);
+
+  const { context: dotCtx } = await readContextForMessage(
+    owner, runId, '2026.07.05 기준 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.deepEqual(dotCtx.lawBasis.versions['2026-07-05'], expectedLawVersion(lawDot));
+
+  const { context: spacedDotCtx } = await readContextForMessage(
+    owner, runId, '2026. 7. 5. 기준 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.deepEqual(spacedDotCtx.lawBasis.versions['2026-07-05'], expectedLawVersion(lawDot));
+
+  const { context: korCtx } = await readContextForMessage(
+    owner, runId, '2026년 8월 3일 시행 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.deepEqual(korCtx.lawBasis.versions['2026-08-03'], expectedLawVersion(lawKor));
+
+  // 잘못된 달력 날짜가 섞여 있어도 예외 없이 유효한 날짜의 판본만 안전하게 로드한다.
+  const { context: mixedInvalidCtx } = await readContextForMessage(
+    owner, runId,
+    '2026-02-30 기준과 2026.02.29 시행, 2026년 2월 30일, 2026년 6월 15일 시행 주택공급규칙 제2조 원문 알려줘',
+  );
+  assert.deepEqual(mixedInvalidCtx.lawBasis.versions['2026-06-15'], expectedLawVersion(lawIso));
+  assert.equal(mixedInvalidCtx.lawBasis.versions['2026-02-30'], undefined);
+  assert.equal(mixedInvalidCtx.lawBasis.versions['2026-02-29'], undefined);
+
+  // 잘못된 날짜만 있거나 혼합 구분자(2026.06-15)는 오류 없이 무시된다.
+  const { context: onlyInvalidCtx } = await readContextForMessage(
+    owner, runId, '2026-02-30 기준 및 2026.06-15 기준 주택공급규칙 제2조 원문 알려줘',
+  );
+  assert.deepEqual(onlyInvalidCtx.lawBasis.versions, {});
+});
+
+test('synthetic run omits lawBasis.noticeDate and only loads currentDate or explicit versions when law_eflaw is allowed', async () => {
+  const owner = await createOwner({
+    ...defaultConditions, ingestion_target: { noticeSource: fixtureRequest.noticeSource, ...fixtureRequest.target },
+  });
+  const { runId } = await finishSyntheticRun(owner);
+  const noticeDate = '2026-10-05';
+  const explicitDate = '2026-06-15';
+
+  await allowLawSource();
+  const { today: currentDate, now_utc: nowUtc } = await one(`select
+    to_char((statement_timestamp() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD') as today,
+    to_char(statement_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as now_utc`);
+  await publishSyntheticLaw(noticeDate, {
+    mst: '997001', lawId: '99900', promulgatedOn: '2026-09-01', effectiveOn: '2026-09-05',
+  });
+  const explicitLaw = await publishSyntheticLaw(explicitDate, {
+    mst: '997002', lawId: '99900', promulgatedOn: '2026-06-01', effectiveOn: '2026-06-15',
+  });
+  const currentLaw = await publishSyntheticLaw(currentDate, {
+    mst: '997003', lawId: '99900', promulgatedOn: '2026-10-10', effectiveOn: '2026-10-15', observedAt: nowUtc,
+  });
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  const { context: noticeQuestionCtx } = await readContextForMessage(
+    owner, runId, '이 공고가 나온 날짜에 시행되던 주택공급에 관한 규칙 제2조 원문 링크 알려줘',
+  );
+  assert.equal(noticeQuestionCtx.lawBasis.noticeDate, null);
+  assert.equal(noticeQuestionCtx.lawBasis.currentDate, currentDate);
+  assert.equal(noticeQuestionCtx.lawBasis.versions[noticeDate], undefined);
+  assert.deepEqual(noticeQuestionCtx.lawBasis.versions[currentDate], expectedLawVersion(currentLaw));
+
+  const { claimed: explicitClaimed, context: explicitQuestionCtx } = await readContextForMessage(
+    owner, runId, '2026년 6월 15일 시행 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.equal(explicitQuestionCtx.lawBasis.noticeDate, null);
+  assert.deepEqual(explicitQuestionCtx.lawBasis.versions[explicitDate], expectedLawVersion(explicitLaw));
+  assert.deepEqual(explicitQuestionCtx.lawBasis.versions[currentDate], expectedLawVersion(currentLaw));
+
+  // law_eflaw 권한이 제한되면 합성 수집본에서도 판본을 돌려주지 않는다.
+  await db.exec('reset role');
+  await db.exec("update public.source_registry set retention_days = 7 where id = 'law_eflaw'");
+  await as('service_role');
+  const restrictedCtx = await rpc(
+    'read_agent_reply_context', explicitClaimed.replyId, explicitClaimed.generation, explicitClaimed.leaseToken,
+  );
+  assert.equal(restrictedCtx.lawBasis.noticeDate, null);
+  assert.deepEqual(restrictedCtx.lawBasis.versions, {});
+});
+
+test('applyhome_remainder collected run with YYYYMMDD RCRIT_PBLANC_DE resolves lawBasis.noticeDate and version', async () => {
+  const remainderFixture = JSON.parse(readFileSync(new URL('../fixtures/ingestion-v0.json', import.meta.url), 'utf8'));
+  remainderFixture.request.noticeSource = 'applyhome_remainder';
+  for (const page of remainderFixture.pages) {
+    if (page.source === 'applyhome_apt') page.source = 'applyhome_remainder';
+    if (page.source === 'applyhome_apt_model') page.source = 'applyhome_remainder_model';
+  }
+  const replayCmd = [
+    'import json, sys',
+    'sys.path.insert(0, "scripts")',
+    'from replay_ingestion import loads_source_json, replay',
+    'print(json.dumps(replay(loads_source_json(sys.stdin.read())), ensure_ascii=False))',
+  ].join('\n');
+  const remainderIngestion = {
+    ...JSON.parse(execFileSync('python3', ['-B', '-c', replayCmd], {
+      cwd: root, input: JSON.stringify(remainderFixture), encoding: 'utf8',
+    })),
+    dataOrigin: 'collected',
+  };
+  remainderIngestion.catalog.notice.fields.RCRIT_PBLANC_DE.value = '20261005';
+  const remainderEvidence = structuredClone(collectedEvidence);
+  remainderEvidence.target.notice.source = 'applyhome_remainder';
+
+  const owner = await createOwner({
+    ...defaultConditions,
+    ingestion_target: { noticeSource: 'applyhome_remainder', ...remainderFixture.request.target },
+  });
+  await db.exec('reset role');
+  const remainderSources = [
+    'applyhome_remainder', 'applyhome_remainder_model', 'apt_trade', 'apt_rights', 'applyhome_notice_pdf',
+    ...supplementalSources,
+  ];
+  await db.query(`insert into public.source_registry(id, display_name, storage_permission, reuse_permission, display_permission, llm_permission)
+    select id, '합성 무순위 출처', 'allowed', 'allowed', 'allowed',
+      case when id = 'applyhome_remainder' then 'allowed' else 'unknown' end
+    from unnest($1::text[]) as source(id)
+    on conflict (id) do update set
+      storage_permission = 'allowed', reuse_permission = 'allowed', display_permission = 'allowed',
+      llm_permission = excluded.llm_permission, retention_days = null`, [remainderSources]);
+  await allowLawSource();
+
+  await as('service_role');
+  const snapshotId = await rpc('save_ingestion_snapshot', owner.userId, owner.analysisId, randomUUID(),
+    json(remainderFixture.request), json(remainderIngestion));
+  await rpc('register_comparison_evidence', snapshotId, json(remainderEvidence),
+    ['applyhome_remainder', 'apt_trade', 'apt_rights', ...supplementalSources]);
+  await as('authenticated', owner.userId);
+  const run = await rpc('enqueue_analysis_run', owner.analysisId, randomUUID(), json({ kind: 'snapshot', snapshotId }));
+  await as('service_role');
+  const job = await rpc('claim_analysis_run', 300, run.runId);
+  const work = await rpc('read_comparison_work', job.runId, job.generation, job.leaseToken);
+  const comparison = runCompare(work.ingestion, { modelNo: '01' }, work.evidence, work.comparisonConditions);
+  await rpc('finish_analysis_comparison', job.runId, job.generation, job.leaseToken, null, null, json(comparison));
+
+  const noticeDate = '2026-10-05';
+  const law = await publishSyntheticLaw(noticeDate, {
+    mst: '996001', lawId: '99900', promulgatedOn: '2026-09-01', effectiveOn: '2026-09-05',
+  });
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  const { context } = await readContextForMessage(
+    owner, job.runId, '이 무순위 공고일 기준 주택공급규칙 제2조 원문 링크 알려줘',
+  );
+  assert.equal(context.lawBasis.noticeDate, noticeDate);
+  assert.deepEqual(context.lawBasis.versions[noticeDate], expectedLawVersion(law));
 });
 
 test('feature disabled by default creates no agent queue rows and preserves rule-based conversation behavior', async () => {
@@ -260,6 +681,7 @@ test('queue, lease, answer/reject/fail, lease expiration, and cross-account 404 
   const ctx1 = await rpc('read_agent_reply_context', claimed1.replyId, claimed1.generation, claimed1.leaseToken);
   assert.equal(ctx1.message, '왜 이 거래만 포함됐어?');
   assert.equal(ctx1.comparison.contractVersion, 'comparison/v1');
+  assert.equal(Object.hasOwn(ctx1, 'lawBasis'), false);
 
   const done1 = await rpc(
     'complete_agent_reply',

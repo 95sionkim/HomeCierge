@@ -347,10 +347,11 @@ def _public_web_instructions(today):
         '최신 정보를 묻는 경우 오늘 기준으로 발표일과 시행일을 구분하세요. '
         '금융·법령·세금·청약 조건은 관계 기관과 공고 등 공식 1차 출처를 우선하세요. '
         '법령의 내용이나 적용 기준은 국가법령정보센터 등 공식 원문에서 해당 시점의 시행일과 조문을 대조하고 원문을 인용하세요. '
+        '검색어에 lsiSeq나 시행일이 있으면 국가법령정보센터에서 해당 판본과 조문을 우선 대조하세요. '
         '직접 찾은 공개 자료로 확인한 사실만 일반 한국어로 짧게 바꿔 쓰세요. 원문 문장을 복사하지 마세요. '
         '개인의 적격 여부·대출 가능 여부·계약 판단, 매수 권유, 가격·수익 전망은 말하지 마세요. '
         '서론이나 번호 없이 한 줄에 완결된 문장 하나를 쓰고 해당 문장 바로 뒤에 웹 도구의 실제 인라인 출처를 붙이세요. '
-        '직접 URL을 쓰거나 출처를 추정하지 마세요. 날짜는 년·월·일로 적으세요. '
+        '문장 본문 안에 도메인 이름(예: law.go.kr)이나 URL을 직접 쓰지 말고 웹 도구의 인라인 출처만 붙이세요. 출처를 추정하지 마세요. 날짜는 년·월·일로 적으세요. '
         '인용 가능한 근거가 없으면 “근거 없음”만 반환하세요.'
     )
 
@@ -452,7 +453,7 @@ class OpenAIResponsesProvider(LLMProvider):
             }],
             'tool_choice': {'type': 'web_search'},
             'max_tool_calls': MAX_WEB_TOOL_CALLS,
-            'max_output_tokens': 1200,
+            'max_output_tokens': 2000,
             'include': ['web_search_call.action.sources'],
         }
         data, latency_ms, attempts = self._request_response(payload, web_search=True)

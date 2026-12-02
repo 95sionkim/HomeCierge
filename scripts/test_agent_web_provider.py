@@ -7,7 +7,7 @@ from decimal import Decimal
 from urllib.error import HTTPError
 
 import agent_llm
-from agent_web_sources import safe_web_citation_label, safe_web_citation_url
+from agent_web_sources import MAX_WEB_PASSAGE_CHARS, _same_document_key, safe_web_citation_label, safe_web_citation_url
 
 
 OFFICIAL = 'https://www.molit.go.kr/합성안내?id=9'
@@ -96,6 +96,9 @@ class WebProviderTests(unittest.TestCase):
         self.assertIn(datetime.now(agent_llm.KOREA_TIMEZONE).date().isoformat(), sent['instructions'])
         self.assertEqual(sent['tool_choice'], {'type': 'web_search'})
         self.assertEqual(sent['max_tool_calls'], 3)
+        self.assertEqual(sent['max_output_tokens'], 2000)
+        self.assertIn('lsiSeq', sent['instructions'])
+        self.assertIn('도메인 이름', sent['instructions'])
         self.assertIs(sent['store'], False)
         self.assertEqual(sent['include'], ['web_search_call.action.sources'])
         self.assertNotIn('previous_response_id', sent)
@@ -322,6 +325,70 @@ class WebProviderTests(unittest.TestCase):
         self.assertTrue(result['usage']['synthetic'])
         self.assertEqual(offline.web_calls, [QUERY])
         self.assertEqual(offline.calls, [])
+
+    def test_percent_encoded_korean_path_and_tracking_params_match_same_document_key(self):
+        # 합성 국가법령정보센터 한글 주소와 퍼센트 인코딩 주소가 동일 문서로 매칭되는지 검증한다.
+        decoded = 'https://www.law.go.kr/법령/주택공급에관한규칙/제2조'
+        encoded = (
+            'https://www.law.go.kr/%EB%B2%95%EB%A0%B9/'
+            '%EC%A3%BC%ED%83%9D%EA%B3%B5%EA%B8%89%EC%97%90%EA%B4%80%ED%95%9C%EA%B7%9C%EC%B9%99/'
+            '%EC%A0%9C2%EC%A1%B0'
+        )
+        self.assertEqual(_same_document_key(decoded), _same_document_key(encoded))
+        self.assertEqual(
+            _same_document_key(decoded + '?utm_source=OpenAI'),
+            _same_document_key(encoded + '?&&utm_source=ChatGPT.com&'),
+        )
+        self.assertEqual(
+            _same_document_key(decoded + '?lsiSeq=990001&utm_source=OPENAI.COM#J2:0'),
+            _same_document_key(encoded + '?lsiSeq=990001'),
+        )
+        self.assertNotEqual(
+            _same_document_key(decoded + '?utm_source=other'),
+            _same_document_key(decoded),
+        )
+
+        # 검색 출처는 퍼센트 인코딩, 인용 주석은 한글 경로 + 대문자 추적값인 합성 응답을 통과시킨다.
+        annotated_url = decoded + '?utm_source=OpenAI'
+        marker = f'([법제처]({annotated_url}))'
+        fact = '합성 제2조는 무주택세대구성원의 정의를 안내합니다.'
+        text = f'{fact} {marker}'
+        payload = web_response(text, [citation(text, marker, annotated_url, '합성 법령 원문')], sources=(encoded,))
+        service, _ = provider(payload)
+        result = service.search_public_web('site:law.go.kr 주택공급에 관한 규칙 제2조')
+        self.assertEqual(result['passages'], [{
+            'text': fact,
+            'citations': [{'reference': annotated_url, 'label': '합성 법령 원문'}],
+        }])
+
+    def test_web_passage_char_limit_allows_340_and_drops_341(self):
+        self.assertEqual(MAX_WEB_PASSAGE_CHARS, 340)
+        within = '합성 조문 ' + ('가' * (340 - len('합성 조문 ')))
+        over = within + '나'
+        for text, expected in ((within, 1), (over, 0)):
+            with self.subTest(length=len(text)):
+                payload = web_response(text, [citation(text, text, OFFICIAL)], sources=(OFFICIAL,))
+                service, _ = provider(payload)
+                self.assertEqual(len(service.search_public_web(QUERY)['passages']), expected)
+
+    def test_empty_annotation_title_falls_back_to_public_hostname(self):
+        # 실제 국가법령정보센터 lsInfoR.do처럼 HTML <title>이 비어 있는 공식 출처도 호스트명으로 유지한다.
+        law_frame = 'https://www.law.go.kr/LSW/lsInfoR.do?ancYnChk=0&chrClsCd=010202&efYd=20260401&lsiSeq=990001'
+        cited_url = law_frame + '&utm_source=openai'
+        marker = f'([law.go.kr]({cited_url}))'
+        fact = '합성 제2조는 무주택세대구성원의 정의를 안내합니다.'
+        text = f'{fact} {marker}'
+        for empty_title in ('', '   ', None):
+            with self.subTest(empty_title=empty_title):
+                self.assertEqual(safe_web_citation_label(empty_title, cited_url), 'law.go.kr')
+                ann = citation(text, marker, cited_url, title=empty_title)
+                payload = web_response(text, [ann], sources=(law_frame,))
+                service, _ = provider(payload)
+                self.assertEqual(service.search_public_web('site:law.go.kr 주택공급에 관한 규칙 제2조')['passages'], [{
+                    'text': fact,
+                    'citations': [{'reference': cited_url, 'label': 'law.go.kr'}],
+                }])
+        self.assertIsNone(safe_web_citation_label(12345, cited_url))
 
 
 if __name__ == '__main__':
