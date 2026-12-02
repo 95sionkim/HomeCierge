@@ -641,6 +641,6 @@ test('enqueue failure after storage upload retries with identical uploadId and I
   const rejectedText = await page.locator('.upload-supp-panel').innerText();
   assert.match(rejectedText, /반영 거부/);
   assert.match(rejectedText, /다른 공고 또는 다른 회차/);
-  assert.match(await page.locator('h1').innerText(), /합성 가람 아파트/);
+  await page.getByRole('region', { name: '선택한 집' }).getByText('합성 가람 아파트', { exact: true }).waitFor();
   await ctx.close();
 });
