@@ -476,15 +476,40 @@ test('synthetic 6,000-trade (26 batches) and 500-room schedule save succeeds and
     tradeBatches,
   };
 
-  const savedId = await saveWithSchedules(schedules, bigResult, bigInput);
-  assert.ok(savedId);
+  await db.exec('reset role');
+  const trigger = await one(`select p.prosecdef, p.proconfig,
+    has_function_privilege('service_role', p.oid, 'execute') as worker,
+    has_function_privilege('authenticated', p.oid, 'execute') as signed_in,
+    has_function_privilege('anon', p.oid, 'execute') as guest
+    from pg_proc p where p.oid = 'private.prepare_ingestion_snapshot()'::regprocedure`);
+  assert.deepEqual(trigger, { prosecdef: false, proconfig: ['search_path=""', 'plan_cache_mode=force_generic_plan'],
+    worker: true, signed_in: false, guest: false });
 
-  // 26번째 묶음의 마지막(6,000번째) 거래 한 건만 어겨도 정확히 거절한다.
-  const lastBatch = bigResult.tradeBatches[25];
-  const lastTrade = lastBatch.trades[lastBatch.trades.length - 1];
-  lastTrade.amount = { ...lastTrade.amount, won: '0' };
-  await assert.rejects(
-    saveWithSchedules(schedules, bigResult, bigInput),
-    { code: '22023', message: 'invalid_ingestion_trade_observation' },
-  );
+  const stored = async () => {
+    await db.exec('reset role');
+    return one(`select current_setting('plan_cache_mode') as plan_cache_mode,
+      count(*)::int as snapshots, count(f.snapshot_id)::int as schedules
+      from public.analysis_input_snapshots s
+      left join private.analysis_funding_schedule_snapshots f on f.snapshot_id = s.id
+      where s.analysis_id = $1`, [owner.analysisId]);
+  };
+  await db.exec('set plan_cache_mode = force_custom_plan');
+  try {
+    const before = await stored();
+    const savedId = await saveWithSchedules(schedules, bigResult, bigInput);
+    assert.ok(savedId);
+    const expected = { ...before, snapshots: before.snapshots + 1, schedules: before.schedules + 1 };
+    assert.deepEqual(await stored(), expected);
+
+    // 26번째 묶음의 마지막(6,000번째) 거래 한 건만 어겨도 원자적으로 거절한다.
+    const lastTrade = bigResult.tradeBatches.at(-1).trades.at(-1);
+    lastTrade.amount = { ...lastTrade.amount, won: '0' };
+    await assert.rejects(
+      saveWithSchedules(schedules, bigResult, bigInput),
+      { code: '22023', message: 'invalid_ingestion_trade_observation' },
+    );
+    assert.deepEqual(await stored(), expected);
+  } finally {
+    await db.exec('reset plan_cache_mode');
+  }
 });
