@@ -29,6 +29,10 @@ python3 scripts/manage_notice_services.py status
 
 비교 대화·채팅 에이전트 작업자(`--role agent`)는 `SUPABASE_WORKER_KEY`와 `.secrets/OPENAI_API_KEY.env`의 `OPENAI_API_KEY`를 사용하며 공공데이터 API 키는 요구하지 않는다. OpenAI 키는 `python3 scripts/store_api_key.py OPENAI_API_KEY`로 숨김 입력해 저장한다.
 
+공고 분석 작업자(`--role worker`)는 공식 PDF의 상세 값에 모델 판독이 필요할 때 현재 실행의 `read_notice_pdf_llm_permission`을 조회한다. 허용되면 같은 환경의 OpenAI 키를 읽어 기존 기준 모델 `gpt-6.2-sol`로 한 번 요청한다. 요청에는 해당 공식 PDF를 직접 넣고 도구 호출과 응답 저장을 끈다. 키 누락, 권한 미확인, 시간 초과, 응답 미완료 시 작업자는 독립적으로 확인한 값을 계속 처리한다.
+
+서비스 상태의 `lastPdfRead`는 최근 모델 요청의 시각·상태·모델을 담는다. 구조화 응답을 받으면 입출력 토큰 수, 기존 가격표 기준 추정 비용과 지연 시간도 기록한다. `response_received`는 모델이 후보를 반환한 상태다. 각 값의 검산 결과는 분석 결과의 `evidence`와 `reasons`에서 확인한다. 응답 원문·PDF·프롬프트는 이 상태에 쓰지 않는다.
+
 ### 운영 서비스(`--environment production`, 총괄이 설치)
 
 운영 서비스는 개발 서비스를 건드리지 않고 개발 Mac에 따로 설치한다. 실제 운영 서비스 설치와 운영 키 등록은 총괄이 수행한다.

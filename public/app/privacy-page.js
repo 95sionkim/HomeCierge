@@ -56,7 +56,7 @@ const SCOPES = [
     icon: 'calendar-check',
     label: '분석별 자금 항목',
     shortDesc: '한 분석에 입력한 보유·추가 자금 한 건',
-    detail: '선택한 분석의 자금 항목을 삭제합니다. 다른 분석과 공유 프로필 예산은 바뀌지 않으며, 저장 보고서에 반영된 금액의 변경 여부는 아래 영향 확인에서 확인할 수 있습니다.',
+    detail: '선택한 분석의 자금 항목을 삭제합니다. 다른 분석과 청약 프로필 예산은 바뀌지 않으며, 저장 보고서에 반영된 금액의 변경 여부는 아래 영향 확인에서 확인할 수 있습니다.',
     confirmAction: '선택한 자금 항목 삭제',
   },
   {
@@ -84,10 +84,10 @@ const SCOPES = [
     group: 'profile',
     singleton: true,
     icon: 'user-round',
-    label: '공유 프로필',
+    label: '청약 프로필',
     shortDesc: '탐색 조건·출퇴근 목적지와 변경 이력',
-    detail: '공유 프로필을 지우면 모든 채팅에서 프로필 없이 분석합니다. 기존 분석과 저장 보고서의 조건은 유지됩니다.',
-    confirmAction: '공유 프로필 삭제',
+    detail: '청약 프로필을 지우면 모든 채팅에서 프로필 없이 분석합니다. 기존 분석과 저장 보고서의 조건은 유지됩니다.',
+    confirmAction: '청약 프로필 삭제',
   },
   {
     id: 'account',
@@ -97,7 +97,7 @@ const SCOPES = [
     icon: 'shield-check',
     label: '계정 전체 삭제',
     shortDesc: '모든 사용자 입력 자료와 계정 삭제 요청',
-    detail: '계정의 채팅, 메시지, 비교 대화, 분석, 자금, 업로드 파일, 저장 보고서, 공유 프로필과 계정을 삭제 요청합니다. 접수 후 로그아웃되며 삭제 접수번호로 처리 상태를 조회할 수 있습니다.',
+    detail: '계정의 채팅, 메시지, 비교 대화, 분석, 자금, 업로드 파일, 저장 보고서, 청약 프로필과 계정을 삭제 요청합니다. 접수 후 로그아웃되며 삭제 접수번호로 처리 상태를 조회할 수 있습니다.',
     confirmAction: '계정 삭제 요청',
   },
 ];
@@ -323,7 +323,7 @@ function impactHighlights(impact) {
     notes.push({
       kind: 'profile',
       icon: 'user-round',
-      text: '승인된 공유 프로필 조건(희망 지역·예산·면적·입주월)과 출퇴근 목적지도 함께 삭제됩니다.',
+      text: '저장한 모든 청약 프로필의 이름과 조건(희망 지역·분양가 예산·전용 평형), 출퇴근 목적지도 함께 삭제됩니다.',
     });
   }
   if (impact.storageObjects > 0) {
@@ -1056,7 +1056,7 @@ export function createPrivacyPage({ root, render, announce = () => {}, user, onD
       <header class="privacy-header">
         <div class="privacy-header-copy">
           <h1>내 데이터 관리</h1>
-          <p>계정에 저장된 대화, 분석, 자금, 업로드 파일, 저장 보고서, 공유 프로필의 개별 삭제와 계정 삭제를 요청하고 접수번호로 처리 상태를 확인합니다.</p>
+          <p>계정에 저장된 대화, 분석, 자금, 업로드 파일, 저장 보고서, 청약 프로필의 개별 삭제와 계정 삭제를 요청하고 접수번호로 처리 상태를 확인합니다.</p>
         </div>
       </header>
 
@@ -1117,7 +1117,7 @@ export function createPrivacyPage({ root, render, announce = () => {}, user, onD
       </div>
 
       <div class="privacy-scope-group">
-        <h3 class="privacy-group-label">공유 프로필 및 계정</h3>
+        <h3 class="privacy-group-label">청약 프로필 및 계정</h3>
         <div class="privacy-scope-grid privacy-scope-grid-wide">${singletonScopes.map(card).join('')}</div>
       </div>
     </section>`;
@@ -1384,10 +1384,10 @@ export function createPrivacyPage({ root, render, announce = () => {}, user, onD
       <header class="privacy-header">
         <div class="privacy-header-copy">
           <h1>내 데이터 관리</h1>
-          <p>계정에 저장된 대화, 분석, 자금, 업로드 파일, 보고서, 공유 프로필은 삭제할 때까지 보관됩니다. 삭제 범위를 선택하고 영향 건수와 백업 상태를 확인한 뒤 진행하세요.</p>
+          <p>계정에 저장된 대화, 분석, 자금, 업로드 파일, 보고서, 청약 프로필은 삭제할 때까지 보관됩니다. 삭제 범위를 선택하고 영향 건수와 백업 상태를 확인한 뒤 진행하세요.</p>
         </div>
         <div class="privacy-header-actions">
-          <a class="action secondary compact" href="#profile">${icon('arrow-left')}공유 프로필로 돌아가기</a>
+          <a class="action secondary compact" href="#profile">${icon('arrow-left')}청약 프로필로 돌아가기</a>
         </div>
       </header>
 

@@ -1,3 +1,4 @@
+import { runJourney } from './run-journey.js';
 import {
   esc,
   icon,
@@ -20,8 +21,9 @@ import { marketView, noticeRange, priceLabel, tradeNames } from './trade-compari
 import { marketOnlyHolds, priceHoldReasonTexts, priceUnitNoun } from './comparison-values.js';
 import { complexInfoCard, priceComponentsView } from './complex-info.js';
 import { comparisonScopeView, scopeInfo } from './comparison-scope.js';
-import { evidenceChip } from './evidence-viewer.js';
+import { evidenceChip, normalizeDocRefs } from './evidence-viewer.js';
 import { mascot } from './mascot.js';
+import './notice-price-list.js';
 
 function rawWon(value) {
   const text = String(value ?? '');
@@ -45,6 +47,10 @@ export function comparisonEvidenceItems(data) {
       refs: supply.evidence,
     });
   }
+  const priceRefs = (data.noticePrice?.confirmedRooms ?? []).flatMap(room => [
+    ...(room.evidence?.salePrice ?? []), ...(room.evidence?.requiredOptions ?? []),
+  ]);
+  if (priceRefs.length) items.push({ id: 'notice-price:original', label: '공고 가격', status: 'confirmed', refs: priceRefs });
   (data.noticePrice?.confirmedRooms ?? []).forEach((room, idx) => {
     if (room.evidence?.salePrice?.length) {
       items.push({
@@ -131,14 +137,20 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
         ['거래 유형', kinds || '미확인'],
         ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '자동 선정'],
       ];
-  const bar = `<details class="condition-bar"${open ? ' open' : ''}><summary id="analysis-conditions">
-    <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${regionChip}
-    ${cell('공고 번호', notice || '미확인', 'condition-notice')}${cell('주택형', model, 'condition-model')}${cell('비교 범위', scope.name + (scope.expanded ? ' · 확대' : scope.pending ? ' · 판정 보류' : ''), 'condition-scope')}${cell('계약 기간', period, 'condition-period')}${cell(isAreaClass ? '비교 기준' : '공급면적', areaSummary, 'condition-area')}${icon('chevron-down', 'condition-chevron')}</summary>
-    <dl class="condition-detail">
-      ${detailRows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}
-    </dl></details>`;
-  if (!canEdit) return bar;
-  return `<div class="condition-bar-wrap">${bar}<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button></div>`;
+  const edit = canEdit ? `<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button>` : '';
+  return `<div class="condition-bar-wrap"><section class="condition-bar" aria-label="분석 조건">
+    <div class="condition-head"><button type="button" class="condition-key" data-action="toggle-condition-details" aria-controls="condition-details" aria-expanded="${open}">분석 조건</button>${regionChip}${edit}</div>
+    <div class="condition-overview" id="analysis-conditions">${cell('공고 번호', notice || '미확인', 'condition-notice')}${cell('주택형', model, 'condition-model')}${cell('비교 범위', scope.name + (scope.expanded ? ' · 확대' : scope.pending ? ' · 판정 보류' : ''), 'condition-scope')}${cell('계약 기간', period, 'condition-period')}${cell(isAreaClass ? '비교 기준' : '공급면적', areaSummary, 'condition-area')}</div>
+    <dl id="condition-details" class="condition-detail"${open ? '' : ' hidden'}>${detailRows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+    </section></div>`;
+}
+
+function priceBuildings(room) {
+  const recorded = room.unit?.buildings;
+  if (Array.isArray(recorded) && recorded.length) {
+    return recorded.map(value => String(value).trim().replace(/동$/, '')).filter(Boolean);
+  }
+  return Array.from(String(room.room ?? '').matchAll(/(\d+)\s*동/g), (match) => match[1]);
 }
 
 function priceView(data, evidenceDetail = null) {
@@ -146,19 +158,43 @@ function priceView(data, evidenceDetail = null) {
   const noun = priceUnitNoun(p);
   const range = noticeRange(p);
   const confirmed = p.confirmedRooms ?? [], held = p.heldRooms ?? [];
-  const label = p.scope === 'selected_room' ? (p.room || '선택한 ' + noun) + ' 소계' :
-    range ? (confirmed.length > 1 ? noun + '별 소계 범위' : noun + ' 소계') + ' · ' + confirmed.length + '개 ' + noun + ' 확인' : noun + ' 소계 미확인';
+  const buildings = [...new Set(confirmed.flatMap(priceBuildings))].sort((a, b) =>
+    a.localeCompare(b, 'ko', { numeric: true })
+  );
+  const origin = comparisonEvidenceItems(data).find(item => item.id === 'notice-price:original');
+  const originControl = origin && normalizeDocRefs(origin.refs).length
+    ? `<button type="button" class="hc-src evidence-source-chip" data-open-evidence="${origin.id}" aria-haspopup="dialog">${icon('file-text')}공고 원문</button>`
+    : '';
   return `<section class="panel price-panel" aria-label="공고 ${noun} 가격">
-    <div class="panel-title">${icon('building-2')}<h2>${noun}별 공고 가격</h2></div>
-    <div class="price-highlight${range ? '' : ' price-unverified'}"><span>${esc(label)}</span><strong class="big-price">${esc(priceLabel(range))}</strong>
-    <p>각 ${noun}의 분양가와 필수 옵션을 더한 금액입니다. 세금·등기 비용은 별도입니다.</p></div>
-    ${confirmed.map((r, idx) => `<div class="room-breakdown"><h3>${esc(r.room)}${badge('verified', 'circle-check', '소계 확인')}</h3>
-      <dl>${[['분양가', r.salePriceWon, r.evidence?.salePrice, `room:${idx}:salePrice`], ['필수 옵션', r.requiredOptionsWon, r.evidence?.requiredOptions, `room:${idx}:requiredOptions`]].map(([label, value, refs, itemId]) => {
-        const chip = evidenceChip(refs, itemId, r.room + ' ' + label);
-        const detail = evidence(refs, r.room + ' ' + label + ' 근거');
-        return `<div><dt>${label}</dt><dd><strong>${esc(won(value))}</strong>${chip || detail ? `<div class="evidence-action-row">${chip}${detail}</div>` : '<small>문서 쪽수 미확인</small>'}</dd></div>`;
-      }).join('')}
-      <div class="subtotal-line"><dt>소계</dt><dd>${esc(won(r.subtotalWon))}</dd></div></dl>${priceComponentsView(evidenceDetail, r.room, { open: confirmed.length === 1 })}</div>`).join('')}
+    <header class="keypage-panel-heading"><div class="panel-title">${icon('building-2')}<h2>${noun}별 공고 가격</h2></div>${originControl}</header>
+    ${confirmed.length ? `<hc-notice-prices class="notice-prices">
+      <p class="notice-price-summary" data-price-summary>가격이 확인된 대상 ${confirmed.length}개${range ? ' · ' + esc(priceLabel(range)) : ''}</p>
+      <div class="notice-price-controls">
+        ${buildings.length > 1 ? `<label>동 <select data-price-filter><option value="">전체</option>${buildings.map(building => `<option value="${esc(building)}">${esc(building)}동</option>`).join('')}</select></label>` : ''}
+        <button class="action secondary compact" type="button" data-price-sort aria-label="합계 정렬">합계 낮은 순</button>
+      </div>
+      <table class="notice-price-table"><thead><tr><th scope="col">${esc(noun)}</th><th scope="col">분양가</th><th scope="col">필수 옵션</th><th scope="col">합계</th><th scope="col"><span class="sr-only">금액 구성</span></th></tr></thead>
+      <tbody data-price-rows>${confirmed.map((room, index) => {
+        const components = priceComponentsView(evidenceDetail, room.room, { embedded: true });
+        const sources = [
+          ['분양가', room.evidence?.salePrice, `room:${index}:salePrice`],
+          ['필수 옵션', room.evidence?.requiredOptions, `room:${index}:requiredOptions`],
+        ].map(([label, refs, id]) => evidenceChip(refs, id, room.room + ' ' + label) +
+          evidence(refs, room.room + ' ' + label + ' 근거')).join('');
+        const detailId = 'notice-price-detail-' + index;
+        return `<tr class="room-breakdown" data-price-row data-buildings="${esc(JSON.stringify(priceBuildings(room)))}" data-total="${esc(room.subtotalWon)}">
+          <th scope="row">${esc(room.room)}</th><td data-price-value="분양가">${esc(rawWon(room.salePriceWon) ?? '미확인')}</td>
+          <td data-price-value="필수 옵션">${esc(rawWon(room.requiredOptionsWon) ?? '미확인')}</td><td class="notice-price-total" data-price-value="합계">${esc(rawWon(room.subtotalWon) ?? '미확인')}</td>
+          <td><button class="text-action" type="button" data-price-expand aria-expanded="false" aria-controls="${detailId}">구성 ${icon('chevron-down')}</button></td></tr>
+          <tr class="notice-price-detail" id="${detailId}" hidden><td colspan="5">${components || '<p class="small muted">세부 구성 자료를 확인하지 못했습니다.</p>'}
+          ${sources ? `<div class="evidence-action-row">${sources}</div>` : '<p class="small muted">문서 쪽수 미확인</p>'}</td></tr>`;
+      }).join('')}</tbody></table>
+      <div class="notice-price-footer"><span data-price-page-status role="status"></span><nav data-price-pagination aria-label="공고 가격 목록 이동">
+        <button class="action secondary compact" type="button" data-price-page="previous">이전</button>
+        <button class="action secondary compact" type="button" data-price-page="next">다음</button>
+      </nav></div>
+      <p class="small muted">합계는 분양가와 필수 옵션입니다. 세금·등기 비용은 별도입니다.</p>
+    </hc-notice-prices>` : ''}
     ${held.map(r => `<div class="held-room">${icon('circle-pause')}<div><strong>${esc(r.room)} · 소계 보류</strong><p>${esc(priceHoldReasonTexts(r.reasons).join(' ') || `같은 판본에서 ${noun}의 두 금액을 확인해야 합니다.`)}</p></div></div>`).join('')}
     ${!range && !held.length ? `<p class="narrative">${esc(priceHoldReasonTexts(p.reasons).join(' ') || `같은 판본에서 ${noun}별 분양가와 필수 옵션을 확인해야 합니다.`)}</p>` : ''}
     </section>`;
@@ -280,8 +316,12 @@ export function comparisonView(data, title, tradeKind = 'sale', samplePreset = n
         )
         .join('')}</nav>`
     : '';
-  const stage = `<div class="comparison-stage"><header class="section-header result-heading"><div><h1>${esc(data.target?.name || title || '분석 결과')}</h1><p>${esc(summary)}</p>${previousResultLink}</div>
-    <div class="tag-row">${badge(complete ? 'verified' : partial ? 'partial' : 'unknown', complete ? 'shield-check' : 'circle-pause', complete ? '비교 검산 완료' : marketOnly ? '실거래 비교 보류' : partial ? '일부 보류' : '비교 보류')}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
+  const status = badge(complete ? 'verified' : partial ? 'partial' : 'unknown',
+    complete ? 'shield-check' : 'circle-pause',
+    complete ? '비교 검산 완료' : marketOnly ? '실거래 비교 보류' : partial ? '일부 보류' : '비교 보류');
+  const stage = `<div class="comparison-stage keypage-comparison">
+    <header class="section-header result-heading"><div><h1>가격 비교</h1><p>${esc(summary)}</p>${previousResultLink}</div>
+    <div class="tag-row">${status}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
     ${presetNav}${holdPanel(data, marketRefresh)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
   return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}">${stage}</section>`;
 }
@@ -370,6 +410,7 @@ export function runView(state, originRun = null, supplementHtml = '', marketRefr
       cancelled: '요청에 따라 실행을 취소했습니다.',
       failed: reasonText(run.errorCode) ?? '실행을 마치지 못했습니다.',
     }[run.status] ?? '현재 실행 상태를 확인할 수 없습니다.';
+  if (active) return runJourney(run, title, caption, state.runRegionChip, originLink);
   // 실행 상태의 캐릭터: 접수·수집 중은 분석 중, 실패는 다시 시도, 취소·확인 불가는 확인 필요. 상태 배지와 문구가 뜻을 전한다.
   const runMascot = active || run.status === 'finished' ? 'thinking' : run.status === 'failed' ? 'retry' : 'needs-check';
   return `<section data-run-status="${esc(run.status)}"><div class="section-header run-state-header">${mascot(runMascot, { size: 60, className: 'state-mascot' })}<div><div class="tag-row">${runBadge(run.status)}${state.runRegionChip ?? ''}</div><h1>${esc(title)}</h1><p>${esc(caption)}</p></div></div><div class="result-layout"><section class="panel"><h2>실행 상태</h2><ul class="detail-list"><li><span>접수일</span><strong>${esc(dateText(todayKst(run.submittedAt)))}</strong></li><li><span>공고 번호</span><strong class="code">${esc(run.input?.noticeNo ?? '—')}</strong></li><li><span>모델 번호</span><strong class="code">${esc(run.input?.modelNo ?? '—')}</strong></li></ul><div class="form-actions">${active ? '<button class="action secondary" data-action="cancel">실행 취소</button>' : ''}${originLink}<button class="text-button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></div></section></div></section>`;

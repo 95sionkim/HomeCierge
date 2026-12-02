@@ -461,6 +461,7 @@ export type Database = {
           id: string
           proposed_changes: Json
           reason: string | null
+          search_profile_id: string
           status: string
           user_id: string
         }
@@ -471,6 +472,7 @@ export type Database = {
           id?: string
           proposed_changes: Json
           reason?: string | null
+          search_profile_id: string
           status?: string
           user_id: string
         }
@@ -481,6 +483,7 @@ export type Database = {
           id?: string
           proposed_changes?: Json
           reason?: string | null
+          search_profile_id?: string
           status?: string
           user_id?: string
         }
@@ -586,6 +589,7 @@ export type Database = {
           created_at: string
           revision: number
           search_conditions: Json
+          selected_search_profile_id: string
           updated_at: string
           user_id: string
         }
@@ -594,6 +598,7 @@ export type Database = {
           created_at?: string
           revision?: number
           search_conditions?: Json
+          selected_search_profile_id?: string
           updated_at?: string
           user_id: string
         }
@@ -602,6 +607,7 @@ export type Database = {
           created_at?: string
           revision?: number
           search_conditions?: Json
+          selected_search_profile_id?: string
           updated_at?: string
           user_id?: string
         }
@@ -732,6 +738,18 @@ export type Database = {
       cancel_analysis_run: {
         Args: { p_analysis_id: string; p_run_id: string }
         Returns: Json
+      }
+      cancel_chat_agent_reply: {
+        Args: { p_chat_id: string; p_reply_id: string }
+        Returns: Json
+      }
+      chat_agent_lease_active: {
+        Args: {
+          p_generation: number
+          p_lease_token: string
+          p_reply_id: string
+        }
+        Returns: boolean
       }
       claim_agent_reply: {
         Args: { p_lease_seconds?: number; p_reply_id?: string }
@@ -1017,6 +1035,29 @@ export type Database = {
         }
         Returns: Json
       }
+      manage_search_profile: {
+        Args: {
+          p_action: string
+          p_base_revision: number
+          p_changes?: Json
+          p_profile_id?: string
+          p_request_id: string
+        }
+        Returns: Json
+      }
+      post_profile_chat_message: {
+        Args: {
+          p_action: string
+          p_chat_id: string
+          p_message: string
+          p_mode?: string
+          p_profile_id: string
+          p_profile_revision: number
+          p_query?: string
+          p_request_key: string
+        }
+        Returns: Json
+      }
       post_chat_message: {
         Args: {
           p_action: string
@@ -1126,6 +1167,10 @@ export type Database = {
       }
       read_deletion_receipt: { Args: { p_receipt: string }; Returns: Json }
       read_notice_directory_index: { Args: never; Returns: Json }
+      read_notice_pdf_llm_permission: {
+        Args: { p_generation: number; p_lease_token: string; p_run_id: string }
+        Returns: boolean
+      }
       read_notice_search_index: { Args: never; Returns: Json }
       read_saved_analysis_report: {
         Args: { p_for_export?: boolean; p_report_id: string }

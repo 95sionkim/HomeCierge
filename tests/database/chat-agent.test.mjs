@@ -764,3 +764,30 @@ test('a large historical directory remains complete in the owner API and partial
   assert.ok(context.directoryIndex.notices.length < idx.notices.length);
   assert.ok(context.directoryIndex.notices.some(notice => notice.noticeNo === current.noticeNo));
 });
+
+test('소유자만 대기·실행 중 탐색을 중지하며 같은 요청의 재시도와 늦은 답변이 안전하다', async () => {
+  const owner = await createOwner(), other = await createOwner();
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const { chat } = await rpc('create_chat', randomUUID(), '합성 중지 검수');
+  const post = () => rpc('post_chat_message', chat.chatId, randomUUID(), '서울에서 찾아줘', 'help', null, null);
+  const queued = (await post()).agentReply.id;
+  const leased = (await post()).agentReply.id;
+  await as('authenticated', other);
+  await assert.rejects(rpc('cancel_chat_agent_reply', chat.chatId, queued), notFound);
+  await as('authenticated', owner);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await rpc('cancel_chat_agent_reply', chat.chatId, queued)).agentReply.status, 'cancelled');
+  }
+  await as('service_role');
+  assert.equal(await rpc('claim_chat_agent_reply', 60, queued), null);
+  const job = await rpc('claim_chat_agent_reply', 60, leased);
+  assert.equal(await rpc('chat_agent_lease_active', leased, job.generation, job.leaseToken), true);
+  await as('authenticated', owner);
+  assert.equal((await rpc('cancel_chat_agent_reply', chat.chatId, leased)).agentReply.status, 'cancelled');
+  assert.equal((await rpc('read_chat_detail', chat.chatId)).messages.filter(m => m.agentReply?.status === 'cancelled').length, 2);
+  await as('service_role');
+  assert.equal(await rpc('chat_agent_lease_active', leased, job.generation, job.leaseToken), false);
+  await assert.rejects(rpc('fail_chat_agent_reply', leased, job.generation, job.leaseToken, 'llm_timeout'), conflict);
+});

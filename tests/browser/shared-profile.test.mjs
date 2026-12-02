@@ -25,6 +25,9 @@ const OFFICIAL_REGIONS = [
   { code: '11215', name: '서울특별시 광진구' },
   { code: '11200', name: '서울특별시 성동구' },
   { code: '11680', name: '서울특별시 강남구' },
+  { code: '36', name: '세종특별자치시' },
+  { code: '36110', name: '세종특별자치시' },
+  { code: '3611010100', name: '세종특별자치시 반곡동' },
   { code: '41135', name: '경기도 성남시 분당구' },
 ];
 
@@ -126,6 +129,8 @@ async function installMockBackend(context, initialState) {
           destination: prof.destination,
           proposals: structuredClone(slice),
           nextCursor,
+          ...(prof.profiles ? { profiles: structuredClone(prof.profiles), selectedProfile: prof.selectedProfile,
+            namedHistory: structuredClone(prof.namedHistory ?? []) } : {}),
         },
         error: null,
       };
@@ -176,6 +181,47 @@ async function installMockBackend(context, initialState) {
 
       if (name === 'read_search_profile') {
         return formatPayload(prof, args?.p_before ?? null);
+      }
+
+      if (name === 'manage_search_profile' && prof.profiles) {
+        const { p_action: action, p_profile_id: id, p_base_revision: revision, p_changes: changes } = args;
+        if (revision !== prof.revision) return { data: null, error: { code: 'PT409' } };
+        const source = prof.profiles.find(item => item.id === id);
+        const newProfile = action === 'create' || action === 'copy';
+        const selected = newProfile ? {
+          id: crypto.randomUUID(), name: changes.name, conditions: structuredClone(source?.conditions ?? {}),
+          destination: source?.destination ?? null,
+        } : source;
+        const previousName = newProfile ? null : selected.name;
+        const previousDestination = selected.destination;
+        if (changes.name) selected.name = changes.name;
+        if (Object.hasOwn(changes, 'destination')) selected.destination = changes.destination;
+        for (const [key, value] of Object.entries(changes.conditions ?? {})) {
+          if (value === null) delete selected.conditions[key];
+          else selected.conditions[key] = value;
+        }
+        if (prof.selectedProfile?.id !== selected.id) {
+          const previous = prof.profiles.find(item => item.id === prof.selectedProfile?.id);
+          if (previous) {
+            previous.proposals = prof.proposals;
+            previous.history = prof.namedHistory;
+          }
+          prof.proposals = selected.proposals ?? [];
+          prof.namedHistory = selected.history ?? [];
+        }
+        if (newProfile) prof.profiles.push(selected);
+        prof.selectedProfile = { id: selected.id, name: selected.name };
+        prof.conditions = selected.conditions;
+        prof.destination = selected.destination;
+        prof.revision += 1;
+        prof.updatedAt = new Date(proposalClock += 60_000).toISOString();
+        if (action !== 'select') {
+          const diff = {};
+          if (changes.name) diff.name = [previousName, selected.name];
+          if (Object.hasOwn(changes, 'destination')) diff.destination = [previousDestination, selected.destination];
+          (prof.namedHistory ??= []).unshift({ action, changes: diff, createdAt: prof.updatedAt });
+        }
+        return formatPayload(prof);
       }
 
       if (name === 'propose_search_profile_change') {
@@ -494,7 +540,7 @@ test('guest #profile requires login, leaks no private data/draft, and isolates a
   const page = await ctx.newPage();
   await page.goto(`${origin}/#profile`);
 
-  await page.getByRole('heading', { name: '로그인 후 공유 프로필을 관리할 수 있습니다' }).waitFor();
+  await page.getByRole('heading', { name: '로그인 후 청약 프로필을 관리할 수 있습니다' }).waitFor();
   assert.equal(await page.locator('#profile-edit-form').count(), 0);
   assert.equal(await page.locator('#profile-draft-form').count(), 0);
   assert.equal(await page.getByRole('button', { name: '로그인하기' }).isVisible(), true);
@@ -525,7 +571,7 @@ test('guest #profile requires login, leaks no private data/draft, and isolates a
 
   // 로그아웃 -> 다시 게스트 안내 화면, 개인 정보 비노출
   await page.evaluate(() => window.__mockControl.switchUser(null));
-  await page.getByRole('heading', { name: '로그인 후 공유 프로필을 관리할 수 있습니다' }).waitFor();
+  await page.getByRole('heading', { name: '로그인 후 청약 프로필을 관리할 수 있습니다' }).waitFor();
   assert.equal(await page.locator('.profile-saved-card').count(), 0);
 
   await ctx.close();
@@ -1059,3 +1105,117 @@ test('direct O-3 modal on original comparison run and region-needed handoff to #
 
   await ctx.close();
 });
+
+// 명명 프로필 RPC 계약의 합성 응답으로 실제 워크스페이스 경로를 실행한다.
+for (const width of [1280, 390]) {
+  test(`청약 프로필에서 지역·평형을 확인한 뒤 선택해 저장하고 복사·선택한다 (${width}px)`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    try {
+      const user = { id: 'ce45cd58-1111-4333-8aaa-bb1230000001', email: 'named-profile@example.invalid' };
+      await installMockBackend(context, { user, profiles: {
+        [user.id]: { conditions: {}, destination: null, revision: 0, updatedAt: null, proposals: [],
+          profiles: [], selectedProfile: null, namedHistory: [] },
+      } });
+      await routeApi(context);
+      const page = await context.newPage();
+      const errors = [];
+      const chatPosts = [];
+      const chatId = 'ce45cd58-1111-4333-8aaa-bb1230000002';
+      const chat = { chatId, title: '합성 청약 탐색', createdAt: '2026-12-01T12:00:00Z', updatedAt: '2026-12-01T12:00:00Z' };
+      await context.route(origin + '/api/v1/chats', route => route.fulfill({ json: { contractVersion: 'chat-home/v1', chat } }));
+      await context.route(origin + '/api/v1/chats/' + chatId, route => route.fulfill({
+        json: { contractVersion: 'chat-detail/v1', chat, messages: [], analyses: [] },
+      }));
+      await context.route(origin + '/api/v1/chats/' + chatId + '/messages', route => {
+        chatPosts.push(route.request().postDataJSON());
+        return route.fulfill({ json: { contractVersion: 'chat-message/v1', chatId } });
+      });
+      page.on('pageerror', error => errors.push(error.message));
+      const mutations = () => page.evaluate(() => window.__mockControl.getCalls()
+        .filter(call => call.name === 'manage_search_profile').map(call => call.args));
+      await page.goto(`${origin}/#profile`);
+      await page.getByRole('button', { name: '첫 청약 프로필 만들기' }).click();
+      const editor = page.getByRole('dialog', { name: '새 청약 프로필' });
+      const editorBounds = await editor.boundingBox();
+      assert.equal(editorBounds.width, Math.min(width, 610));
+      assert.equal(editorBounds.x + editorBounds.width, width);
+      await editor.getByLabel('프로필 이름').fill('첫 집');
+      const search = editor.getByRole('searchbox', { name: '지역 검색' });
+      await search.fill('상왕십리');
+      await editor.getByRole('button', { name: '서울특별시 성동구 상왕십리동' }).click();
+      await search.fill('전지역');
+      await editor.getByRole('button', { name: '전국 · 지역 제한 없음' }).click();
+      assert.equal(await editor.locator('.profile-region-chips').innerText(), '전국 · 지역 제한 없음');
+      await editor.getByLabel('시·도').selectOption('36');
+      assert.equal(await editor.getByLabel('시·군·구').count(), 0);
+      await editor.getByLabel('읍·면·동').selectOption('3611010100');
+      await editor.getByRole('button', { name: '지역 추가' }).click();
+      await search.fill('서울시 전체');
+      await editor.getByRole('button', { name: '서울특별시 전체', exact: true }).click();
+      await search.fill('상왕십리');
+      await editor.getByRole('button', { name: '서울특별시 성동구 상왕십리동' }).click();
+      await editor.getByRole('alert').getByText('이미 선택한 범위에 포함된 지역이에요.').waitFor();
+      await editor.getByLabel('분양가 예산', { exact: true }).fill('7.00000001');
+      await editor.getByRole('button', { name: '59–84㎡', exact: true }).click();
+      await editor.getByLabel('출퇴근 목적지 · 선택').fill('합성 목적지 45');
+      await editor.getByRole('button', { name: '변경 내용 확인' }).click();
+      const review = page.getByRole('dialog', { name: '변경 내용 확인' });
+      await review.getByRole('checkbox', { name: /출퇴근 목적지/ }).uncheck();
+      assert.equal((await mutations()).length, 0);
+      await review.getByRole('button', { name: '저장하기' }).click();
+      await page.getByRole('heading', { name: '첫 집', exact: true }).waitFor();
+      const request = (await mutations())[0];
+      assert.equal(request.p_action, 'create');
+      assert.deepEqual(request.p_changes, { name: '첫 집', conditions: { region_codes: ['11', '3611010100'],
+        sale_price_budget_max_won: '700000001', exclusive_area_class_min: 59, exclusive_area_class_max: 84 } });
+      assert.equal(await page.locator('.profile-destination strong').innerText(), '아직 저장한 목적지가 없어요.');
+      assert.equal(await page.getByRole('button', { name: '이 프로필로 탐색 시작' }).isEnabled(), true);
+
+      await page.getByRole('button', { name: '프로필 복사' }).click();
+      await page.getByRole('dialog').getByLabel('프로필 이름').fill('둘째 집');
+      await page.getByRole('button', { name: '변경 내용 확인' }).click();
+      await review.getByRole('button', { name: '저장하기' }).click();
+      await page.getByRole('heading', { name: '둘째 집', exact: true }).waitFor();
+      await page.getByRole('button', { name: /^첫 집/ }).click();
+      await page.getByRole('heading', { name: '첫 집', exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /^첫 집/ }).getAttribute('aria-pressed'), 'true');
+      assert.deepEqual((await mutations()).slice(1).map(call => call.p_action), ['copy', 'select']);
+
+      await page.getByRole('button', { name: '이름 바꾸기' }).click();
+      await page.getByRole('dialog').getByLabel('프로필 이름').fill('나의 첫 집');
+      await page.getByRole('button', { name: '변경 내용 확인' }).click();
+      await page.evaluate(owner => window.__mockControl.advanceRemoteRevision(owner, {}), user.id);
+      await review.getByRole('button', { name: '저장하기' }).click();
+      await page.locator('.profile-live').getByText('최신 프로필을 불러왔어요. 조건을 다시 확인해 주세요.').waitFor();
+      assert.equal(await review.count(), 0);
+      assert.equal(await page.getByRole('heading', { name: '첫 집', exact: true }).count(), 1);
+
+      await page.getByRole('button', { name: '조건 수정' }).click();
+      await page.getByRole('button', { name: '청약이에게 요청' }).click();
+      await page.getByRole('button', { name: '예산을 8억으로 바꿔줘', exact: true }).click();
+      await page.getByRole('button', { name: '변경 내용 확인' }).click();
+      await page.locator('[data-draft-preview]').getByText('변경안 초안 미리보기').waitFor();
+      assert.equal(await page.locator('#profile-draft-message').inputValue(), '예산을 8억으로 바꿔줘');
+      assert.equal((await mutations()).length, 4);
+      await page.getByRole('button', { name: '변경안으로 등록' }).click();
+      await page.locator('.profile-proposal-disclosure > summary').click();
+      await page.getByRole('button', { name: '프로필에 반영' }).click();
+      await page.locator('.profile-facts').getByText('8억 원 이하').waitFor();
+      await page.locator('.profile-history > summary').click();
+      await page.locator('.profile-history').getByText(/청약|분양가 예산.*8억/).first().waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+      const latest = await page.evaluate(owner => window.__mockControl.getProfile(owner), user.id);
+      assert.equal(chatPosts.length, 0);
+      await page.getByRole('button', { name: '이 프로필로 탐색 시작' }).click();
+      await page.waitForURL('**/#chat/' + chatId);
+      assert.equal(chatPosts.length, 1);
+      assert.equal(chatPosts[0].profileId, latest.selectedProfile.id);
+      assert.equal(chatPosts[0].profileRevision, latest.revision);
+      assert.match(chatPosts[0].message, /첫 집/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}

@@ -133,7 +133,7 @@ for (const width of [1440, 390]) {
             if (body.conditions.replacements) previous.replacements = [];
             turns = [...turns, {
               id: 'turn-' + posted.length, runId: rid, message: body.message, intent: 'change_conditions',
-              createdAt: '2026-11-10T01:05:00Z', answer: '비교 조건 변경을 제안합니다. 공유 프로필은 바뀌지 않습니다.',
+              createdAt: '2026-11-10T01:05:00Z', answer: '비교 조건 변경을 제안합니다. 청약 프로필은 바뀌지 않습니다.',
               proposal: { kind: 'conditions', previous, proposed: body.conditions, effective: body.conditions,
                 status: 'pending', resultRunId: null },
             }];
@@ -334,7 +334,7 @@ test('active manual replacement excludes base slots from other dropdowns and cha
     const page = await ctx.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(`${origin}/#run/${aid}/${rid1}`);
-    await page.getByRole('heading', { name: '비교 대화' }).waitFor();
+    await page.getByRole('heading', { name: '청약이에게 물어보기' }).waitFor();
     await page.getByRole('button', { name: '조건 변경', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '비교 조건' });
     await dialog.waitFor();

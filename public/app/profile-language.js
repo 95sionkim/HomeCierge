@@ -8,7 +8,7 @@ const WON_RE = /^(?:0|[1-9]\d{0,19})$/;
 const AREA_CLASS_RE = /^[1-9]\d{0,2}$/;
 
 const EXPLICIT_SCOPE_RE =
-  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|분양가\s*예산|예산|희망\s*지역|희망\s*면적|희망\s*평형|평형|전용\s*면적|공급\s*면적|입주))/u;
+  /(?:(?:공유|청약)\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필|구매\s*예산|분양가\s*예산|예산|희망\s*지역|희망\s*면적|희망\s*평형|평형|전용\s*면적|공급\s*면적|입주))/u;
 
 const CURRENT_ONLY_SCOPE_RE =
   /(?:이번\s*(?:분석|비교)(?:만|에만)|이\s*(?:분석|비교)(?:만|에만)|현재\s*(?:분석|비교)(?:만|에만))/u;
@@ -17,7 +17,7 @@ const CHANGE_VERB_RE =
   /(?:바꿔|바꾸어|바꾸고\s*싶|바꿀게|바꿉니다|변경해|변경하|변경\s*요청|변경할게|변경합니다|수정해|수정하|수정할게|수정합니다|설정해|설정하|설정할게|설정합니다|저장해|저장하|저장할게|저장합니다|반영해|반영하|반영할게|반영합니다|적용해|적용하|적용할게|적용합니다|맞춰|맞추어|맞출게|올려|낮춰|줄여|늘려|지워|삭제해|삭제하|비워|초기화해|초기화하|해제해|해제하|없애|제거해|제거하|지정해|지정하|정해\s*(?:줘|주)|업데이트해|갱신해|추가해|빼\s*(?:줘|주))/u;
 
 const NEGATION_RE =
-  /(?:(?:바꾸|변경하|수정하|설정하|저장하|반영하|적용하|건드리|지우|삭제하|비우|초기화하|해제하|없애|제거하|올리|낮추|줄이|늘리)지\s*(?:마|말|않)|안\s*(?:바꿔|바꿀|바꾸|변경|수정|설정|저장|반영|지워|삭제|비워|해제|초기화|올릴|낮출|줄일|늘릴)|(?:그대로|원래대로)\s*(?:유지|둬|두|놔)|(?:바꿀|변경할|수정할|저장할|반영할)\s*필요\s*없|(?:공유\s*|내\s*|검색\s*)?프로필(?:은|을|에|의)?\s*(?:말고|유지|그대로)|(?:바꾸|변경하)지\s*않)/u;
+  /(?:(?:바꾸|변경하|수정하|설정하|저장하|반영하|적용하|건드리|지우|삭제하|비우|초기화하|해제하|없애|제거하|올리|낮추|줄이|늘리)지\s*(?:마|말|않)|안\s*(?:바꿔|바꿀|바꾸|변경|수정|설정|저장|반영|지워|삭제|비워|해제|초기화|올릴|낮출|줄일|늘릴)|(?:그대로|원래대로)\s*(?:유지|둬|두|놔)|(?:바꿀|변경할|수정할|저장할|반영할)\s*필요\s*없|(?:(?:공유|청약)\s*|내\s*|검색\s*)?프로필(?:은|을|에|의)?\s*(?:말고|유지|그대로)|(?:바꾸|변경하)지\s*않)/u;
 
 const QUESTION_OR_HYPOTHETICAL_RE =
   /(?:[?？]\s*$|어떻게\s*(?:바꿔|바꾸|변경|수정|설정|저장|지워|삭제|해제|적용)|(?:바꾸|변경하|수정하|설정하|저장하|반영하|지우|삭제하|비우|해제하)면\b|(?:바꿀|변경할|수정할|설정할|저장할|반영할|지울|삭제할|비울|해제할)\s*수\s*있|(?:바꿔|변경해|수정해|설정해|저장해|반영해|지워|삭제해|비워|해제해)도\s*(?:돼|되|될)|(?:바꾸|변경하|수정하)는\s*게|(?:바꿔야|변경해야|수정해야)\s*(?:해|하|할|될)|(?:바꿀까|변경할까|수정할까|저장할까|적용할까)|(?:저장돼|적용돼|반영돼|바뀌어|변경돼)|얼마(?:야|예요|인가|인지)|뭐(?:야|예요|인가|인지)|(?:인가요|되나요|하나요|할까요|될까요|인지\s*알려|어떨까)\s*$)/u;
@@ -97,7 +97,7 @@ const TRAILING_VERB_TAIL_RE =
 const CLAUSE_CONNECTOR_TAIL_RE = /\s*(?:,|;|하고|이고|으로\s*하고|로\s*하고|및|그리고)\s*$/u;
 
 const SCOPE_STRIP_RE =
-  /(?:공유\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필)|기본)(?:부터|에서|에|의|은|는|을|를|할\s*때|시)?/gu;
+  /(?:(?:공유|청약)\s*프로필|내\s*프로필|검색\s*프로필|프로필|다음\s*검색|앞으로(?:\s*의)?\s*(?:검색|분석|채팅|모든)|이후(?:\s*의)?\s*(?:검색|분석|채팅)|모든\s*(?:검색|채팅|분석)|다른\s*(?:채팅|분석)|전체\s*(?:검색|채팅|분석)|기본\s*(?:검색\s*조건|탐색\s*조건|조건|프로필)|기본)(?:부터|에서|에|의|은|는|을|를|할\s*때|시)?/gu;
 
 const FILLER_WORDS_RE = /^(?:이제|앞으로|앞으로는|좀|제발|그리고|또한|그냥|조건|조건을|조건은|검색|탐색|[\s,·.:;])+$/u;
 
@@ -312,7 +312,7 @@ function parseAreaClassRange(rawExpr) {
     return { error: `평 단위는 받지 않습니다. 주거전용면적 평형(㎡형)으로 입력하세요. ${AREA_CLASS_EXAMPLE}` };
   }
   if (/공급/u.test(expr)) {
-    return { error: `공유 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. ${AREA_CLASS_EXAMPLE}` };
+    return { error: `청약 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. ${AREA_CLASS_EXAMPLE}` };
   }
   if (/(?:또는|아니면|혹은|말고|이상|이하|초과|미만|약\s*\d|대략|정도|쯤)/u.test(expr)) {
     return { error: `희망 평형은 최소와 최대 값을 함께 입력하세요. ${AREA_CLASS_EXAMPLE}` };
@@ -344,7 +344,7 @@ function parseAreaClassRange(rawExpr) {
 function parseRegionsList(rawExpr, regions, fullSlice) {
   if (/(?:추가해|추가하|더해|빼\s*줘|빼\s*주|제외해|제외하)/u.test(fullSlice)) {
     return {
-      error: '희망 지역은 전체 목록으로 지정해야 합니다. 기존 지역에 추가·제외하려면 공유 프로필 화면에서 선택하세요.',
+      error: '희망 지역은 전체 목록으로 지정해야 합니다. 기존 지역에 추가·제외하려면 청약 프로필 화면에서 선택하세요.',
     };
   }
   if (/(?:또는|아니면|혹은|말고|중에서)/u.test(rawExpr)) {
@@ -377,7 +377,7 @@ function parseRegionsList(rawExpr, regions, fullSlice) {
         return { error: `지역 코드 ${term}을 현재 공고 검색 지역 목록에서 확인할 수 없습니다.` };
       }
       if (!catalog.length) {
-        return { error: '지역 목록이 없어 지역명을 확인할 수 없습니다. 공유 프로필 화면에서 지역을 선택하세요.' };
+        return { error: '지역 목록이 없어 지역명을 확인할 수 없습니다. 청약 프로필 화면에서 지역을 선택하세요.' };
       }
       const exact = catalog.filter((r) => r.name === term);
       if (exact.length === 1) return { code: exact[0].code };
@@ -403,7 +403,7 @@ function parseRegionsList(rawExpr, regions, fullSlice) {
     }
     if (!resolved) {
       return {
-        error: `희망 지역(${rawToken})을 확인할 수 없습니다. 공유 프로필 화면에서 지역을 선택하세요.`,
+        error: `희망 지역(${rawToken})을 확인할 수 없습니다. 청약 프로필 화면에서 지역을 선택하세요.`,
       };
     }
     if (resolved.error) return resolved;
@@ -460,38 +460,38 @@ export function parseSharedProfileMessage(message, regions = []) {
   if (!CHANGE_VERB_RE.test(plain)) return null;
 
   if (CONTROL_OR_SURROGATE.test(trimmed) || codePointLength(trimmed) > MAX_CODE_POINTS) {
-    return { error: `공유 프로필 요청은 제어 문자 없이 ${MAX_CODE_POINTS}자 이하로 입력하세요.` };
+    return { error: `청약 프로필 요청은 제어 문자 없이 ${MAX_CODE_POINTS}자 이하로 입력하세요.` };
   }
 
   if (CURRENT_ONLY_SCOPE_RE.test(plain)) {
-    return { error: '이번 분석 조건과 공유 프로필 변경은 함께 처리할 수 없습니다. 공유 프로필 화면에서 따로 변경하세요.' };
+    return { error: '이번 분석 조건과 청약 프로필 변경은 함께 처리할 수 없습니다. 청약 프로필 화면에서 따로 변경하세요.' };
   }
   if (ACTUAL_FUNDS_RE.test(plain)) {
-    return { error: '보유 현금·잔액·이체·추가 자금·대출 정보는 공유 프로필이 아니라 각 분석의 호실 자금표에서 관리합니다.' };
+    return { error: '보유 현금·잔액·이체·추가 자금·대출 정보는 청약 프로필이 아니라 각 분석의 호실 자금표에서 관리합니다.' };
   }
   if (COMMUTE_RE.test(plain)) {
-    return { error: '출퇴근 목적지는 공유 프로필의 주소 입력란에서 변경하세요.' };
+    return { error: '출퇴근 목적지는 청약 프로필의 주소 입력란에서 변경하세요.' };
   }
   if (ANALYSIS_EDIT_RE.test(plain)) {
-    return { error: '분석별 비교 기간·단지·주택형 조건은 공유 프로필이 아니라 해당 분석 화면에서 따로 변경합니다.' };
+    return { error: '분석별 비교 기간·단지·주택형 조건은 청약 프로필이 아니라 해당 분석 화면에서 따로 변경합니다.' };
   }
 
   const anchors = [];
   for (const match of plain.matchAll(FIELD_ANCHOR_RE)) {
     const field = normalizeAnchor(match[0]);
     if (!field) continue;
-    if (field === 'moveIn') return { error: '희망 입주 시기는 공유 프로필에서 사용하지 않습니다.' };
+    if (field === 'moveIn') return { error: '희망 입주 시기는 청약 프로필에서 사용하지 않습니다.' };
     anchors.push({ field, start: match.index, end: match.index + match[0].length, raw: match[0] });
   }
 
   if (!anchors.length) {
     if (CLEAR_VERB_RE.test(plain)) {
       return {
-        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 분양가 예산, 희망 평형)을 지정하거나 공유 프로필 화면에서 수정하세요.',
+        error: '프로필 전체 삭제는 지원하지 않습니다. 비울 항목(희망 지역, 분양가 예산, 희망 평형)을 지정하거나 청약 프로필 화면에서 수정하세요.',
       };
     }
     return {
-      error: '변경할 공유 프로필 항목(희망 지역, 분양가 예산, 희망 평형)과 값을 함께 입력하세요. 예: 다음 검색부터 분양가 예산을 7억 원으로 바꿔줘',
+      error: '변경할 청약 프로필 항목(희망 지역, 분양가 예산, 희망 평형)과 값을 함께 입력하세요. 예: 다음 검색부터 분양가 예산을 7억 원으로 바꿔줘',
     };
   }
 
@@ -499,7 +499,7 @@ export function parseSharedProfileMessage(message, regions = []) {
   for (const anchor of anchors) {
     const field = anchor.field === 'legacy_supply_area' ? 'area' : anchor.field;
     if (seenFields.has(field)) {
-      return { error: '같은 공유 프로필 항목을 한 번에 여러 값으로 지정할 수 없습니다. 하나의 값만 입력하세요.' };
+      return { error: '같은 청약 프로필 항목을 한 번에 여러 값으로 지정할 수 없습니다. 하나의 값만 입력하세요.' };
     }
     seenFields.add(field);
   }
@@ -545,13 +545,13 @@ export function parseSharedProfileMessage(message, regions = []) {
 
     if (current.field === 'legacy_supply_area') {
       return {
-        error: `공유 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. 공급면적은 부가 정보로만 표시합니다. ${AREA_CLASS_EXAMPLE}`,
+        error: `청약 프로필의 희망 면적은 공급면적이 아니라 주거전용면적 평형(㎡형) 기준입니다. 공급면적은 부가 정보로만 표시합니다. ${AREA_CLASS_EXAMPLE}`,
       };
     }
 
     if (current.field === 'budget') {
       if (/(?:필수\s*)?옵션(?:을|까지)?\s*(?:포함|합산)/u.test(plain)) {
-        return { error: '공유 프로필에는 옵션을 제외한 분양가 한도를 입력해 주세요.' };
+        return { error: '청약 프로필에는 옵션을 제외한 분양가 한도를 입력해 주세요.' };
       }
       const sliceForRelative = consumedPrefixAsValue ? `${prefixRemainder} ${rawSlice}` : rawSlice;
       if (isRelativeBudgetDelta(sliceForRelative)) {
@@ -574,12 +574,12 @@ export function parseSharedProfileMessage(message, regions = []) {
 
   if (!consumedPrefixAsValue && prefixRemainder && !FILLER_WORDS_RE.test(prefixRemainder)) {
     return {
-      error: '해석할 수 없는 조건이 함께 포함되어 있습니다. 공유 프로필 화면의 입력 양식에서 직접 지정하세요.',
+      error: '해석할 수 없는 조건이 함께 포함되어 있습니다. 청약 프로필 화면의 입력 양식에서 직접 지정하세요.',
     };
   }
 
   if (!Object.keys(patch).length) {
-    return { error: '변경할 공유 프로필 항목과 값을 함께 입력하세요.' };
+    return { error: '변경할 청약 프로필 항목과 값을 함께 입력하세요.' };
   }
 
   return { patch, reason: trimmed };

@@ -128,9 +128,7 @@ export function complexInfoCard(detail) {
       ? '<p class="complex-info-note">표의 일부 칸을 셀 위치로 짝지을 수 없어 확인한 항목만 보여 줍니다. 나머지는 공고 원문에서 확인하세요.</p>'
       : '';
   return `<section class="panel complex-info-panel" aria-label="단지 주요정보">
-    <div class="complex-info-head">${title}${status}</div>
-    <p class="complex-info-lead">공고문 첫머리 표의 문구를 그대로 옮겼습니다.${chip ? '' : ' 근거 쪽은 확인되지 않았습니다.'}</p>
-    ${chip ? `<div class="evidence-action-row complex-info-source">${chip}</div>` : ''}
+    <div class="complex-info-head">${title}<div class="complex-info-actions">${status}${chip}</div></div>
     ${note}${fields}${schedule}${inquiry}</section>`;
 }
 
@@ -141,7 +139,7 @@ function componentRows(entry, labelOf) {
 }
 
 // 확인된 호실의 금액 구성(대지비·건축비·공급금액(A)·재분양비(B), 옵션 품목)과 '분양가 총액' 교차 확인.
-export function priceComponentsView(detail, room, { open = false } = {}) {
+export function priceComponentsView(detail, room, { open = false, embedded = false } = {}) {
   const entry = breakdownFor(detail, room);
   if (!entry) return '';
   const parts = [];
@@ -163,5 +161,6 @@ export function priceComponentsView(detail, room, { open = false } = {}) {
     parts.push(`<p class="price-crosscheck">${icon('circle-check')}<span>소계가 공고의 ‘분양가 총액’과 같습니다.</span>${chip}</p>`);
   }
   if (!parts.length) return '';
+  if (embedded) return `<div class="notice-price-components">${parts.join('')}</div>`;
   return `<details class="price-components"${open ? ' open' : ''}><summary>${icon('rows-3')}금액 구성 보기${icon('chevron-down')}</summary>${parts.join('')}</details>`;
 }

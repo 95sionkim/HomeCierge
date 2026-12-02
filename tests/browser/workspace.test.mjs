@@ -83,6 +83,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', {name:'예상 자금 포함'}).click();
       const day = page.locator('.fund-day').filter({has:page.locator('time[datetime="2026-10-20"]')});
       assert.deepEqual(await day.locator('.checkpoint strong').allInnerTexts(), ['2,100만 원','1,700만 원']);
+      await page.getByRole('button', {name:'자금 관리', exact:true}).click();
       await page.getByRole('button', {name:'자금 입력'}).click();
       await page.locator('#fund-amount').fill('1000000');
       await page.locator('#fund-date').fill('2026-10-20');
@@ -100,9 +101,67 @@ for (const width of [1440, 390]) {
       await balance.getByText('예상 보유 잔액').waitFor();
       await balance.getByRole('button').click();
       assert.equal(await page.getByLabel('자금 확실성').inputValue(), 'expected');
+      await page.getByRole('button', {name:'자금 관리 닫기'}).click();
+      await page.getByRole('button', {name:'비교하기', exact:true}).click();
+      await page.locator('#fund-room-b').selectOption('101동 101호');
+      await page.locator('.keypage-funding-card').last().locator('.fund-total h2').getByText('7억 1,000만 원').waitFor();
+      assert.equal(await page.locator('#fund-room').inputValue(), '101동 102호');
+      await page.getByRole('button', {name:'비교 닫기', exact:true}).click();
+      await page.getByRole('link', {name:'가격 비교', exact:true}).click();
+      await page.getByRole('link', {name:'내 자금', exact:true}).click();
+      await page.getByRole('button', {name:'비교하기', exact:true}).click();
+      assert.equal(await page.locator('#fund-room-b').inputValue(), '101동 101호');
+      assert.equal(await page.locator('#fund-room').inputValue(), '101동 102호');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
+  });
+}
+
+for (const [width, pageSize] of [[1920, 5], [390, 3]]) {
+  test(`notice prices filter and page real catalog rows at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    const sample = JSON.parse(await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url)));
+    const room = sample.noticePrice.confirmedRooms[0];
+    sample.noticePrice.confirmedRooms = Array.from({ length: 8 }, (_, index) => {
+      const buildings = index === 0 ? ['101', '102'] : [index < 4 ? '101' : '102'];
+      const sale = BigInt(room.salePriceWon) + 1000n * BigInt(index);
+      return {
+        ...room,
+        room: `${buildings.join('동·')}동 ${index + 1}호 라인 11~15층`,
+        salePriceWon: String(sale),
+        subtotalWon: String(sale + BigInt(room.requiredOptionsWon)),
+        unit: { kind: 'band', buildings, lines: [String(index + 1)], floors: { from: 11, to: 15 }, households: 5 },
+      };
+    });
+    sample.noticePrice.unit = { kind: 'band' };
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      return url.pathname.endsWith('/comparison-example.json') ? route.fulfill({ json: sample }) : route.continue();
+    });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(7000);
+      await page.goto(origin + '/#sample/saved');
+      const panel = page.getByRole('region', { name: '공고 가격 구간 가격' });
+      await panel.locator('[data-price-page-status]').getByText(`1–${pageSize} / 8개`, { exact: true }).waitFor();
+      assert.equal(await panel.locator('[data-price-row]:visible').count(), pageSize);
+      await panel.locator('[data-price-expand]:visible').first().click();
+      await panel.locator('[data-price-expand]:visible').nth(1).click();
+      assert.equal(await panel.locator('.notice-price-detail:visible').count(), 1);
+      await panel.getByRole('button', { name: '다음', exact: true }).click();
+      await panel.locator('[data-price-page-status]').getByText(`${pageSize + 1}–${Math.min(8, pageSize * 2)} / 8개`, { exact: true }).waitFor();
+      assert.equal(await panel.locator('.notice-price-detail:visible').count(), 0);
+      await panel.locator('[data-price-filter]').selectOption('102');
+      await panel.locator('[data-price-summary]').getByText(/가격이 확인된 대상 5개/).waitFor();
+      assert.match(await panel.locator('[data-price-row]:visible').first().innerText(), /101동·102동/);
+      await panel.locator('[data-price-sort]').click();
+      assert.match(await panel.locator('[data-price-row]:visible').first().innerText(), /102동 8호/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    } finally {
+      await context.close();
+    }
   });
 }
 
@@ -425,7 +484,7 @@ test('analysis status and result outages recover without refreshing or restartin
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     await page.goto(origin + '/' + retryRunHash);
-    await page.locator('[data-run-status="running"]').getByText('공고와 주택형, 공식 출처를 확인하고 있습니다.').waitFor();
+    await page.locator('[data-run-status="running"]').getByRole('status').filter({ hasText: '공고·주택형 및 공식 출처 확인' }).waitFor();
     await page.locator('[data-result-status]').waitFor();
     assert.deepEqual(await page.getByRole('navigation', { name: '분석 보기' }).getByRole('link').allTextContents(),
       ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);
@@ -695,6 +754,9 @@ test('a completed run opens each source independently, binds its snapshot and re
       await p.getByRole('link', { name: '합성 기사 1', exact: true }).getAttribute('href'),
       'https://example.org/1',
     );
+    const searchLink = new URL(await p.getByRole('link', { name: '네이버 검색결과' }).getAttribute('href'));
+    assert.equal(searchLink.origin, 'https://search.naver.com');
+    assert.equal(searchLink.searchParams.get('query'), ready.search.conditions.query);
     const nav = p.getByRole('navigation', { name: '뉴스 쪽 이동' });
     const prevBtn = nav.getByRole('button', { name: '이전' });
     const nextBtn = nav.getByRole('button', { name: '다음' });
@@ -758,18 +820,18 @@ test('a completed run opens each source independently, binds its snapshot and re
                 omittedCount: status === 'partial' ? 1 : 0,
               },
       };
-      await p.getByRole('button', { name: '다시 조회' }).click();
+      await p.getByRole('button', { name: '새로고침' }).click();
       await p.getByText(label, { exact: true }).waitFor();
       assert.equal(await p.locator('.ref-news-list').count(), 0);
     }
     newsHttp = 429;
     newsOverride = { error: 'news_rate_limited' };
-    await p.getByRole('button', { name: '다시 조회' }).click();
+    await p.getByRole('button', { name: '새로고침' }).click();
     await p.getByText('최근 뉴스 요청이 많습니다. 1분 뒤 다시 조회하세요.').waitFor();
     newsHttp = 200;
     newsOverride = null;
     const staleNews = pauseNextNews();
-    await p.getByRole('button', { name: '다시 조회' }).click();
+    await p.getByRole('button', { name: '새로고침' }).click();
     await staleNews.started;
     await p.getByRole('link', { name: '가격 비교', exact: true }).click();
     await p.getByText('이 결과에 사용된 출처의 표시 권한을 확인 중입니다.').waitFor();
@@ -853,6 +915,7 @@ for (const width of [1440, 390]) {
     });
     try {
       const p = await ctx.newPage();
+      p.setDefaultTimeout(7000);
       await p.goto(origin + '/#notices');
       const cards = p.getByRole('button', { name: '카드 보기' });
       await cards.focus();
@@ -860,11 +923,11 @@ for (const width of [1440, 390]) {
       await p.locator('.big-calendar').waitFor();
       assert.equal(await p.locator('[data-view=calendar]').evaluate(e => e === document.activeElement), true);
       await p.goto(origin + '/#sample/saved');
-      const conditions = p.locator('#analysis-conditions');
+      const conditions = p.getByRole('button', { name: '분석 조건', exact: true });
       if (width === 1440) {
-        await p.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
-        assert.equal(await p.locator('.rail-toggle').getAttribute('aria-expanded'), 'true');
         await p.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+        assert.equal(await p.locator('.rail-toggle').getAttribute('aria-expanded'), 'false');
+        await p.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
       }
       await conditions.click();
       await p.locator('.condition-detail').getByText('84㎡형(전용면적 정수부)', { exact: true }).waitFor();
@@ -874,6 +937,7 @@ for (const width of [1440, 390]) {
       await sale.getByRole('cell', { name: '51,500.00005', exact: true }).waitFor();
       assert.equal(await p.locator('.notice-series strong').innerText(), '7억 1,000만 원');
       assert.equal(await p.locator('.chart-series').count(), 2);
+      await p.locator('[data-price-expand]').first().click();
       await p.getByLabel('101동 101호 필수 옵션 근거 · 공고문 8쪽', { exact: true }).click();
       await p.locator('.price-panel details[open]').getByText('synthetic-v1', { exact: true }).waitFor();
       await p.getByRole('button', { name: '아파트 매매' }).press('ArrowRight');
@@ -944,6 +1008,7 @@ test('a mobile guest can inspect the fixed commute example without sending an ad
     assert.equal(await page.locator('.commute-time b').first().innerText(),'38');
     assert.ok(await page.locator('#commute-destination').getAttribute('readonly')!==null);
     assert.equal(await page.getByRole('button',{name:'공유 목적지로 저장'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'출발지와 목적지 바꾸기'}).count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
     await page.getByRole('link',{name:'지역 뉴스',exact:true}).click();
     await page.getByRole('heading',{name:'지역 뉴스',exact:true}).waitFor();
@@ -1066,14 +1131,14 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     assert.equal(await originInput.inputValue(),manualOrigin);
     assert.equal(await submit.isDisabled(),false);
     await submit.click();
-    await p.locator('.commute-result-origin').getByText('입력한 단지 주소 기준').waitFor();
+    await p.locator('.commute-result-origin').getByText('직접 입력한 출발지 기준').waitFor();
     assert.deepEqual(postedBodies[1], {destination,origin:manualOrigin});
 
     await input.fill('변경로 10'); assert.equal(await p.locator('.commute-mode').count(),0);
     await p.getByRole('link',{name:'지역 뉴스',exact:true}).click();
     await p.getByRole('link',{name:'출퇴근',exact:true}).click();
     await p.waitForFunction(value=>document.querySelector('#commute-destination')?.value===value,destination);
-    await p.getByText('공유 프로필에 저장한 목적지를 불러왔습니다.', { exact: true }).waitFor();
+    await p.getByText('청약 프로필에서 목적지를 불러왔습니다.', { exact: true }).waitFor();
     assert.equal(queries,2);
     assert.equal(previews,2);
     await submit.click();
@@ -1096,7 +1161,22 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     await input.press('Enter');
     await p.getByRole('region',{name:'수단별 경로 결과'}).waitFor();
     assert.deepEqual(postedBodies[3], {destination:pasted.trim()});
-    assert.equal(await p.getByText('공유 프로필에 저장한 목적지를 불러왔습니다.').count(),0);
+    assert.equal(await p.getByText('청약 프로필에서 목적지를 불러왔습니다.').count(),0);
+    const reverse=p.getByRole('button',{name:'출발지와 목적지 바꾸기'});
+    const official='서울특별시 광진구 가람로 999';
+    await reverse.click();
+    assert.equal(await p.locator('#commute-origin').inputValue(),pasted.trim());
+    assert.equal(await input.inputValue(),official);
+    assert.equal(await p.getByRole('region',{name:'수단별 경로 결과'}).count(),0);
+    await submit.click();
+    await p.getByRole('region',{name:'수단별 경로 결과'}).waitFor();
+    assert.deepEqual(postedBodies[4],{origin:pasted.trim(),destination:official});
+    await reverse.click();
+    assert.equal(await p.locator('#commute-origin').count(),0);
+    assert.equal(await input.inputValue(),pasted.trim());
+    assert.equal(await p.getByRole('region',{name:'수단별 경로 결과'}).count(),0);
+    assert.equal(await p.evaluate(()=>window.confirmations.length),1);
+
   } finally {await ctx.close();}
 });
 
@@ -1158,7 +1238,7 @@ test('commute ambiguous area shows raw address, reason, suggestion input and sub
 
     await p.getByRole('region',{name:'수단별 경로 결과'}).waitFor();
     assert.deepEqual(posted, [{destination:'서울특별시 중구 합성대로 110',origin:'서울특별시 종로구 합성동 28'}]);
-    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 종로구 합성동 28[\s\S]*입력한 단지 주소 기준/);
+    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 종로구 합성동 28[\s\S]*직접 입력한 출발지 기준/);
 
     // 결과가 있는 상태에서 한글 첫 글자를 조합하는 동안 입력칸을 다시 만들지 않는다('월' → 'ㅇㅝㄹ' 방지).
     const composed = await p.evaluate(async () => {
@@ -1294,7 +1374,8 @@ test('browser queries ODsay directly with URI key, strict fetch options, handles
     const p=await ctx.newPage(); p.setDefaultTimeout(8000);
     await p.goto(`${origin}/#run/${analysis}/${run}/commute`);
     await p.locator('.commute-point').first().getByText('서울특별시 광진구 가람로 999', { exact: true }).waitFor();
-    assert.match(await p.locator('.commute-form').innerText(), /브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다/);
+    await p.getByText('경로 조회에 쓰이는 정보', { exact: true }).click();
+    await p.locator('.commute-provider-info').getByText(/브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다/).waitFor();
     await p.waitForFunction(()=>document.querySelector('#commute-destination')?.value==='서울특별시 중구 합성대로 110');
 
     // 1) 조회 중 상태 표시 후 정상 결과 표시 + fetch 옵션·인코딩·출처 표기 확인
@@ -1371,7 +1452,7 @@ test('band-format notice switches copy to 가격 구간 in comparison, funding, 
     page.setDefaultTimeout(6500);
     await page.goto(origin + '/#sample/saved');
     await page.getByRole('heading', { name: '가격 구간별 공고 가격' }).waitFor();
-    await page.getByRole('heading', { name: bandName }).waitFor();
+    await page.getByRole('rowheader', { name: bandName }).waitFor();
     await page.getByRole('link', { name: '내 자금', exact: true }).click();
     await page.getByRole('heading', { name: '가격 구간별 자금표' }).waitFor();
     await page.getByLabel('납부 일정을 볼 가격 구간').waitFor();
@@ -1452,7 +1533,7 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     // 3) 이전 ±5% 저장 결과도 화면에서 깨짐 없이 계속 읽힌다(읽기 호환).
     mode = 'legacy';
     await page.reload();
-    await page.locator('#analysis-conditions').click();
+    await page.getByRole('button', { name: '분석 조건', exact: true }).click();
     await page.locator('.condition-detail').getByText('±5%', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
@@ -1589,7 +1670,7 @@ for (const width of [1440, 390]) {
       await summary.getByText('모델 02', { exact: true }).waitFor();
       await page.getByText('공고 소재지 확인 필요', { exact: true }).waitFor();
       assert.equal(await summary.locator('.selection-area').count(), 0);
-      assert.equal(await summary.getByRole('link', { name: '선택 변경' }).getAttribute('href'), '#notices');
+      assert.equal(await summary.getByRole('link', { name: '다른 공고 보기' }).getAttribute('href'), '#notices');
       assert.equal(comparisonReads, 0);
       assert.equal(newsReads, 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

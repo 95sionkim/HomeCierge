@@ -228,12 +228,14 @@ function lawView(data, demo) {
     <ul>${r.articles.map((a) => `<li><strong>${esc(a.label)}</strong><span>${esc(a.heading)}</span></li>`).join('')}</ul>
     <p class="ref-meta">법령 조회 ${stamp(r.observedAt)}</p></section></div>${reviewSteps(data.noticeSource === 'applyhome_remainder')}</div>`;
 }
-function newsConditions(s, demo) {
-  return `<div class="ref-query"><dl><div><dt>검색어</dt><dd>${esc(s.conditions.query)}</dd></div>
-    <div><dt>검색 조건</dt><dd>최신순 · 쪽당 ${s.conditions.display}건</dd></div>
-    ${s.queriedAt ? `<div><dt>조회 시각</dt><dd>${stamp(s.queriedAt)}</dd></div>` : ''}</dl>
-    ${demo ? '<span class="ref-meta">합성 검색 예시</span>' : link(s.source.url, s.source.name)}</div>`;
+function newsSearchLink(search) {
+  if (!search?.conditions?.query) return '';
+  const url = 'https://search.naver.com/search.naver?' + new URLSearchParams({
+    where: 'news', query: search.conditions.query, sort: '1',
+  });
+  return link(url, '네이버 검색결과', 'ref-link news-search-link');
 }
+
 function newsPagination(page, busy) {
   if (!page || (page.lastPage === 0 && !page.hasPrevious)) return '';
   const prevPage = page.lastPage > 0 ? Math.min(page.number - 1, page.lastPage) : Math.max(1, page.number - 1);
@@ -278,9 +280,9 @@ function newsView(data, demo, busy) {
     );
   }
   const pagination = s ? newsPagination(s.page, busy) : '';
-  return `${s ? newsConditions(s, demo) : ''}<section class="panel ref-news" aria-label="지역 뉴스 검색 결과">${content}${pagination}</section>
-    ${data.status === 'available' ? '<p class="ref-note">' + icon('info') + '기사의 지역 관련성과 사실 여부는 원문에서 확인하세요.</p>' : ''}
-    ${s && !demo ? '<p class="ref-credit">네이버™는 NAVER®의 등록상표입니다.</p>' : ''}`;
+  return `<section class="panel ref-news keypage-ref-news" aria-label="지역 뉴스 검색 결과">${content}${pagination}</section>
+    ${s?.queriedAt ? `<p class="ref-credit">뉴스 조회 ${stamp(s.queriedAt)}</p>` : ''}
+    ${s && !demo ? `<p class="ref-credit">제공 ${link(s.source.url, '네이버 검색 API')} · 네이버™는 NAVER®의 등록상표입니다.</p>` : ''}`;
 }
 
 export function createReferencePage({ root, render }) {
@@ -380,7 +382,7 @@ export function createReferencePage({ root, render }) {
       : law
         ? '다시 확인'
         : data || error
-          ? '다시 조회'
+          ? '새로고침'
           : demo
             ? '예시 기사 보기'
             : '지역 뉴스 보기';
@@ -391,8 +393,10 @@ export function createReferencePage({ root, render }) {
           ? '법령 판본을 표시했습니다.'
           : `${data.search.page.number}쪽 / ${data.search.page.lastPage}쪽, ${data.search.items.length}건의 검색 결과를 표시했습니다.`
         : '';
-    return `<section class="section-header ref-heading"><div><h1>${title}</h1>${name ? `<p>${esc(name)}</p>` : ''}</div></section>
-      <div class="ref-intro"><p>${desc}</p><button type="button" id="ref-query-action" class="action ${law || data ? 'secondary compact' : 'primary'}"${request ? ' aria-disabled="true"' : ''}>${icon(symbol)}${action}</button></div>
+    const refresh = `<button type="button" id="ref-query-action" class="action secondary compact"${request ? ' aria-disabled="true"' : ''}>${icon(symbol)}${action}</button>`;
+    return `${law ? `<section class="section-header ref-heading"><div><h1>${title}</h1>${name ? `<p>${esc(name)}</p>` : ''}</div></section>
+      <div class="ref-intro"><p>${desc}</p>${refresh}</div>` : `<section class="section-header ref-heading keypage-ref-heading"><div><h1>${title}</h1>${demo ? '<p>합성 예시</p>' : ''}</div>
+      <div class="keypage-analysis-actions">${!demo && data ? newsSearchLink(data.search) : ''}${refresh}</div></section>`}
       ${announcement ? `<p class="sr-only" role="status">${announcement}</p>` : ''}${content}`;
   }
   root.addEventListener('click', (e) => {

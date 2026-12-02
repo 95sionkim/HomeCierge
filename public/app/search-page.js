@@ -70,18 +70,18 @@ function profileStatusMarkup(s) {
   const parts = [];
   const applied = s.coreApplied || s.regionApplied;
   if (s.profileLoading && !s.loading) {
-    parts.push('<p id="search-profile-status" class="field-help" role="status">저장된 공유 프로필을 확인하고 있습니다.</p>');
+    parts.push('<p id="search-profile-status" class="field-help" role="status">저장된 청약 프로필을 확인하고 있습니다.</p>');
   } else if (s.profileError) {
     parts.push(
-      `<p id="search-profile-status" class="hold-note" role="status">저장된 공유 프로필을 불러오지 못했습니다. (${esc(errorText(s.profileError))}) 조건을 직접 입력해 검색할 수 있습니다.</p>`,
+      `<p id="search-profile-status" class="hold-note" role="status">저장된 청약 프로필을 불러오지 못했습니다. (${esc(errorText(s.profileError))}) 조건을 직접 입력해 검색할 수 있습니다.</p>`,
     );
   } else if (s.profileLoaded && (applied || s.pendingProposalCount > 0)) {
     const version = Number.isSafeInteger(s.profileRevision) && s.profileRevision > 0 ? ` v${s.profileRevision}` : '';
     const baseText = applied
       ? s.regionError
-        ? `승인된 공유 프로필${version}의 예산·면적·입주 조건을 복원했습니다. 지역 목록이 복구된 뒤 검색할 수 있습니다.`
-        : `승인된 공유 프로필${version} 조건을 채웠습니다. 바로 검색하지 않으며 여기서 바꿔 검색할 수 있습니다.`
-      : '승인된 공유 프로필 조건은 아직 없습니다.';
+        ? `승인된 청약 프로필${version}의 예산·면적·입주 조건을 복원했습니다. 지역 목록이 복구된 뒤 검색할 수 있습니다.`
+        : `승인된 청약 프로필${version} 조건을 채웠습니다. 바로 검색하지 않으며 여기서 바꿔 검색할 수 있습니다.`
+      : '승인된 청약 프로필 조건은 아직 없습니다.';
     const pendingText =
       s.pendingProposalCount > 0
         ? ` 대기 중인 변경안 ${s.pendingProposalCount}건은 승인 전까지 반영하지 않습니다.`

@@ -5,7 +5,7 @@
 원문 쪽·표 셀·단위와 산술(공급=주거전용+주거공용, 분양가=대지비+건축비=납부 합계, 유상 옵션 합=납부 합계)을 대조한다.
 점검을 모두 통과한 값만 confirmed다. 불일치는 conflict, 불명확·부분은 unverified로 금액 없이 남겨 normalize_catalog가
 그 항목만 보류하게 한다. 근거 자체가 없는 항목(표에 없는 주택형·옵션 표에 없는 호실)은 쪽을 만들어 넣지 않고 행을 내지 않는다.
-OCR·모델 추출·공식 PDF 확보·정정본 선택(D-04)은 하지 않는다. PyMuPDF는 호출 시점에만 불러오는 선택 의존성이다.
+출처가 확인된 공식 PDF는 선택적 모델 판독으로 보완한다. OCR·공식 PDF 확보·정정본 선택(D-04)은 별도 경로다. PyMuPDF는 호출 시점에만 불러오는 선택 의존성이다.
 납부 일정은 BE-02 근거 행과 별도로 제공한다. 납부 금액은 호실별로 검산하고 기한과 사건 기준은 원문 표에 묶는다.
 """
 import argparse
@@ -2838,7 +2838,7 @@ def _finish(result, document, status, *codes, **context):
     return result
 
 
-def inspect_notice_pdf(pdf_bytes, *, target, catalog, document):
+def inspect_notice_pdf(pdf_bytes, *, target, catalog, document, read_fields=None):
     """공식·업로드 PDF 한 판본을 읽어 점검 결과와 BE-02 evidence 행, 보류 사유를 돌려준다."""
     _validate(target, catalog, document)
     if not isinstance(pdf_bytes, (bytes, bytearray, memoryview)):
@@ -2859,7 +2859,10 @@ def inspect_notice_pdf(pdf_bytes, *, target, catalog, document):
     result['extractor'] = extractor
     if state != 'read':
         return _finish(result, document, state, code)
-    return _inspect(pages, target, catalog, document, result)
+    reader_context = {}
+    result = _inspect(pages, target, catalog, document, result, reader_context=reader_context)
+    from notice_pdf_reader import supplement
+    return supplement(raw, pages, result, catalog, document, read_fields, reader_context)
 
 
 def inspect_extracted_pages(pages, *, target, catalog, document):
@@ -2877,7 +2880,7 @@ def inspect_extracted_pages(pages, *, target, catalog, document):
     return _inspect(pages, target, catalog, document, result)
 
 
-def _inspect(pages, target, catalog, document, result):
+def _inspect(pages, target, catalog, document, result, *, reader_context=None):
     meta = {key: document.get(key) for key in ('id', 'version') + DOCUMENT_KEYS}
     result['source']['pageCount'] = len(pages)
     textless = [p['page'] for p in pages if len(compact(p['text'])) < OCR_TEXT_MIN]
@@ -2943,6 +2946,8 @@ def _inspect(pages, target, catalog, document, result):
                            'grid': grid, 'headerCount': count, 'headingText': heading_text,
                            'units': _units(header, _unit_note(page, table, tables)), 'last': position == len(tables) - 1})
 
+    if reader_context is not None:
+        reader_context['grandTotals'] = grand_totals
     correction = _detect_in_pdf_correction(pages, correction_tables)
     result['correction'] = correction
     if correction['detected'] and not correction['fullReplacementDeclared']:

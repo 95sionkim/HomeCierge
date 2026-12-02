@@ -1,5 +1,6 @@
 import * as api from './client.js';
 import { badge, errorText, esc, icon, won } from './display.js';
+import { createNamedProfilePage } from './named-profile-page.js';
 import { amountInput } from './planning-fields.js';
 import { parseSharedProfileMessage } from './profile-language.js';
 import { renderProfileRegionCards } from './profile-regions.js';
@@ -411,10 +412,10 @@ export function renderProfileChangeCard(
       ? `반영 전까지 현재 저장값(v${esc(currentRevision)})을 유지합니다. 기존 분석과 보고서는 바뀌지 않습니다.`
       : '승인하면 다음 청약 추천부터 적용됩니다. 기존 분석과 보고서는 바뀌지 않습니다.';
 
-  return `<article class="profile-change-card is-${esc(proposal.status)}${stale ? ' is-stale' : ''}${showActions ? '' : ' is-embedded'}" data-proposal-card="${esc(proposal.id)}" aria-label="공유 프로필 변경안">
+  return `<article class="profile-change-card is-${esc(proposal.status)}${stale ? ' is-stale' : ''}${showActions ? '' : ' is-embedded'}" data-proposal-card="${esc(proposal.id)}" aria-label="청약 프로필 변경안">
     <header class="profile-change-head">
       <span class="profile-change-icon" aria-hidden="true">${icon('user-round')}</span>
-      <h3>공유 프로필 변경안</h3>
+      <h3>청약 프로필 변경안</h3>
       <span class="profile-scope-pill">다음 청약 추천에 적용</span>
       <span class="profile-rev-pill">기준 v${esc(proposal.baseRevision)}</span>
       ${!pending ? statusMap[proposal.status] ?? '' : ''}
@@ -473,6 +474,7 @@ function blank() {
     loading: false,
     loadError: null,
     profile: null,
+    snapshot: null,
     proposals: [],
     nextCursor: null,
     seenCursors: new Set(),
@@ -515,7 +517,7 @@ function blank() {
   };
 }
 
-export function createProfilePage({ root, render, announce = () => {}, user, onProfileChanged = () => {} }) {
+export function createProfilePage({ root, render, announce = () => {}, user, onProfileChanged = () => {}, onStartSearch }) {
   let s = blank();
   let generation = 0;
   let profileController = null;
@@ -524,8 +526,30 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
   let proposeController = null;
   let decideController = null;
 
-  function profileMutationInFlight() {
+  const namedPage = createNamedProfilePage({
+    root, user, announce, onStartSearch,
+    snapshot: () => Array.isArray(s.snapshot?.profiles) ? s.snapshot : null,
+    catalog: () => ({ regions: s.regions, loading: s.regionsLoading, error: s.regionsError }),
+    sync: syncView,
+    isLocked: () => s.loading || Boolean(s.loadError) || proposalMutationInFlight() || namedPage.isBusy(),
+    onSaved: applyProfileSnapshot,
+    reload: () => loadProfile({ silent: true }),
+    reloadRegions: loadRegions,
+    openDraft(message) {
+      s.draftOpen = true;
+      s.draftMessage = message;
+      s.draftRetry = null;
+      runDraftParse({ silent: true });
+      syncView({ focusSelector: '#profile-draft-message' });
+    },
+  });
+
+  function proposalMutationInFlight() {
     return s.formSubmitting || s.draftSubmitting || s.destinationBusy || Boolean(s.decidingId);
+  }
+
+  function profileMutationInFlight() {
+    return proposalMutationInFlight() || namedPage.isBusy();
   }
 
   function abortAll() {
@@ -541,6 +565,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
   function reset() {
     ++generation;
     abortAll();
+    namedPage.reset();
     s = blank();
   }
 
@@ -553,7 +578,11 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     }
     const regionScroll = new Map(Array.from(slot.querySelectorAll('[data-region-scroll-key]'),
       node => [node.dataset.regionScrollKey, node.scrollTop]));
+    const openDisclosures = new Set(Array.from(slot.querySelectorAll('[data-preserve-profile-details][open]'), node => node.className));
     slot.innerHTML = innerView();
+    for (const node of slot.querySelectorAll('[data-preserve-profile-details]')) {
+      node.open = openDisclosures.has(node.className);
+    }
     for (const node of slot.querySelectorAll('[data-region-scroll-key]')) {
       node.scrollTop = regionScroll.get(node.dataset.regionScrollKey) ?? 0;
     }
@@ -657,15 +686,20 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       return;
     }
     let parsed;
+    let implicitScope = false;
     try {
       parsed = parseSharedProfileMessage(text, s.regions);
+      if (parsed === null && Array.isArray(s.snapshot?.profiles) && !s.draftFromComparison) {
+        implicitScope = true;
+        parsed = parseSharedProfileMessage('청약 프로필 ' + text, s.regions);
+      }
     } catch {
       parsed = { error: '문장을 해석하지 못했습니다. 직접 수정 폼을 사용해 주세요.' };
     }
     if (parsed === null) {
       s.draftParseState = { kind: 'ordinary' };
       s.draftRetry = null;
-      if (!silent) announce('공유 프로필 변경 요청이 감지되지 않았습니다.');
+      if (!silent) announce('청약 프로필 변경 요청이 감지되지 않았습니다.');
     } else if (isPlainObject(parsed) && typeof parsed.error === 'string') {
       s.draftParseState = { kind: 'error', message: parsed.error };
       s.draftRetry = null;
@@ -675,12 +709,12 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       if (!cleanPatch) {
         s.draftParseState = {
           kind: 'error',
-          message: '공유 프로필에서 지원하는 탐색 조건 형식으로 해석하지 못했습니다. 직접 수정 폼을 사용해 주세요.',
+          message: '청약 프로필에서 지원하는 탐색 조건 형식으로 해석하지 못했습니다. 직접 수정 폼을 사용해 주세요.',
         };
         s.draftRetry = null;
       } else {
         const rawReason =
-          typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : text;
+          !implicitScope && typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : text;
         const reason = sliceCodePoints(rawReason, MAX_REASON_CODE_POINTS);
         s.draftParseState = { kind: 'parsed', patch: cleanPatch, reason };
         if (!silent) announce('변경 초안을 해석했습니다. 확인 후 변경안으로 등록하세요.');
@@ -710,9 +744,10 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       if (token !== generation || profileController !== controller || user()?.id !== owner) return;
       const firstLoad = !s.profile;
       applyProfileSnapshot(data, { preserveForm: preserveForm && s.formEdited });
-      if (firstLoad && !isSharedProfileConfigured(data)) s.editOpen = true;
+      if (firstLoad && !Array.isArray(data.profiles) && !isSharedProfileConfigured(data)) s.editOpen = true;
       if (!preserveDestination && !s.destinationReview) s.destinationDraft = data.destination ?? '';
       s.loadError = null;
+      return data;
     } catch (error) {
       if (token !== generation || profileController !== controller || user()?.id !== owner) return;
       if (controller.signal.aborted || error?.name === 'AbortError') return;
@@ -753,6 +788,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
           s.draftAutoParse = false;
           runDraftParse({ silent: true });
         }
+        namedPage.refreshRegions();
         syncView();
       }
     }
@@ -853,18 +889,28 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     }
 
     if (!Object.keys(patch).length) {
-      throw new Error('저장된 공유 프로필과 바뀐 항목이 없습니다.');
+      throw new Error('저장된 청약 프로필과 바뀐 항목이 없습니다.');
     }
 
     const reasonInput = s.formReason.trim();
     if (codePointLength(reasonInput) > MAX_REASON_CODE_POINTS) {
       throw new Error(`변경 사유는 ${MAX_REASON_CODE_POINTS}자(유니코드 문자 기준) 이하로 입력해 주세요.`);
     }
-    const reason = reasonInput || '공유 프로필 화면에서 직접 변경안 제안';
+    const reason = reasonInput || '청약 프로필 화면에서 직접 변경안 제안';
     return { patch, reason };
   }
 
   function applyProfileSnapshot(data, { preserveForm = false } = {}) {
+    if (s.snapshot && s.snapshot.selectedProfile?.id !== data.selectedProfile?.id) {
+      moreController?.abort();
+      moreController = null;
+      s.loadingMore = false;
+      s.draftOpen = s.draftFromComparison = s.draftAutoParse = false;
+      s.draftMessage = '';
+      s.draftParseState = s.draftRetry = null;
+      s.banner = s.decisionError = null;
+    }
+    s.snapshot = data;
     s.profile = {
       revision: data.revision,
       updatedAt: data.updatedAt,
@@ -943,7 +989,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
         tone: 'info',
         text: '변경안을 등록했습니다. 대기 중인 변경안에서 반영 여부를 선택하세요.',
       };
-      announce('공유 프로필 변경안을 등록했습니다. 대기 중인 변경안에서 반영 여부를 선택하세요.');
+      announce('청약 프로필 변경안을 등록했습니다. 대기 중인 변경안에서 반영 여부를 선택하세요.');
     } catch (error) {
       if (token !== generation || proposeController !== controller || user()?.id !== owner) return;
       if (controller.signal.aborted || error?.name === 'AbortError') return;
@@ -1002,10 +1048,10 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       s.decisionError = null;
       const doneText =
         decision === 'approve'
-          ? `공유 프로필 v${data.revision}에 반영했습니다. 다음 청약 추천부터 적용되며 기존 분석은 바뀌지 않습니다.`
+          ? `청약 프로필 v${data.revision}에 반영했습니다. 다음 청약 추천부터 적용되며 기존 분석은 바뀌지 않습니다.`
           : decision === 'reject'
-            ? `변경안을 거절했습니다. 공유 프로필 v${data.revision} 상태를 유지합니다.`
-            : `변경안을 취소했습니다. 공유 프로필 v${data.revision} 상태를 유지합니다.`;
+            ? `변경안을 거절했습니다. 청약 프로필 v${data.revision} 상태를 유지합니다.`
+            : `변경안을 취소했습니다. 청약 프로필 v${data.revision} 상태를 유지합니다.`;
       s.banner = { tone: decision === 'approve' ? 'verified' : 'info', text: doneText };
       announce(doneText);
     } catch (error) {
@@ -1089,7 +1135,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     if (s.draftAutoParse && s.regionsLoading) {
       parseOutput = `<p class="profile-draft-status" role="status">${icon('loader-circle', 'spin')}공식 지역 목록을 불러와 초안을 해석하고 있습니다.</p>`;
     } else if (parsed?.kind === 'ordinary') {
-      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 공유 프로필 변경 요청을 찾지 못했습니다. 희망 지역·분양가 예산·희망 평형(전용 ㎡형) 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
+      parseOutput = `<div class="profile-draft-note" role="status">${icon('info')}<p>입력한 문장에서 청약 프로필 변경 요청을 찾지 못했습니다. 희망 지역·분양가 예산·희망 평형(전용 ㎡형) 변경 문장을 입력하거나 직접 수정 폼을 사용해 주세요.</p></div>`;
     } else if (parsed?.kind === 'error') {
       parseOutput = `<div class="profile-inline-error" role="alert">${icon('triangle-alert')}<div><p>${esc(parsed.message)}</p></div></div>`;
     } else if (parsed?.kind === 'parsed' && saved) {
@@ -1135,7 +1181,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       </div>
       <form id="profile-draft-form" class="profile-draft-form" novalidate>
         <label for="profile-draft-message">변경 요청 문장</label>
-        <textarea id="profile-draft-message" name="draftMessage" rows="2" placeholder="예: 공유 프로필 희망 지역 서울특별시 성동구, 예산 8억으로 바꿔줘"${busy ? ' readonly' : ''}>${esc(s.draftMessage)}</textarea>
+        <textarea id="profile-draft-message" name="draftMessage" rows="2" placeholder="예: 청약 프로필 희망 지역 서울특별시 성동구, 예산 8억으로 바꿔줘"${busy ? ' readonly' : ''}>${esc(s.draftMessage)}</textarea>
         <div class="profile-draft-bar">
           <span class="field-help">출퇴근 목적지는 프로필의 주소 입력란에서 수정할 수 있습니다.</span>
           <div class="profile-draft-bar-actions">
@@ -1232,7 +1278,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
           <span class="profile-row-badge">${areaPartial ? badge('partial', 'triangle-alert', '한쪽만 저장됨 · 범위 확인') : legacyArea && !hasAnyArea ? badge('partial', 'triangle-alert', '이전 기준 · 다시 입력') : hasAnyArea ? '' : badge('unknown', 'circle-help', '미설정')}</span>
         </div>
       </dl>
-      <p class="profile-scope-notice">${icon('info')}<span>보유 현금·추가 자금 등 상세 자금은 공유 프로필에 넣지 않고 각 분석의 호실 자금표에 따로 저장합니다.</span></p>
+      <p class="profile-scope-notice">${icon('info')}<span>보유 현금·추가 자금 등 상세 자금은 청약 프로필에 넣지 않고 각 분석의 호실 자금표에 따로 저장합니다.</span></p>
     </section>`;
   }
 
@@ -1446,7 +1492,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     }
   }
 
-  function renderHistorySection(historyList, regionMap) {
+  function renderHistorySection(historyList, regionMap, { showHeading = true } = {}) {
     const statusBadge = (status) => {
       if (status === 'approved') return badge('verified', 'circle-check', '반영됨');
       if (status === 'rejected') return badge('closed', 'x', '거절 · 프로필 유지');
@@ -1475,10 +1521,8 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       })
       .join('');
 
-    return `<section class="profile-history-section" aria-labelledby="profile-history-heading">
-      <div class="profile-section-title">
-        <h2 id="profile-history-heading">변경 이력</h2>
-      </div>
+    return `<section class="profile-history-section"${showHeading ? ' aria-labelledby="profile-history-heading"' : ''}>
+      ${showHeading ? '<div class="profile-section-title"><h2 id="profile-history-heading">변경 이력</h2></div>' : ''}
       <div class="panel profile-history-panel">
         ${
           historyList.length
@@ -1519,14 +1563,14 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
       return `<div class="profile-page">
         <header class="section-header profile-header">
           <div class="profile-header-copy">
-            <h1>공유 프로필</h1>
+            <h1>청약 프로필</h1>
             <p>희망 지역, 분양가 예산과 희망 평형을 저장하면 채팅 홈에서 맞춤 공고를 볼 수 있습니다.</p>
           </div>
         </header>
         <section class="empty-state profile-guest" aria-labelledby="profile-guest-heading">
           ${icon('shield-check')}
-          <h2 id="profile-guest-heading">로그인 후 공유 프로필을 관리할 수 있습니다</h2>
-          <p>비로그인 상태에서는 개인 탐색 조건이나 변경 초안을 표시하거나 보관하지 않습니다. 로그인하고 내 공유 프로필을 확인하세요.</p>
+          <h2 id="profile-guest-heading">로그인 후 청약 프로필을 관리할 수 있습니다</h2>
+          <p>비로그인 상태에서는 개인 탐색 조건이나 변경 초안을 표시하거나 보관하지 않습니다. 로그인하고 내 청약 프로필을 확인하세요.</p>
           <div class="profile-guest-actions">
             <button type="button" class="action primary" data-action="auth">${icon('log-in')}로그인하기</button>
             <a class="action secondary" href="#notices">오늘의 청약 보기</a>
@@ -1547,7 +1591,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     const header = `<header class="profile-header">
       <div class="profile-header-copy">
         <div class="profile-header-title">
-          <h1>공유 프로필</h1>
+          <h1>청약 프로필</h1>
           ${versionPill}
         </div>
         <p>청약 공고 추천과 출퇴근 경로에 쓰는 조건입니다. 탐색 조건은 변경안을 승인하면 반영됩니다.</p>
@@ -1560,14 +1604,14 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     </header>`;
 
     if (s.loading && !s.profile) {
-      return `<div class="profile-page">${header}<section class="empty-state" role="status">${icon('loader-circle', 'spin')}<h2>공유 프로필을 불러오고 있습니다</h2><p>저장된 탐색 조건과 변경 이력을 확인하는 중입니다.</p></section></div>`;
+      return `<div class="profile-page">${header}<section class="empty-state" role="status">${icon('loader-circle', 'spin')}<h2>청약 프로필을 불러오고 있습니다</h2><p>저장된 탐색 조건과 변경 이력을 확인하는 중입니다.</p></section></div>`;
     }
 
     if (s.loadError && !s.profile) {
       const isAuth = s.loadError.code === 'authentication_required';
       return `<div class="profile-page">${header}<section class="empty-state" role="alert">
         ${icon('triangle-alert')}
-        <h2>공유 프로필을 불러오지 못했습니다</h2>
+        <h2>청약 프로필을 불러오지 못했습니다</h2>
         <p>${esc(errorText(s.loadError))}</p>
         <div class="profile-guest-actions">
           ${
@@ -1593,6 +1637,17 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     const loadWarnHtml = s.loadError
       ? `<div class="profile-inline-error" role="alert">${icon('triangle-alert')}<div><p>${esc(errorText(s.loadError))}</p><button type="button" class="action secondary compact" data-profile="reload">다시 조회</button></div></div>`
       : '';
+
+    if (Array.isArray(s.snapshot?.profiles)) return namedPage.view({
+      returnLink,
+      feedback: bannerHtml + loadWarnHtml,
+      draft: s.draftOpen ? renderDraftSection(regionMap) : '',
+      pending: renderPendingSection(pendingList, regionMap),
+      hasPending: pendingList.length > 0,
+      hasDraft: s.draftOpen,
+      history: historyList.length || s.nextCursor || !s.snapshot.namedHistory?.some(entry => Object.keys(entry.changes ?? {}).length)
+        ? renderHistorySection(historyList, regionMap, { showHeading: false }) : '',
+    });
 
     return `<div class="profile-page">
       ${header}
@@ -1764,7 +1819,7 @@ export function createProfilePage({ root, render, announce = () => {}, user, onP
     if (action === 'reset-form') {
       if (s.profile) hydrateFormFromProfile(s.profile.conditions);
       syncView();
-      announce('작성 중인 초안을 저장된 공유 프로필 값으로 되돌렸습니다.');
+      announce('작성 중인 초안을 저장된 청약 프로필 값으로 되돌렸습니다.');
       return;
     }
     if (action === 'retry-form') {

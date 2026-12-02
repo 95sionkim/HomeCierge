@@ -418,7 +418,11 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
     })();
 
     const allRows = [...trades.includedRows, ...trades.excludedRows, ...trades.heldRows];
+    const otherAreaRows = trades.excludedRows.filter(row => !row.cancelled && row.reasonCode === 'outside_area_class');
+    const cancelledRows = trades.excludedRows.filter(row => row.cancelled);
     const filteredRows =
+      filter === 'other-area' ? otherAreaRows :
+      filter === 'cancelled' ? cancelledRows :
       filter === 'included'
         ? trades.includedRows
         : filter === 'excluded'
@@ -510,9 +514,9 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
         ${loading ? `<div class="sheet-status-banner" role="status">${icon('loader-circle', 'spin')}<span>수집본의 식별 근거와 제외 거래를 불러오고 있습니다.</span></div>` : ''}
         ${error ? `<div class="sheet-error-banner" role="alert">${icon('triangle-alert')}<span>${esc(errorText(error))}</span></div>` : ''}
 
-        <section class="sheet-section" aria-label="실거래 범위">
+        <section class="sheet-section" aria-label="가격 비교">
           <div class="sheet-section-head">
-            <h3>실거래 범위 · 만 원</h3>
+            <h3>가격 비교 <small>만 원</small></h3>
             ${
               availableKinds.length > 1
                 ? `<div class="segmented sheet-seg" role="group" aria-label="거래 종류 선택">${availableKinds
@@ -527,13 +531,13 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
           ${renderPriceRange(stat, notice, displayKind)}
         </section>
 
-        <section class="sheet-section" aria-label="비교 기준과 참고 공급면적">
-          <h3>${isAreaClass ? '비교 기준과 참고 공급면적' : '선정 면적과 비교 기준'}</h3>
+        <section class="sheet-section" aria-label="비교 정보">
+          <h3>비교 정보</h3>
           <dl class="hc-detail-dl">
             ${
               isAreaClass
                 ? `<div><dt>비교 기준</dt><dd><strong>${esc(criterion.full)}</strong></dd></div>
-                   <div><dt>참고 공급면적</dt><dd><strong>${esc(supplyAreaRefLabel(complex).replace(/^참고 공급 /, ''))}</strong> <small class="muted">참고 표시 전용 · 비교 포함 여부와 순위에 사용하지 않습니다.</small></dd></div>`
+                   <div><dt>참고 공급면적</dt><dd><strong>${esc(supplyAreaRefLabel(complex).replace(/^참고 공급 /, ''))}</strong> <small class="muted">부가 정보</small></dd></div>`
                 : `<div><dt>선정 면적</dt><dd><strong>공급 ${esc(supplyLabel(complex.supplyAreaM2))}</strong> <span class="code muted">(${esc(complex.supplyAreaM2 || '—')}㎡)</span></dd></div>
                    <div><dt>공고 기준</dt><dd>${targetArea?.status === 'confirmed' ? `공급 ${esc(supplyLabel(targetArea.m2))}${areaCond?.tolerancePercent != null ? ` <small class="muted">(±${esc(areaCond.tolerancePercent)}% · ${esc(supplyLabel(areaCond.minM2))}–${esc(supplyLabel(areaCond.maxM2))})</small>` : ''}` : emptyCell('면적 미확인')}</dd></div>
                    <div><dt>기준 대비 차이</dt><dd class="num">${complex.areaDifferenceM2 != null ? `<strong>${esc(formatAreaDiff(complex.areaDifferenceM2))}</strong> <span class="code muted">(${esc(complex.areaDifferenceM2)}㎡)</span>` : emptyCell('미확인')}</dd></div>`
@@ -543,8 +547,8 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
           </dl>
         </section>
 
-        <section class="sheet-section" aria-label="식별 근거와 단지 특성">
-          <h3>식별 근거와 단지 특성</h3>
+        <section class="sheet-section" aria-label="단지 특성">
+          <h3>단지 특성</h3>
           <dl class="hc-detail-dl">
             <div><dt>실거래 단지 번호</dt><dd>${renderIdentifierValues(aptSeqs, '미제공')}</dd></div>
             <div><dt>법정동</dt><dd>${
@@ -572,10 +576,12 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
 
         <section class="sheet-section" aria-label="거래 목록">
           <div class="sheet-section-head">
-            <h3>거래 목록 <span class="num">${allRows.length}건</span></h3>
+            <h3>거래 내역 <span class="num">${allRows.length}건</span></h3>
             <div class="segmented sheet-seg" role="group" aria-label="거래 목록 필터">
               <button type="button" data-trade-filter="all" aria-pressed="${filter === 'all'}">전체 ${allRows.length}</button>
-              <button type="button" data-trade-filter="included" aria-pressed="${filter === 'included'}">포함 ${trades.includedRows.length}</button>
+              <button type="button" data-trade-filter="included" aria-pressed="${filter === 'included'}">${isAreaClass ? '같은 평형 거래' : '통계 포함'} ${trades.includedRows.length}</button>
+              ${otherAreaRows.length ? `<button type="button" data-trade-filter="other-area" aria-pressed="${filter === 'other-area'}">다른 평형 보기 ${otherAreaRows.length}</button>` : ''}
+              ${cancelledRows.length ? `<button type="button" data-trade-filter="cancelled" aria-pressed="${filter === 'cancelled'}">해제 ${cancelledRows.length}</button>` : ''}
               <button type="button" data-trade-filter="excluded" aria-pressed="${filter === 'excluded'}">제외 ${trades.excludedRows.length}</button>
               ${trades.heldRows.length ? `<button type="button" data-trade-filter="held" aria-pressed="${filter === 'held'}">보류 ${trades.heldRows.length}</button>` : ''}
             </div>
@@ -622,7 +628,7 @@ export function createComplexDetailSheet({ sheet, announce, loadEvidence }) {
       complex,
       role,
       activeKind: tradeKind,
-      filter: 'all',
+      filter: 'included',
       evidenceDetail,
       loading: !evidenceDetail && Boolean(loadEvidence && runContext),
       error: null,

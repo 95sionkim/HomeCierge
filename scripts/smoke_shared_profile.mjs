@@ -115,13 +115,13 @@ export async function checkProfileInBrowser({ owner, saved, apiPort, dbOrigin, c
     check(!current.error, 'shared_profile_browser_profile_loaded');
     await page.goto(origin + '/' + hash);
     if (!isSharedProfileConfigured(current.data)) {
-      await page.getByRole('dialog', { name: '프로필을 먼저 설정해 주세요' }).getByRole('button', { name: '나중에' }).click();
+      await page.getByRole('dialog', { name: '나의 청약 프로필을 만들어 볼까요?' }).getByRole('button', { name: '나중에' }).click();
     }
     step = 'ask';
     const input = page.locator('#conversation-input');
     await input.fill('다음 검색부터 분양가 예산을 8억 원으로 바꿔줘');
     await page.locator('#conversation-send-btn').click();
-    const review = page.getByRole('dialog', { name: '공유 프로필 변경안' });
+    const review = page.getByRole('dialog', { name: '청약 프로필 변경안' });
     step = 'preview';
     await review.locator('[data-review=approve]').waitFor();
     check(new URL(page.url()).hash === hash, 'shared_profile_browser_origin');
@@ -129,7 +129,7 @@ export async function checkProfileInBrowser({ owner, saved, apiPort, dbOrigin, c
     await review.locator('[data-review=approve]').click();
     await review.getByText('다음 청약 추천에 적용했습니다.', { exact: true }).waitFor();
     await review.locator('[data-action=open-profile]').click();
-    await page.getByRole('heading', { name: '공유 프로필', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '청약 프로필', exact: true }).waitFor();
     step = 'home_recommendations';
     const updated = await owner.client.rpc('read_search_profile', { p_before: null });
     check(!updated.error && updated.data.conditions.sale_price_budget_max_won === '800000000', 'shared_profile_browser_sale_budget');

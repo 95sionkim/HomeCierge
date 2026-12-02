@@ -32,7 +32,7 @@ function formatActivity(value) {
 }
 
 function statusPill(latestAnalysis) {
-  if (!latestAnalysis) return badge('zero', 'message-square', '탐색 중');
+  if (!latestAnalysis) return badge('zero', 'message-square', '대화');
   const raw = latestAnalysis.latestRunStatus || latestAnalysis.status;
   const label = runLabels[raw] ?? analysisStatusLabels[raw] ?? '상태 확인 필요';
   const style = {
@@ -62,11 +62,14 @@ function statusPill(latestAnalysis) {
   return badge(style, symbol, label);
 }
 
-function summarizeProfile(profile) {
+function summarizeProfile(profile, names = new Map()) {
   if (!profile) return null;
   const c = profile.conditions ?? {};
   const parts = [];
-  if (Array.isArray(c.region_codes) && c.region_codes.length) parts.push(`희망 지역 ${c.region_codes.length}곳`);
+  if (Array.isArray(c.region_codes) && c.region_codes.length) {
+    const labels = c.region_codes.map(code => names.get(code));
+    parts.push(labels.every(Boolean) ? labels.join(' · ') : `희망 지역 ${c.region_codes.length}곳`);
+  }
   const budget = c.sale_price_budget_max_won ?? c.budget_max_won;
   if (typeof budget === 'string' && /^(?:0|[1-9]\d*)$/.test(budget)) {
     const label = budget.length <= 20 ? won(budget) : `${budget}원`;
@@ -82,92 +85,47 @@ function summarizeProfile(profile) {
   if (c.supply_area_min_m2 || c.supply_area_max_m2) {
     parts.push('이전 기준(공급면적) 희망 면적은 적용하지 않음 · 다시 입력 필요');
   }
-  if (c.move_in_start_month && c.move_in_end_month) {
-    parts.push(`입주 ${c.move_in_start_month}–${c.move_in_end_month}`);
-  }
-  if (typeof profile.destination === 'string' && profile.destination) {
-    parts.push(`목적지 ${profile.destination}`);
-  }
   const pending = (profile.proposals ?? []).filter((p) => p.status === 'pending').length;
   return {
     revision: Number.isSafeInteger(profile.revision) ? profile.revision : 0,
-    summary: parts.length ? parts.join(' · ') : '승인된 탐색 조건이 아직 없습니다.',
+    name: profile.selectedProfile?.name || '나의 청약 프로필',
+    parts,
     pending,
   };
 }
 
-function pdfGuideMarkup(open, signedIn) {
-  if (!open) return '';
-  return `<div class="chat-info-banner" id="pdf-supplement-guide" role="region" aria-label="PDF 보완 안내">
-    <div class="chat-info-head">
-      <strong>${icon('file-text')}공고 PDF 보완 안내</strong>
-      <button type="button" class="quiet-icon" data-chat-home="close-pdf" aria-label="PDF 안내 닫기">${icon('x')}</button>
-    </div>
-    <p>공고를 먼저 고른 뒤 분석 화면에서 PDF로 보완할 수 있습니다. 같은 이름의 공고는 공고일·공고번호·주택관리번호로 회차를 구분해 선택한 뒤 진행해 주세요.</p>
-    <div class="chat-info-actions">
-      ${
-        signedIn
-          ? `<a class="action secondary compact" href="#lookup/name">${icon('building-2')}공고명으로 찾기</a>
-             <a class="action secondary compact" href="#analyses">${icon('folder-open')}내 분석 열기</a>`
-          : `<button type="button" class="action primary compact" data-action="auth">${icon('log-in')}로그인하고 공고 찾기</button>`
-      }
-    </div>
-  </div>`;
-}
-
-// 예시 질문 카드: 조건 예시는 입력창에 채우기만 하고(자동 전송하지 않는다), 공고명·공고번호 찾기는 기존 찾기 화면을 연다.
 const CONDITION_EXAMPLE = '광진구나 성동구에서 7억 이하, 59㎡형 정도로 찾아줘';
 
-function promptCardsMarkup(pdfOpen, signedIn) {
-  return `<section class="home-prompts" aria-labelledby="home-prompts-heading">
-    <h2 id="home-prompts-heading" class="home-section-label">이렇게 대화를 시작해 보세요</h2>
-    <div class="chat-start-grid">
-      <button type="button" class="chat-start-card" data-home-prompt="conditions">
-        <span class="chat-start-icon">${icon('search')}</span>
-        <strong>내 조건에 맞는 청약을 찾고 싶어요</strong>
-        <span>지역과 분양가 예산을 말하면 접수 중이거나 예정된 공고를 찾아요.</span>
-        <small class="chat-start-go">입력창에 예시 채우기</small>
-      </button>
-      <button type="button" class="chat-start-card" data-chat-home="start-name">
-        <span class="chat-start-icon">${icon('building-2')}</span>
-        <strong>눈여겨본 공고를 이름으로 찾을래요</strong>
-        <span>같은 이름의 공고가 여러 건이면 공고일·공고번호·유형으로 회차를 구분해 고릅니다.</span>
-        <small class="chat-start-go">공고명으로 찾기 ${icon('arrow-up-right')}</small>
-      </button>
-      <button type="button" class="chat-start-card" data-chat-home="start-number">
-        <span class="chat-start-icon">${icon('database')}</span>
-        <strong>공고번호로 바로 찾을래요</strong>
-        <span>청약홈 공고번호(최대 10자리 숫자)로 공유 색인에서 바로 찾습니다.</span>
-        <small class="chat-start-go">공고번호로 찾기 ${icon('arrow-up-right')}</small>
-      </button>
-    </div>
-    <button type="button" class="text-button home-pdf-toggle${pdfOpen ? ' active' : ''}" data-chat-home="start-pdf" aria-expanded="${pdfOpen}" aria-controls="pdf-supplement-guide">${icon('file-text')}PDF로 보완</button>
-    ${pdfGuideMarkup(pdfOpen, signedIn)}
+function otherWaysMarkup() {
+  return `<section class="home-other-section" aria-labelledby="home-other-title">
+    <div class="home-block-heading"><h2 id="home-other-title">다른 방법으로 찾기</h2>
+      <button class="home-text-link" type="button" data-home-prompt="conditions">예시 질문 넣기</button></div>
+    <div class="home-entry-grid"><button type="button" class="home-entry" data-chat-home="open-lookup">${icon('building-2')}<span><strong>공고명·번호로 찾기</strong><small>이미 알고 있는 공고가 있다면</small></span>${icon('chevron-right')}</button></div>
   </section>`;
 }
 
-// 시안 v1.0 홈의 3단계 흐름 줄.
-function flowMarkup() {
-  return `<ol class="home-flow" aria-label="홈시어지 검토 흐름">
-    <li><b>01</b>질문을 조건으로</li>
-    <li><b>02</b>조건에 맞는 공고로</li>
-    <li><b>03</b>근거 있는 검토로</li>
-  </ol>`;
+function lookupForm(s) {
+  const number = s.lookupMode === 'number';
+  return `<div class="home-lookup"><div role="group" aria-label="공고 찾기 방식">
+    <button type="button" data-chat-home="lookup-name" aria-pressed="${!number}">공고명</button>
+    <button type="button" data-chat-home="lookup-number" aria-pressed="${number}">공고번호</button></div>
+    <form id="home-lookup-form"><label for="home-lookup-input">${number ? '공고번호' : '공고명'}</label>
+      <input id="home-lookup-input" name="query" required autocomplete="off" placeholder="${number ? '최대 10자리 숫자' : '공고명 또는 단지명'}" ${number ? 'inputmode="numeric" maxlength="10" pattern="[0-9]{1,10}"' : 'maxlength="120"'} value="${esc(s.lookupText)}">
+      <button type="submit" class="action primary compact">공고 찾기</button></form>
+    <details id="pdf-supplement-guide"><summary>공고 PDF 보완 안내</summary><p>공고와 회차를 먼저 고른 뒤 분석 화면에서 PDF로 보완할 수 있어요. 같은 이름의 공고는 공고일·공고번호·유형을 확인해 주세요.</p></details></div>`;
 }
 
-// 시안 v1.0 홈 머리: 안내 칩 → 캐릭터 → 두 줄 제목(둘째 줄 그라데이션) → 짧은 설명 → 큰 입력창.
 function heroMarkup({ composer, after = '' }) {
   return `<section class="home-hero" aria-labelledby="page-heading">
-    <span class="home-chip"><i aria-hidden="true"></i>대화로 찾는 나의 첫 집</span>
     <div class="home-visual" aria-hidden="true">
       <span class="home-halo"></span><span class="home-ring"></span>
       ${mascot('welcome', { size: 128, className: 'home-mascot' })}
       <span class="orbit-label orbit-one">${icon('search')}청약 공고</span>
-      <span class="orbit-label orbit-two">${icon('chart-line')}가격 근거</span>
+      <span class="orbit-label orbit-two">${icon('chart-line')}가격 비교</span>
       <span class="orbit-label orbit-three">${icon('wallet')}자금 계획</span>
     </div>
-    <h1 id="page-heading">조건을 이야기하면, <span class="gradient-text">맞는 공고를 근거와 함께 찾아요.</span></h1>
-    <p class="home-lead">청약 공고부터 가격, 자금, 출퇴근까지 한곳에서 살펴봐요. 확인한 값은 출처와 함께, 확인하지 못한 값은 이유와 함께 보여 드려요.</p>
+    <h1 id="page-heading">나에게 맞는 청약, <span class="gradient-text">청약이와 찾아요.</span></h1>
+    <p class="home-lead">지역·예산부터 가격·자금·출퇴근까지, 차근차근 알아볼 수 있어요.</p>
     ${composer}
     ${after}
   </section>`;
@@ -190,43 +148,14 @@ function guestView(s) {
   return `<div class="chat-home-wrap aurora-home">
     ${heroMarkup({ composer, after })}
 
-    ${promptCardsMarkup(s.pdfNoticeOpen, false)}
-    ${flowMarkup()}
-
-    <div class="chat-auth-notice" role="note">
-      <div>
-        <strong>${icon('shield-check')}로그인 후 탐색과 채팅을 시작합니다</strong>
-        <p>비로그인 상태에서는 공고 찾기·채팅 저장·분석을 실행하지 않습니다. 로그인하면 여러 채팅과 분석 결과를 다른 기기에서도 이어서 볼 수 있습니다.</p>
-      </div>
-      <button type="button" class="action primary compact" data-action="auth">로그인하기</button>
+    <div class="home-redesign">
+      <section><div class="home-block-heading"><h2>이어서 살펴보기</h2></div>
+        <div class="home-small-empty"><p>로그인하면 이전 대화를 이어갈 수 있어요.</p><button type="button" data-action="auth">로그인</button></div></section>
+      <section><div class="home-block-heading"><h2>내 조건에 맞는 공고</h2></div>
+        <div class="home-profile-invite"><div>${icon('user-round')}로그인하면 저장한 조건으로 공고를 살펴볼 수 있어요.</div></div></section>
+      ${otherWaysMarkup()}
     </div>
-
-    <section class="chat-home-section" aria-labelledby="guest-chat-heading">
-      <div class="section-top">
-        <div>
-          <div class="chat-eyebrow">${badge('closed', 'layers', '합성 자료')}<span>로그인 전 예시 화면</span></div>
-          <h2 id="guest-chat-heading">예시 채팅</h2>
-        </div>
-        <a class="text-button" href="#notices">오늘의 청약 보기 ${icon('arrow-right')}</a>
-      </div>
-      <div class="chat-list-grid">
-        <a class="chat-list-card synthetic" href="#sample/saved">
-          <div class="chat-card-top">
-            <strong>합성 가람 아파트 · 084.0000A</strong>
-            ${badge('closed', 'layers', '합성 자료')}
-          </div>
-          <p class="chat-card-preview">합성 자료로 구성한 비교 결과 예시입니다. 실제 공고 탐색과 채팅 저장은 로그인 후 이용하세요.</p>
-          <div class="chat-card-meta">
-            <span>예시 분석 1건</span>
-            <span>비교 결과 예시 보기</span>
-          </div>
-        </a>
-      </div>
-    </section>
-
-    <section class="home-links" aria-label="다른 탐색 진입점">
-      <a class="panel home-link" href="#notices">${icon('calendar-days')}<strong>오늘의 청약</strong><span>오늘 접수 중·예정인 공고 일정을 카드와 달력으로 확인합니다.</span>${icon('arrow-right')}</a>
-    </section>
+    ${homeListDialog(s)}
   </div>`;
 }
 
@@ -238,47 +167,46 @@ function latestAreaLine(analysis) {
   return area.areaClass !== null ? ` · ${area.areaClass}㎡형 · ${houseType}` : ` · ${houseType}`;
 }
 
-function recentChatsMarkup(s) {
-  if (s.loading && !s.chats.length) {
-    return `<div class="empty-state">${mascot('searching', { size: 60, className: 'state-mascot' })}<h3>최근 채팅을 불러오는 중입니다.</h3></div>`;
-  }
-  if (s.error && !s.chats.length) {
-    return `<div class="empty-state">${mascot('retry', { size: 60, className: 'state-mascot' })}<h3>채팅 목록을 불러오지 못했습니다.</h3><p>${esc(errorText(s.error))}</p><button type="button" class="action secondary" data-chat-home="reload">다시 조회</button></div>`;
-  }
-  if (!s.chats.length) {
-    return `<div class="empty-state">${mascot('empty', { size: 60, className: 'state-mascot' })}<h3>아직 저장된 채팅이 없습니다.</h3><p>새 채팅을 만들거나 위 입력창에 공고명·공고번호를 입력해 시작해 보세요.</p><div class="chat-empty-actions"><button type="button" class="action primary" data-chat-home="new-chat">${icon('message-square')}새 채팅 만들기</button><a class="action secondary" href="#notices">${icon('calendar-days')}오늘의 청약</a></div></div>`;
-  }
-  return `${s.error ? `<div class="scope-note">${icon('triangle-alert')}<span>일부 목록을 갱신하지 못했습니다. ${esc(errorText(s.error))} <button type="button" class="text-button" data-chat-home="reload">다시 조회</button></span></div>` : ''}
-    <div class="chat-list-grid" role="list">
-      ${s.chats
-        .map((chat) => {
-          const analysisText = chat.analysisCount > 0 ? `연결된 분석 ${chat.analysisCount}건` : '연결된 분석 없음';
-          const detailLine = chat.latestAnalysis
-            ? `최근 분석: ${chat.latestAnalysis.title}${latestAreaLine(chat.latestAnalysis)}`
-            : chat.lastMessagePreview || '대화를 이어서 공고를 찾을 수 있습니다.';
-          return `<a class="chat-list-card" role="listitem" href="#chat/${esc(chat.chatId)}">
-            <div class="chat-card-top">
-              <strong>${esc(chat.title)}</strong>
-              ${statusPill(chat.latestAnalysis)}
-            </div>
-            <p class="chat-card-preview">${esc(detailLine)}</p>
-            <div class="chat-card-meta">
-              <span>${esc(analysisText)}</span>
-              <time datetime="${esc(chat.lastActivityAt)}">${esc(formatActivity(chat.lastActivityAt))}</time>
-            </div>
-          </a>`;
-        })
-        .join('')}
-    </div>
-    ${
-      s.nextCursor
-        ? `<div class="more-notices"><button type="button" class="action secondary" data-chat-home="load-more" ${s.loadingMore ? 'disabled' : ''}>${s.loadingMore ? '불러오는 중' : '채팅 더 보기'}</button></div>`
-        : ''
-    }`;
+function recentChatsMarkup(s, all = false) {
+  if (s.loading && !s.chats.length) return '<div class="home-small-empty" role="status">최근 대화를 불러오고 있어요.</div>';
+  if (s.error && !s.chats.length) return `<div class="home-feed-state" role="status"><strong>최근 대화를 불러오지 못했어요.</strong><p>${esc(errorText(s.error))}</p><button type="button" data-chat-home="reload">다시 불러오기</button></div>`;
+  if (!s.chats.length) return '<div class="home-small-empty"><p>아직 저장된 대화가 없어요. 첫 질문을 입력해 보세요.</p></div>';
+  const items = all ? s.chats : s.chats.slice(0, 3);
+  return `${s.error ? `<p class="plan-error" role="alert">${esc(errorText(s.error))} <button type="button" class="text-button" data-chat-home="reload">다시 조회</button></p>` : ''}
+    <ul class="home-resume-list">${items.map(chat => {
+      const analysis = chat.latestAnalysis;
+      const runId = analysis?.latestRunId || analysis?.runId;
+      const href = '#chat/' + esc(chat.chatId);
+      const subtitle = analysis ? analysis.title + latestAreaLine(analysis) : chat.lastMessagePreview || formatActivity(chat.lastActivityAt);
+      return `<li><div><a class="home-chat-title" href="${href}">${esc(chat.title)}</a><p>${esc(subtitle)}</p></div>
+        <span class="home-chat-status">${statusPill(analysis)}</span><div class="home-chat-actions">${all ? `<button type="button" data-chat-home="rename" data-chat-id="${esc(chat.chatId)}" aria-label="${esc(chat.title)} 제목 수정">${icon('pencil')}</button>` : ''}${analysis?.analysisId && runId ? `<a href="#run/${esc(analysis.analysisId)}/${esc(runId)}">분석 보기</a>` : ''}
+        <a href="${href}" aria-label="${esc(chat.title)} 대화 열기">${icon('chevron-right')}</a></div></li>`;
+    }).join('')}</ul>
+    ${all && s.nextCursor ? `<button class="action secondary" type="button" data-chat-home="load-more" ${s.loadingMore ? 'disabled' : ''}>${s.loadingMore ? '불러오는 중' : '채팅 더 보기'}</button>` : ''}`;
+}
+
+function profileStrip(profile) {
+  if (!profile?.parts.length) return `<div class="home-profile-invite"><div>${icon('user-round')}지역과 분양가 예산을 저장하면 다음에도 이어서 찾을 수 있어요.</div><a class="home-text-link" href="#profile">프로필 설정</a></div>`;
+  return `<div class="home-profile-context"><div><strong>${esc(profile.name)}</strong><ul>${profile.parts.map(part => `<li>${esc(part)}</li>`).join('')}</ul>
+    ${profile.pending ? badge('partial', 'clock-3', '변경 제안 ' + profile.pending + '건') : ''}</div><a class="home-text-link" href="#profile">프로필 보기 ${icon('chevron-right')}</a></div>`;
+}
+
+function homeListDialog(s) {
+  if (!s.openList) return '';
+  const chats = s.openList === 'chats';
+  return `<dialog id="home-list-dialog" aria-labelledby="home-list-title"><div class="dialog-wrap">
+    <div class="dialog-head"><h2 id="home-list-title">${chats ? '전체 대화' : s.openList === 'lookup' ? '공고명·번호로 찾기' : '내 조건에 맞는 공고'}</h2><button class="quiet-icon" type="button" data-chat-home="close-list" aria-label="닫기">${icon('x')}</button></div>
+    ${chats && s.rename ? `<form id="home-rename-chat" class="home-rename-chat">
+      <label for="chat-title-input">대화 제목</label><input id="chat-title-input" required maxlength="200" name="title" value="${esc(s.rename.draft)}" ${s.rename.busy ? 'readonly' : ''}>
+      ${s.rename.error ? `<p role="alert">${esc(s.rename.error)}</p>` : ''}
+      <div><button type="button" class="action secondary compact" data-chat-home="cancel-rename"${s.rename.busy ? ' disabled' : ''}>취소</button>
+      <button type="submit" class="action primary compact"${s.rename.busy ? ' disabled' : ''}>저장</button></div></form>` : ''}
+    ${chats ? recentChatsMarkup(s, true) : s.openList === 'lookup' ? lookupForm(s) : recommendationsMarkup(s, '', true)}
+  </div></dialog>`;
 }
 
 function signedInView(s) {
-  const profile = summarizeProfile(s.profile);
+  const profile = summarizeProfile(s.profile, s.regionNames);
   const composer = `<form id="chat-home-form" class="chat-composer-card home-composer" novalidate>
       <label class="sr-only" for="chat-home-input">공고명, 공고번호 또는 탐색 조건 입력</label>
       <textarea id="chat-home-input" name="message" rows="2" maxlength="800" placeholder="예: ${esc(CONDITION_EXAMPLE)}" ${s.busy ? 'disabled' : ''}>${esc(s.composerText)}</textarea>
@@ -295,33 +223,14 @@ function signedInView(s) {
   return `<div class="chat-home-wrap aurora-home">
     ${heroMarkup({ composer, after })}
 
-    ${recommendationsMarkup(s)}
-    ${promptCardsMarkup(s.pdfNoticeOpen, true)}
-    ${flowMarkup()}
-
-    <section class="chat-home-section" aria-labelledby="recent-chats-heading">
-      <div class="section-top">
-        <h2 id="recent-chats-heading">최근 채팅${s.chats.length ? `<small>${s.chats.length}건</small>` : ''}</h2>
-        <div class="inline">
-          <button type="button" class="text-button" data-chat-home="reload" ${s.loading ? 'disabled' : ''}>${icon('refresh-cw')}새로고침</button>
-          <a class="text-button" href="#analyses">전체 분석 보기 ${icon('arrow-right')}</a>
-        </div>
-      </div>
-      ${recentChatsMarkup(s)}
-    </section>
-
-    <section class="home-links" aria-label="다른 탐색 진입점">
-      <a class="panel home-link" href="#notices">${icon('calendar-days')}<strong>오늘의 청약</strong><span>오늘 접수 중·예정인 공고 일정을 카드와 달력으로 확인합니다.</span>${icon('arrow-right')}</a>
-    </section>
-
-    <aside class="chat-profile-bar" aria-label="공유 프로필 요약">
-      <div class="chat-profile-copy">
-        <strong>${profile ? `확인된 프로필 v${profile.revision}` : '공유 프로필'}</strong>
-        <span>${esc(profile ? profile.summary : '희망 지역·예산·출퇴근 목적지를 확인 후 저장할 수 있습니다.')}</span>
-        ${profile?.pending ? badge('partial', 'clock-3', `변경안 ${profile.pending}건 대기`) : ''}
-      </div>
-      <a class="text-button" href="#profile">프로필 보기 ${icon('arrow-right')}</a>
-    </aside>
+    <div class="home-redesign">
+      <section class="home-resume-section" aria-labelledby="recent-chats-heading"><div class="home-block-heading"><h2 id="recent-chats-heading">이어서 살펴보기</h2>
+        ${s.chats.length ? `<button class="home-text-link" type="button" data-chat-home="all-chats">전체 대화 ${icon('chevron-right')}</button>` : ''}</div>
+        ${recentChatsMarkup(s)}</section>
+      ${recommendationsMarkup(s, s.profileError ? '<div class="home-feed-state" role="status"><strong>청약 프로필을 불러오지 못했어요.</strong><button data-chat-home="reload-profile" type="button">다시 불러오기</button></div>' : profileStrip(profile))}
+      ${otherWaysMarkup()}
+    </div>
+    ${homeListDialog(s)}
   </div>`;
 }
 
@@ -333,6 +242,8 @@ function initialState() {
     loadingMore: false,
     error: null,
     profile: null,
+    regionNames: new Map(),
+    profileError: false,
     recommendations: null,
     recommendationsLoading: false,
     recommendationsError: null,
@@ -342,7 +253,10 @@ function initialState() {
     composerText: '',
     busy: false,
     submitError: '',
-    pdfNoticeOpen: false,
+    lookupMode: 'name',
+    lookupText: '',
+    openList: null,
+    rename: null,
     guestNotice: '',
     pendingCreateKey: null,
     pendingQuickCreateKey: null,
@@ -351,9 +265,10 @@ function initialState() {
 }
 
 export function createChatHome({ root, render, announce, user, navigate, openAuth, onOpenChat,
-  onStartRecommendation, readProfile = api.readSharedProfile }) {
+  onStartRecommendation, onOpenLookup, readProfile = api.readSharedProfile }) {
   let s = initialState();
   let generation = 0;
+  let profileAttempt = null;
   let listController = null;
   let profileController = null;
   let recommendationController = null;
@@ -370,6 +285,7 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
   function reset() {
     ++generation;
     abortRequests();
+    profileAttempt = null;
     s = initialState();
   }
 
@@ -418,18 +334,28 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     const token = generation;
     const ownerId = owner.id;
     profileController?.abort();
-    profileController = new AbortController();
+    const controller = new AbortController();
+    profileController = controller;
+    s.profileError = false;
     try {
-      const data = await readProfile(profileController.signal);
+      const data = await readProfile(controller.signal);
       if (token !== generation || user()?.id !== ownerId) return;
+      if (profileController !== controller) return;
       s.profile = data;
       render();
       const conditions = data.conditions;
       if (conditions.region_codes?.length && typeof conditions.sale_price_budget_max_won === 'string') {
         void loadRecommendations();
+        const regions = await api.listProfileRegions(controller.signal).catch(() => []);
+        if (token !== generation || user()?.id !== ownerId || profileController !== controller) return;
+        s.regionNames = new Map(regions.map(region => [region.code, region.name]));
+        render();
       }
     } catch {
-      // 프로필 요약 조회 실패가 채팅 홈 사용을 막지 않는다.
+      if (token === generation && user()?.id === ownerId && profileController === controller) {
+        s.profileError = true;
+        render();
+      }
     }
   }
 
@@ -491,6 +417,21 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
         render();
       }
     }
+  }
+
+  function refreshProfile() {
+    if (!user()) return;
+    profileController?.abort();
+    recommendationController?.abort();
+    recommendationController = null;
+    s.profile = null;
+    s.recommendations = null;
+    s.recommendationsLoading = false;
+    s.recommendationsError = null;
+    s.recommendationModels.clear();
+    s.regionNames.clear();
+    render();
+    void loadProfileSummary();
   }
 
   function enter() {
@@ -592,6 +533,83 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     }
   }
 
+  async function startProfileSearch(profile, text) {
+    const ownerId = user()?.id;
+    const profileId = profile?.selectedProfile?.id;
+    const revision = profile?.revision;
+    if (!ownerId || !profileId || !Number.isSafeInteger(revision)) throw new Error('선택한 청약 프로필을 다시 불러와 주세요.');
+    const message = text?.trim() || `‘${profile.selectedProfile.name || '나의 청약'}’ 프로필로 청약 공고를 찾아줘`;
+    if (profileAttempt?.busy) return;
+    if (profileAttempt?.profileId !== profileId || profileAttempt?.revision !== revision || profileAttempt?.message !== message) {
+      profileAttempt = { profileId, revision, message, createKey: crypto.randomUUID(), sendKey: crypto.randomUUID(), chatId: null, busy: false };
+    }
+    const attempt = profileAttempt;
+    const current = () => attempt === profileAttempt && user()?.id === ownerId;
+    attempt.busy = true;
+    try {
+      if (!attempt.chatId) {
+        const result = await api.createChat({ requestId: attempt.createKey, title: (profile.selectedProfile.name || '청약 프로필') + ' 공고 탐색' });
+        if (!current()) return;
+        attempt.chatId = result.chat.chatId;
+      }
+      const reply = await api.sendChatMessage(attempt.chatId, { requestId: attempt.sendKey, message, mode: 'auto', profileId, profileRevision: revision });
+      if (!current()) return;
+      onOpenChat(attempt.chatId, { lookup: reply.lookup ?? null, lookupError: reply.lookupError ?? null });
+      profileAttempt = null;
+      navigate('#chat/' + attempt.chatId);
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 409 || error.code === 'profile_changed' || error.code === 'chat_profile_changed') await readProfile();
+      throw error;
+    } finally {
+      attempt.busy = false;
+    }
+  }
+
+  async function saveChatTitle() {
+    const edit = s.rename;
+    const ownerId = user()?.id;
+    if (!edit || !ownerId || edit.busy) return;
+    const title = edit.draft.trim();
+    if (!title || Array.from(title).length > 200) {
+      edit.error = '대화 제목을 1~200자로 입력해 주세요.';
+      render();
+      return;
+    }
+    edit.busy = true;
+    edit.error = '';
+    render();
+    try {
+      const { chat } = await api.renameChat(edit.chatId, title);
+      if (s.rename !== edit || user()?.id !== ownerId) return;
+      const row = s.chats.find(item => item.chatId === edit.chatId);
+      if (row) Object.assign(row, { title: chat.title, updatedAt: chat.updatedAt, lastActivityAt: chat.lastActivityAt });
+      s.rename = null;
+      announce('대화 제목을 변경했습니다.');
+      render();
+      queueMicrotask(() => root.querySelector(`[data-chat-home="rename"][data-chat-id="${edit.chatId}"]`)?.focus());
+    } catch (error) {
+      if (s.rename !== edit || user()?.id !== ownerId) return;
+      edit.busy = false;
+      edit.error = errorText(error);
+      render();
+    }
+  }
+
+  function closeList() {
+    const opener = { chats: 'all-chats', lookup: 'open-lookup', notices: 'all-notices' }[s.openList];
+    s.openList = null;
+    s.rename = null;
+    render();
+    root.querySelector(`[data-chat-home="${opener}"]`)?.focus();
+  }
+
+  root.addEventListener('cancel', event => {
+    if (event.target.id !== 'home-list-dialog') return;
+    event.preventDefault();
+    closeList();
+  }, true);
+
   root.addEventListener('click', (event) => {
     const start = event.target.closest('[data-recommendation-start]');
     if (start && !start.dataset.recommendationReply) {
@@ -618,28 +636,44 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
     const control = event.target.closest('[data-chat-home]');
     if (!control) return;
     const action = control.dataset.chatHome;
-    if (action === 'new-chat') {
+    if (['all-chats', 'all-notices'].includes(action)) {
+      s.openList = action === 'all-chats' ? 'chats' : 'notices';
+      render();
+    } else if (action === 'rename' && !s.rename?.busy) {
+      const chat = s.chats.find(item => item.chatId === control.dataset.chatId);
+      if (!chat) return;
+      s.rename = { chatId: chat.chatId, draft: chat.title, busy: false, error: '' };
+      render();
+      queueMicrotask(() => root.querySelector('#chat-title-input')?.select());
+    } else if (action === 'cancel-rename' && !s.rename?.busy) {
+      const id = s.rename?.chatId;
+      s.rename = null;
+      render();
+      queueMicrotask(() => root.querySelector(`[data-chat-home="rename"][data-chat-id="${id}"]`)?.focus());
+    } else if (action === 'close-list') {
+      closeList();
+    } else if (action === 'open-lookup') {
+      s.openList = 'lookup';
+      s.lookupMode = 'name';
+      s.lookupText = '';
+      render();
+      queueMicrotask(() => root.querySelector('#home-lookup-input')?.focus());
+    } else if (action === 'lookup-name' || action === 'lookup-number') {
+      s.lookupMode = action === 'lookup-number' ? 'number' : 'name';
+      s.lookupText = '';
+      render();
+      queueMicrotask(() => root.querySelector('#home-lookup-input')?.focus());
+    } else if (action === 'new-chat') {
       void handleNewChat();
     } else if (action === 'reload') {
       void loadChats();
     } else if (action === 'load-more') {
       void loadChats({ append: true });
+    } else if (action === 'reload-profile') {
+      void loadProfileSummary();
     } else if (action === 'reload-recommendations') {
       void loadRecommendations();
-    } else if (action === 'start-pdf') {
-      s.pdfNoticeOpen = !s.pdfNoticeOpen;
-      render();
-    } else if (action === 'close-pdf') {
-      s.pdfNoticeOpen = false;
-      render();
-    } else if (action === 'start-name' || action === 'start-number') {
-      if (!user()) {
-        s.guestNotice = '공고 찾기는 로그인한 뒤 이용할 수 있습니다.';
-        render();
-        openAuth();
-        return;
-      }
-      navigate(action === 'start-number' ? '#lookup/number' : '#lookup/name');
+
     }
   });
 
@@ -655,7 +689,11 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
   });
 
   root.addEventListener('input', (event) => {
-    if (event.target.id === 'chat-home-input') {
+    if (event.target.id === 'home-lookup-input') {
+      s.lookupText = event.target.value;
+    } else if (event.target.id === 'chat-title-input' && s.rename) {
+      s.rename.draft = event.target.value;
+    } else if (event.target.id === 'chat-home-input') {
       s.composerText = event.target.value;
       s.pendingQuickCreateKey = null;
       s.pendingQuickMessageKey = null;
@@ -674,18 +712,37 @@ export function createChatHome({ root, render, announce, user, navigate, openAut
   });
 
   root.addEventListener('submit', (event) => {
-    if (event.target.id !== 'chat-home-form') return;
-    event.preventDefault();
-    void handleQuickSubmit();
+    if (event.target.id === 'home-lookup-form') {
+      event.preventDefault();
+      const query = s.lookupText.trim();
+      if (!query) return;
+      if (user()) onOpenLookup(s.lookupMode, query);
+      else {
+        closeList();
+        openAuth();
+      }
+    } else if (event.target.id === 'home-rename-chat') {
+      event.preventDefault();
+      void saveChatTitle();
+    } else if (event.target.id === 'chat-home-form') {
+      event.preventDefault();
+      void handleQuickSubmit();
+    }
   });
 
   return {
     enter,
     reset,
+    startProfileSearch,
+    refreshProfile,
     refresh() {
       if (user()) void loadChats();
     },
     view() {
+      if (s.openList) queueMicrotask(() => {
+        const dialog = root.querySelector('#home-list-dialog');
+        if (dialog && !dialog.open) dialog.showModal();
+      });
       return user() ? signedInView(s) : guestView(s);
     },
   };

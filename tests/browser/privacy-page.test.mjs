@@ -688,7 +688,7 @@ test('단일 범위(profileCleared) 표시, 지연 응답 무효화, 계정 전�
   releaseChatImpact();
   await page.waitForTimeout(80);
   assert.equal(await page.locator('.privacy-impact-box').getAttribute('data-impact-scope'), 'profile');
-  assert.match(await page.locator('[data-impact-detail="profile"]').textContent(), /승인된 공유 프로필 조건.*출퇴근 목적지도 함께 삭제됩니다/);
+  assert.match(await page.locator('[data-impact-detail="profile"]').textContent(), /저장한 모든 청약 프로필의 이름과 조건.*출퇴근 목적지도 함께 삭제됩니다/);
   assert.equal(await page.locator('[data-impact-detail="reports"]').count(), 0);
   assert.equal(await page.locator('[data-impact-detail="storage"]').count(), 0);
 
@@ -719,7 +719,7 @@ test('계정 전체 삭제: profileCleared·reportsDeleted·storageObjects, IME 
   await page.click('[data-privacy="select-scope"][data-scope="account"]');
   await page.waitForSelector('.privacy-impact-box[data-impact-scope="account"]');
   assert.match(await page.locator('[data-impact-detail="reports"]').textContent(), /저장 보고서 2건이 삭제됩니다/);
-  assert.match(await page.locator('[data-impact-detail="profile"]').textContent(), /승인된 공유 프로필 조건.*출퇴근 목적지/);
+  assert.match(await page.locator('[data-impact-detail="profile"]').textContent(), /저장한 모든 청약 프로필의 이름과 조건.*출퇴근 목적지/);
   assert.match(await page.locator('[data-impact-detail="storage"]').textContent(), /정리 대상 업로드 파일 1건/);
 
   await page.click('[data-privacy="open-confirm"]');

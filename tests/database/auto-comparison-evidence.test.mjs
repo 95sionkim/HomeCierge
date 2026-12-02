@@ -265,6 +265,7 @@ test('shared evidence cache tables enforce RLS, zero user identifiers, and narro
       rpc('read_auto_evidence_permissions', job.runId, job.generation, job.leaseToken),
       forbidden,
     );
+    await assert.rejects(rpc('read_notice_pdf_llm_permission', job.runId, job.generation, job.leaseToken), forbidden);
     await assert.rejects(
       rpc('read_auto_evidence_cache', job.runId, job.generation, job.leaseToken, regionCode, []),
       forbidden,
@@ -278,6 +279,27 @@ test('shared evidence cache tables enforce RLS, zero user identifiers, and narro
       forbidden,
     );
   }
+});
+
+test('official PDF transmission follows the current source permissions and worker lease', async () => {
+  const owner = await createOwner();
+  const { job } = await publishAndClaimNoticeRun(owner);
+  const params = [job.runId, job.generation, job.leaseToken];
+  for (const [permission, storage, expected] of [
+    ['unknown', 'allowed', false],
+    ['allowed', 'allowed', true],
+    ['denied', 'allowed', false],
+    ['allowed', 'denied', false],
+  ]) {
+    await db.exec('reset role');
+    await db.query(
+      "update public.source_registry set llm_permission = $1, storage_permission = $2 where id = 'applyhome_notice_pdf'",
+      [permission, storage],
+    );
+    await as('service_role');
+    assert.equal(await rpc('read_notice_pdf_llm_permission', ...params), expected);
+  }
+  await assert.rejects(rpc('read_notice_pdf_llm_permission', job.runId, job.generation + 1, job.leaseToken), staleLease);
 });
 
 test('read_auto_evidence_permissions and cache RPCs honor source_registry without mutating permissions', async () => {

@@ -350,6 +350,7 @@ async function attachAuthAdapter(context, initialUser, { profile = CONFIGURED_PR
     let current = user;
     const listeners = [];
     window.__profileReads = 0;
+    window.__setSyntheticProfile = next => { profile = next; };
     window.__noticeStarts = [];
     window.__setSyntheticUser = (next) => {
       current = next;
@@ -491,7 +492,7 @@ test('a first home message yields read-only recommendations in its saved chat an
     await composer.press('Enter');
     await page.waitForFunction(() => location.hash.startsWith('#chat/'));
     chatId = await page.evaluate(() => location.hash.slice('#chat/'.length));
-    const pending = page.getByText('AI 응답 작성 중');
+    const pending = page.getByText('청약이가 응답을 준비하고 있어요.');
     await pending.waitFor();
     assert.equal(await page.locator('.chat-recommendations').count(), 0);
     assert.equal(await page.getByText(/개인 청약 자격 판정이나 가격 전망은 제공하지 않습니다/).count(), 0);
@@ -579,11 +580,11 @@ for (const width of [1440, 390]) {
       await page.waitForFunction(() => location.hash.startsWith('#chat/'));
       const chatUrl = page.url();
       const chatId = new URL(chatUrl).hash.slice('#chat/'.length);
-      const timeline = page.getByRole('region', { name: '채팅 기록' });
+      const timeline = page.getByRole('region', { name: '청약이와의 대화 내역' });
       const questions = timeline.locator('.chat-bubble-user');
-      const pending = timeline.getByText('AI 응답 작성 중');
+      const pending = timeline.getByText('청약이가 응답을 준비하고 있어요.');
       const lists = timeline.getByRole('region', { name: '추천 청약' });
-      const input = page.getByRole('textbox', { name: '채팅 메시지 입력' });
+      const input = page.getByRole('textbox', { name: '청약이에게 질문하기' });
       const insideTimeline = locator => locator.evaluate(node => {
         const item = node.getBoundingClientRect();
         const viewport = node.closest('#chat-timeline').getBoundingClientRect();
@@ -667,7 +668,7 @@ test('the first profile prompt appears once for missing settings after confirmed
     await context.route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
     const page = await context.newPage();
     await page.goto(origin + '/#home');
-    const prompt = page.getByRole('dialog').filter({ hasText: '프로필을 먼저 설정해 주세요' });
+    const prompt = page.getByRole('dialog').filter({ hasText: '나의 청약 프로필을 만들어 볼까요?' });
     await prompt.waitFor();
     await prompt.getByRole('button', { name: '나중에' }).click();
     await page.locator('.rail-menu a[href="#notices"]').click();
@@ -692,7 +693,7 @@ test('profile lookup failure and guest access do not show the first profile prom
       await page.locator('#chat-home-input').waitFor();
       if (user) await page.waitForFunction(() => window.__profileReads > 0);
       else assert.equal(await page.evaluate(() => window.__profileReads), 0);
-      assert.equal(await page.getByRole('dialog').filter({ hasText: '프로필을 먼저 설정해 주세요' }).count(), 0);
+      assert.equal(await page.getByRole('dialog').filter({ hasText: '나의 청약 프로필을 만들어 볼까요?' }).count(), 0);
     } finally {
       await context.close();
     }
@@ -717,16 +718,18 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (e) => errors.push(e.message));
 
       await page.goto(origin + '/#home');
-      await page.getByRole('heading', { name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
-      await page.locator('.chat-eyebrow').getByText('합성 자료', { exact: true }).waitFor();
+      await page.getByRole('heading', { name: '나에게 맞는 청약, 청약이와 찾아요.' }).waitFor();
+      assert.equal(await page.locator('.home-resume-list li, .home-notice-card').count(), 0);
       assert.ok((await page.locator('a[href="#notices"]').count()) >= 1);
 
       // PDF로 보완 카드는 업로드 대신 안내 문구만 표시한다.
-      await page.locator('[data-chat-home="start-pdf"]').click();
-      await page.locator('#pdf-supplement-guide').getByText('공고를 먼저 고른 뒤 분석 화면에서 PDF로 보완할 수 있습니다.').waitFor();
+      await page.getByRole('button', { name: /공고명·번호로 찾기/ }).click();
+      await page.locator('#pdf-supplement-guide summary').click();
+      await page.locator('#pdf-supplement-guide').getByText(/공고와 회차를 먼저 고른 뒤/).waitFor();
 
       // 비로그인 공고명 찾기 클릭 시 로그인 다이얼로그 열림 + API 미호출
-      await page.locator('[data-chat-home="start-name"]').click();
+      await page.locator('#home-lookup-input').fill('합성 공고');
+      await page.getByRole('button', { name: '공고 찾기', exact: true }).click();
       await page.locator('dialog[open] #auth-email').waitFor();
       await page.keyboard.press('Escape');
 
@@ -762,8 +765,8 @@ for (const width of [1440, 390]) {
       page.on('request', request => reads.push(new URL(request.url()).pathname));
 
       await page.goto(origin + '/#home');
-      await page.getByRole('heading', { name: '조건을 이야기하면, 맞는 공고를 근거와 함께 찾아요.' }).waitFor();
-      await page.locator('.chat-profile-bar').getByText('확인된 프로필 v2').waitFor();
+      await page.getByRole('heading', { name: '나에게 맞는 청약, 청약이와 찾아요.' }).waitFor();
+      await page.locator('.home-profile-context').getByText(/분양가 예산/).waitFor();
 
       // 새 채팅 만들기
       await page.locator('[data-chat-home="new-chat"]').first().click();
@@ -771,16 +774,12 @@ for (const width of [1440, 390]) {
       createdChatId = await page.evaluate(() => location.hash.slice('#chat/'.length));
       await page.locator('#chat-message-input').waitFor();
       assert.equal(await page.locator('.lookup-panel, #notice-lookup-form, .chat-lookup-column').count(), 0);
-      assert.equal(await page.locator('.chat-thread-panel').evaluate(panel => {
-        const main = panel.closest('main');
-        const style = getComputedStyle(main);
-        const usable = main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        return Math.abs(usable - panel.getBoundingClientRect().width) <= 1;
-      }), true);
-      const bottomGap = await page.locator('#chat-message-form').evaluate(form => innerHeight - form.getBoundingClientRect().bottom);
-      assert.ok(bottomGap >= 0 && bottomGap <= (width === 390 ? 88 : 50), `composer bottom gap: ${bottomGap}px`);
+      const column = page.locator('.hc-chat--full .hc-messages');
+      const columnWidth = await column.evaluate(node => node.getBoundingClientRect().width);
+      assert.ok(columnWidth > 200 && columnWidth <= 780);
+      await page.locator('#chat-message-input').click({ trial: true });
       if (width === 390) {
-        const input = page.getByRole('textbox', { name: '채팅 메시지 입력' });
+        const input = page.getByRole('textbox', { name: '청약이에게 질문하기' });
         const mobileNav = page.getByRole('navigation', { name: '모바일 주 메뉴' });
         await input.focus();
         // 모바일 키보드처럼 레이아웃 높이는 그대로 두고 보이는 높이만 줄인다.
@@ -800,17 +799,21 @@ for (const width of [1440, 390]) {
         await input.fill('');
       }
 
-      // 제목 변경: 취소 후 실제 저장
-      await page.locator('[data-chat-view="start-rename"]').click();
+      // 본문은 대화에 집중하고, 전체 대화 목록에서는 기존 대화 제목을 관리할 수 있다.
+      await page.getByRole('heading', { name: '청약이와 집 찾기' }).waitFor();
+      await page.goto(origin + '/#home');
+      await page.getByRole('button', { name: '전체 대화' }).click();
+      const list = page.getByRole('dialog', { name: '전체 대화' });
+      const pencil = list.locator(`[data-chat-home="rename"][data-chat-id="${createdChatId}"]`);
+      await pencil.click();
       await page.locator('#chat-title-input').fill('취소될 제목');
-      await page.locator('[data-chat-view="cancel-rename"]').click();
-      assert.equal(await page.locator('#page-heading').innerText(), '새 채팅');
-
-      await page.locator('[data-chat-view="start-rename"]').click();
+      await list.getByRole('button', { name: '취소', exact: true }).click();
+      await pencil.click();
       const customTitle = `광진구 회차 비교 ${width}`;
       await page.locator('#chat-title-input').fill(customTitle);
-      await page.locator('#chat-rename-form button[type="submit"]').click();
-      await page.locator('#page-heading').getByText(customTitle, { exact: true }).waitFor();
+      await list.getByRole('button', { name: '저장', exact: true }).click();
+      await list.getByRole('link', { name: customTitle, exact: true }).click();
+      await page.getByRole('heading', { name: '청약이와 집 찾기' }).waitFor();
 
       // 채팅 입력창에서 같은 이름의 2개 회차 공고 검색
       await page.locator('#chat-message-input').fill('합성 센트럴 아이파크');
@@ -875,11 +878,12 @@ for (const width of [1440, 390]) {
 
       if (width === 390) {
         await page.setViewportSize({ width, height: 400 });
-        const timeline = page.getByRole('region', { name: '채팅 기록' });
+        const timeline = page.getByRole('region', { name: '청약이와의 대화 내역' });
         await timeline.focus();
         await timeline.press('PageDown');
         await page.waitForFunction(() => document.querySelector('#chat-timeline').scrollTop > 0);
-        const send = page.getByRole('button', { name: '전송', exact: true });
+        const send = page.getByRole('button', { name: '보내기', exact: true });
+        await page.locator('#chat-message-input').fill('모바일 입력 확인');
         await send.click({ trial: true });
         await page.setViewportSize({ width, height: 900 });
       }
@@ -917,10 +921,11 @@ for (const width of [1440, 390]) {
     try {
       const page2 = await secondDevice.newPage();
       await page2.goto(origin + '/#home');
-      const card = page2.locator('.chat-list-card').filter({ hasText: `광진구 회차 비교 ${width}` });
+      await page2.getByRole('button', { name: '전체 대화' }).click();
+      const card = page2.getByRole('dialog').locator('.home-resume-list li').filter({ hasText: `광진구 회차 비교 ${width}` });
       await card.waitFor();
-      assert.ok((await card.innerText()).includes('연결된 분석 1건'));
-      await card.click();
+      await card.getByRole('link', { name: '분석 보기' }).waitFor();
+      await card.getByRole('link', { name: `광진구 회차 비교 ${width}`, exact: true }).click();
       await page2.waitForFunction((id) => location.hash === '#chat/' + id, createdChatId);
       await page2.locator('.chat-bubble-user').getByText('합성 센트럴 아이파크').waitFor();
       await page2.locator('.chat-analysis-card a[href^="#run/"]').waitFor();
@@ -942,10 +947,9 @@ test('another account cannot list or directly open foreign chats and switching a
     await pageA.locator('[data-chat-home="new-chat"]').first().click();
     await pageA.waitForFunction(() => location.hash.startsWith('#chat/'));
     secretChatId = await pageA.evaluate(() => location.hash.slice('#chat/'.length));
-    await pageA.locator('[data-chat-view="start-rename"]').click();
-    await pageA.locator('#chat-title-input').fill('계정 A 비밀 검토');
-    await pageA.locator('#chat-rename-form button[type="submit"]').click();
-    await pageA.locator('#page-heading').getByText('계정 A 비밀 검토').waitFor();
+    await pageA.locator('#chat-message-input').fill('계정 A 비밀 검토');
+    await pageA.locator('#chat-message-input').press('Enter');
+    await pageA.locator('.chat-bubble-user').getByText('계정 A 비밀 검토').waitFor();
 
     // 같은 탭에서 계정 B로 전환되면 채팅 화면이 닫히고 계정 A 내용이 남지 않는다.
     await pageA.evaluate((nextUser) => window.__setSyntheticUser(nextUser), OWNER_B);
@@ -962,7 +966,7 @@ test('another account cannot list or directly open foreign chats and switching a
   try {
     const pageB = await ctxB.newPage();
     await pageB.goto(origin + '/#home');
-    await pageB.getByText('아직 저장된 채팅이 없습니다.').waitFor();
+    await pageB.getByText('아직 저장된 대화가 없어요. 첫 질문을 입력해 보세요.').waitFor();
     assert.equal(await pageB.getByText('계정 A 비밀 검토').count(), 0);
 
     await pageB.goto(origin + '/#chat/' + secretChatId);
@@ -1127,13 +1131,12 @@ test('reloading a signed-in chat or lookup address restores that screen after th
     await page.goto(origin + '/#home');
     await page.locator('[data-chat-home="new-chat"]').first().click();
     await page.waitForFunction(() => location.hash.startsWith('#chat/'));
-    await page.locator('[data-chat-view="start-rename"]').click();
-    await page.locator('#chat-title-input').fill('새로고침 합성 채팅');
-    await page.locator('#chat-rename-form button[type="submit"]').click();
-    await page.locator('#page-heading').getByText('새로고침 합성 채팅').waitFor();
-
+    await page.locator('#chat-message-input').fill('새로고침 합성 채팅');
+    await page.locator('#chat-message-input').press('Enter');
+    await page.locator('.chat-bubble-user').getByText('새로고침 합성 채팅').waitFor();
     await page.reload();
-    await page.locator('#page-heading').getByText('새로고침 합성 채팅').waitFor();
+    await page.getByRole('heading', { name: '청약이와 집 찾기' }).waitFor();
+    await page.locator('.chat-bubble-user').getByText('새로고침 합성 채팅').waitFor();
 
     await page.goto(origin + '/#lookup/number');
     await page.reload();
@@ -1141,6 +1144,60 @@ test('reloading a signed-in chat or lookup address restores that screen after th
     assert.equal(await page.locator('[data-lookup-mode="number"]').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors, []);
   } finally {
+    await context.close();
+  }
+});
+
+test('an open home tab reads the changed account profile and ignores a previous recommendation response', async () => {
+  const oldId = 'be000000-0000-4000-8000-000000000011';
+  const newId = 'be000000-0000-4000-8000-000000000012';
+  const first = { ...CONFIGURED_PROFILE, selectedProfile: { id: oldId, name: '합성 첫 프로필' } };
+  const second = { ...CONFIGURED_PROFILE, revision: first.revision + 1, selectedProfile: { id: newId, name: '합성 둘째 프로필' } };
+  const context = await browser.newContext();
+  let releasePrevious;
+  try {
+    await attachAuthAdapter(context, OWNER_A, { profile: first });
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const reader = await context.newPage();
+    reader.setDefaultTimeout(7000);
+    let count = 0;
+    let previousStarted;
+    const started = new Promise(resolve => { previousStarted = resolve; });
+    const defer = new Promise(resolve => { releasePrevious = resolve; });
+    await reader.route('**/api/v1/notices/recommendations', async route => {
+      const n = ++count;
+      const data = await (await route.fetch()).json();
+      data.notices[0].title = n === 1 ? '합성 이전 추천' : '합성 최신 추천';
+      if (n === 1) {
+        previousStarted();
+        await defer;
+      }
+      await route.fulfill({ json: data }).catch(() => {});
+    });
+    await reader.goto(origin + '/#home');
+    await started;
+    await reader.locator('.home-profile-context').getByText(first.selectedProfile.name).waitFor();
+    const source = await context.newPage();
+    await source.goto(origin + '/#notices');
+    const publish = payload => source.evaluate(stamp => {
+      const channel = new BroadcastChannel('homecierge-profile');
+      channel.postMessage(stamp);
+      channel.close();
+    }, payload);
+    const before = await reader.evaluate(() => window.__profileReads);
+    await publish({ owner: OWNER_B.id, profileId: newId, revision: second.revision });
+    await reader.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await reader.evaluate(() => window.__profileReads), before);
+    await reader.evaluate(profile => window.__setSyntheticProfile(profile), second);
+    await publish({ owner: OWNER_A.id, profileId: newId, revision: second.revision });
+    await reader.locator('.home-profile-context').getByText(second.selectedProfile.name).waitFor();
+    await reader.getByRole('article', { name: '합성 최신 추천' }).waitFor();
+    releasePrevious();
+    await reader.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(count, 2);
+    assert.equal(await reader.getByRole('article', { name: '합성 이전 추천' }).count(), 0);
+  } finally {
+    releasePrevious?.();
     await context.close();
   }
 });

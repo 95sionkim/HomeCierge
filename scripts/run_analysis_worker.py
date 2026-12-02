@@ -327,6 +327,7 @@ def execute_notice_lease(client, lease, selection, lease_seconds, transports, *,
         inputs, capture, comparison, schedules, evidence_bundle = prepare_notice_comparison(
             selection, work, generation=lease['p_generation'], transports=transports,
             renew=renew, lease_seconds=lease_seconds,
+            read_pdf_permission=lambda: client.post('read_notice_pdf_llm_permission', lease),
             read_permissions=read_permissions, read_cache=read_cache, upsert_cache=upsert_cache,
             return_evidence=True,
         )
