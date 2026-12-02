@@ -14,7 +14,7 @@
 4. **청약홈 공고·주택형 참고 공급면적 대조(Q-38·Q-52)**: 같은 평형 단지별로 청약홈 APT 분양정보(`applyhome_apt`)와 무순위·잔여세대(`applyhome_remainder`)에서 도로명+건물번호, 법정동+지번, 단지명 순으로 후보 공고를 조회한다. **단지명 검색은 후보 탐색에만 사용하며**, 공고의 공급위치(`HSSPLY_ADRES`)가 행정안전부 법정동코드 기준 같은 시·군·구·법정동에 속하고 단지의 도로명+건물번호 또는 법정동+지번(본번·부번)과 정규화 일치할 때만 같은 단지로 인정한다(A-08). 공급면적 대응 결과는 **참고 표시 전용(`supplyAreaReferences[평형]`)** 이며 비교 포함 여부와 순위를 막지 않는다.
 5. **확대 지역 조건부 조회**: 모든 월·출처 수집이 완전하고(`complete`/`empty`), 지역 미배정 행·전용면적 미확인 행·단지 식별 충돌이 없고, 우선 지역의 같은 평형 주변 후보가 0개일 때만 확대 지역(구가 있으면 같은 구, 없으면 같은 시·군)의 거래 근거를 추가 조회한다(A-05·A-06·A-55).
 6. **대표 좌표 확인(Q-39·Q-60)**. 같은 평형 후보가 있으면 공고와 각 단지의 도로명주소 또는 지번을 카카오 로컬에서 확인한다.
-7. **원자 저장과 재계산 재사용**: `finish_notice_with_evidence`가 수집본, `comparison-evidence/v1`, 근거 메타데이터(`comparison-evidence-meta/v1`), 비교 결과(`comparison/v1`), 납부 일정을 한 트랜잭션에 저장하고 `comparison_evidence_pinned = true`로 고정한다. 이후 같은 수집본의 기간·조건 변경 재계산(`kind = "snapshot"`)은 외부 API를 다시 호출하지 않고 저장된 `comparison_evidence`를 재사용한다.
+7. **원자 저장과 재계산 재사용**: `finish_notice_with_evidence`(작업자는 같은 본문을 단일 `json` 인자로 받는 `finish_notice_with_evidence_json`으로 호출한다. [분석 실행](analysis-runs.md))가 수집본, `comparison-evidence/v1`, 근거 메타데이터(`comparison-evidence-meta/v1`), 비교 결과(`comparison/v1`), 납부 일정을 한 트랜잭션에 저장하고 `comparison_evidence_pinned = true`로 고정한다. 이후 같은 수집본의 기간·조건 변경 재계산(`kind = "snapshot"`)은 외부 API를 다시 호출하지 않고 저장된 `comparison_evidence`를 재사용한다.
 
 ## 2. 평형 단위 참고 공급면적 규칙과 상태(Q-38·Q-52)
 
