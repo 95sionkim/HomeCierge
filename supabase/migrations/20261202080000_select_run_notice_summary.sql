@@ -147,9 +147,17 @@ begin
     raise exception 'analysis_run_not_found' using errcode = 'PT404';
   end if;
   if not p_cancel and job.input->>'kind' in ('notice', 'snapshot', 'upload_supplement') then
-    return private.analysis_run_operation(job) || jsonb_build_object(
-      'selection', private.analysis_run_selection_summary(job)
-    );
+    -- 새 선택 메타데이터는 공고 목록과 같은 확인 계정에만 제공한다.
+    -- 기존 실행 상태·취소의 소유자 판정은 위 analysis_run_owner가 계속 담당한다.
+    if exists (
+      select 1 from auth.users u where u.id = owner_id and u.confirmed_at is not null
+        and u.is_anonymous is false and u.deleted_at is null
+        and (u.banned_until is null or u.banned_until <= statement_timestamp())
+    ) then
+      return private.analysis_run_operation(job) || jsonb_build_object(
+        'selection', private.analysis_run_selection_summary(job)
+      );
+    end if;
   end if;
   if not p_cancel or job.status = 'cancelled' then
     return private.analysis_run_operation(job);

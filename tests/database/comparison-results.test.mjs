@@ -109,6 +109,9 @@ async function allowSources(sources = supplementalSources) {
 before(async () => {
   ingestion = JSON.parse(execFileSync('python3', ['scripts/replay_ingestion.py', fixture], { cwd: root, encoding: 'utf8' }));
   db = await createBe03Db();
+  await db.exec(`alter table auth.users add column confirmed_at timestamptz,
+    add column is_anonymous boolean not null default false,
+    add column banned_until timestamptz, add column deleted_at timestamptz`);
 });
 beforeEach(async () => db.exec('reset role; delete from auth.users; delete from public.notices; delete from public.source_registry;'));
 after(async () => db?.close());

@@ -223,6 +223,40 @@ test('run selection uses the frozen owner capture and a scoped region name after
   assert.equal(blocked.regionName, null);
 });
 
+test('current account verification gates run selection without changing the owner status reply', async () => {
+  const owner = await createAnalysis();
+  const { run } = await start(owner);
+  await as('authenticated', owner.userId);
+  const { selection, ...status } = await getRun(owner, run);
+  assert.equal(status.status, 'running');
+  assert.equal(selection.houseType, houseType);
+  assert.equal(selection.regionName, '합성 가람구');
+
+  for (const accountState of [
+    'confirmed_at = null',
+    "banned_until = statement_timestamp() + interval '1 day'",
+    'deleted_at = statement_timestamp()',
+    'is_anonymous = true',
+  ]) {
+    // 기존 상태 읽기용 소유자 JWT가 남아 있어도 신규 메타데이터는 현재 계정 상태로 차단한다.
+    await db.exec('reset role');
+    await db.query(`update auth.users set confirmed_at = statement_timestamp(), banned_until = null,
+      deleted_at = null, is_anonymous = false where id = $1`, [owner.userId]);
+    await db.query(`update auth.users set ${accountState} where id = $1`, [owner.userId]);
+    await as('authenticated', owner.userId);
+    assert.deepEqual(await getRun(owner, run), status);
+  }
+
+  await db.exec('reset role');
+  await db.query(`update auth.users set is_anonymous = false,
+    banned_until = statement_timestamp() - interval '1 day' where id = $1`, [owner.userId]);
+  await as('authenticated', owner.userId);
+  assert.deepEqual(await getRun(owner, run), { ...status, selection });
+
+  await as('authenticated', owner.userId, true);
+  await assert.rejects(getRun(owner, run), forbidden);
+});
+
 test('a managed capture uses an exact same-edition address display only while the publication is available', async () => {
   const owner = await createAnalysis();
   const { input, run, captureWork } = await start(owner, listing(), fixtureBasis);
