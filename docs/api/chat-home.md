@@ -64,3 +64,11 @@
 - `public.chats.request_key`, `public.chat_messages.request_key`, `public.chat_messages.message_order`를 추가해 중복 요청 멱등성과 동일 시각 메시지의 시간순 정렬을 보장한다.
 - `private.chat_agent_replies`는 `user_message_id -> public.chat_messages(id)`와 `(chat_id, user_id) -> public.chats(id, user_id)`에 `on delete cascade`로 연결돼 있어, 기존 개인 자료 삭제 범위(`chat`, `analysis`, `message`, `account`)와 계정 삭제 시 함께 삭제되며 진행 중 작업자의 쓰기는 `PT404`로 차단된다.
 - 로컬 검사는 합성 자료와 `StubProvider`·PGlite·로컬 HTTP 서버·Playwright 브라우저에서 수행한다. 실제 OpenAI 실호출, 원격 Supabase 적용, 실제 Auth 기기 전환 통합 검수, PRD 수락 기준 최종 검수는 별도 절차다. [DB 검사](../../tests/database/chat-home.test.mjs) · [채팅 에이전트 DB 검사](../../tests/database/chat-agent.test.mjs) · [채팅 에이전트 Python 검사](../../scripts/test_chat_agent.py) · [API 검사](../../tests/backend/notice-lookup.test.ts) · [브라우저 검사](../../tests/browser/chat-home.test.mjs) · [채팅 에이전트 브라우저 검사](../../tests/browser/chat-agent.test.mjs)
+
+## 청약 프로필로 새 대화를 시작하고 탐색을 중지한다
+
+로그인한 사용자는 `manage_search_profile`로 프로필을 만들거나 복사·선택·저장한다. 각 요청에는 멱등 키와 현재 revision을 보낸다. 확인한 이름·목적지·조건을 한 트랜잭션으로 저장하며 다른 버전을 편집한 경우 409를 반환한다. 프로필 선택과 저장 후 홈은 선택한 프로필 기준으로 추천을 다시 조회한다.
+
+프로필 화면에서 시작할 때 첫 `POST /api/v1/chats/{chatId}/messages`에 `profileId`와 `profileRevision`을 함께 보낸다. 서버가 선택값과 버전을 대조한 뒤 해당 시점의 추천 조건을 대화에 연결한다. 이후 다른 프로필을 선택해도 먼저 시작한 대화는 저장된 조건을 사용한다.
+
+대기·실행 중인 탐색은 소유자가 `POST /api/v1/chats/{chatId}/replies/{replyId}/stop`에 빈 JSON 객체를 보내 중지한다. 응답에는 `chat-stop/v1`의 현재 `agentReply`가 들어 있다. 같은 요청을 재시도할 수 있다. 응답 작성이 먼저 끝났으면 해당 답변을 반환한다. 중지가 먼저 처리되면 작업자가 진행 중 요청의 연결을 닫고 뒤늦게 도착한 답을 저장하지 않는다.
