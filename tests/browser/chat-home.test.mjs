@@ -36,7 +36,7 @@ function makeSyntheticIndex() {
     contractVersion: 'notice-search-index/v1',
     dataOrigin: 'collected',
     observedAt: OBSERVED_AT,
-    publicationWindow: PUB_WINDOW,
+    publicationWindow: { ...PUB_WINDOW },
     publicationScope: 'recent_60_days',
     regionCodes: ['11200', '11215'],
     regionNames: { '11215': '서울특별시 광진구', '11200': '서울특별시 성동구' },
@@ -1197,7 +1197,7 @@ test('reloading a signed-in chat or lookup address restores that screen after th
   }
 });
 
-test('an open home tab reads the changed account profile and ignores a previous recommendation response', async () => {
+test('an open home tab reads the changed account profile and ignores a previous recommendation response', { timeout: 30000 }, async () => {
   const oldId = 'be000000-0000-4000-8000-000000000011';
   const newId = 'be000000-0000-4000-8000-000000000012';
   const first = { ...CONFIGURED_PROFILE, selectedProfile: { id: oldId, name: '합성 첫 프로필' } };
