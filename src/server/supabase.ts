@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { createClient, StorageApiError } from '@supabase/supabase-js';
 import type { Database } from '../db/database.types.js';
@@ -332,9 +333,19 @@ export function createBackend(config: BackendConfig): Backend {
     },
     async getComparisonEvidence(analysisId, runId, signal) {
       // RPC가 기존 비교 권한을 먼저 검사하고, 스냅샷에서 인용된 거래와 문서 근거만 읽는다.
-      const { data, error } = await client.rpc('get_analysis_comparison_evidence', {
+      const projectionSignal = AbortSignal.any([signal, AbortSignal.timeout(backendTimeoutMs)]);
+      const readProjection = () => client.rpc('get_analysis_comparison_evidence', {
         p_analysis_id: analysisId, p_run_id: runId,
-      }).abortSignal(signal);
+      }).abortSignal(projectionSignal);
+      const retryUntil = Date.now() + 6000;
+      let response = await readProjection();
+      for (const waitMs of [100, 250, 500, 900, 1500, 2000]) {
+        if (response.error?.code !== 'PT503' || response.error.message !== 'comparison_evidence_warming'
+          || Date.now() + waitMs >= retryUntil) break;
+        await delay(waitMs, undefined, { signal: projectionSignal });
+        response = await readProjection();
+      }
+      const { data, error } = response;
       if (error?.code === 'PT403') throw new ApiError('comparison_source_restricted');
       if (error?.code === 'PT404') throw new ApiError('run_not_found');
       if (error?.code === 'PT409') throw new ApiError('comparison_not_available');

@@ -572,7 +572,10 @@ test('bound owner upload persists snapshot, funding schedules, recomputed compar
   assert.ok(activeSources.includes('mois_legal_region_codes'));
   assert.ok(!activeSources.includes('user_upload'));
   assert.ok((await sourcesFor(['user_upload'])).ids.includes('user_upload'));
+  assert.equal(await rpc('warm_analysis_comparison_evidence', finished.runId), 'ready');
   await db.query("update public.analysis_uploads set status = 'deletion_requested' where id = $1", [upload.id]);
+  assert.equal(await one('select run_id from private.comparison_evidence_projections where run_id = $1', [finished.runId]), undefined);
+  assert.equal(await rpc('warm_analysis_comparison_evidence', finished.runId), 'restricted');
   assert.ok((await sourcesFor()).ids.includes('user_upload'));
   assert.equal(await activeUploads(), false);
   await db.query('delete from private.snapshot_upload_bindings where snapshot_id = $1', [finished.snapshotId]);

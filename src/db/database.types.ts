@@ -1317,6 +1317,7 @@ export type Database = {
         }
         Returns: Json
       }
+      warm_analysis_comparison_evidence: { Args: { p_run_id: string }; Returns: string }
     }
     Enums: {
       [_ in never]: never

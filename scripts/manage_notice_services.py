@@ -285,7 +285,7 @@ def serve(secret_dir, role, environment='development'):
                             os.environ[KAKAO_KEY] = env[KAKAO_KEY]
                         else:
                             os.environ.pop(KAKAO_KEY, None)
-                        job_result = run_once(client, notice=lambda: live_notice_transports(
+                        job_result = run_once(client, warm_evidence=True, notice=lambda: live_notice_transports(
                             pdf_key=pdf_key, observe_pdf=observe_pdf))
                     finally:
                         for key, old in previous.items():
@@ -295,6 +295,8 @@ def serve(secret_dir, role, environment='development'):
                                 os.environ[key] = old
                     outcome = job_result['status']
                     extra = {} if outcome == 'idle' else {'lastJobStatus': outcome}
+                    if 'evidenceCache' in job_result:
+                        extra['lastEvidenceCache'] = job_result['evidenceCache']
                     if job_result.get('saveRetries'):
                         extra['lastSaveRetries'] = job_result['saveRetries']
                         extra['lastSaveRetryReasons'] = list(job_result.get('saveRetryReasons', ()))

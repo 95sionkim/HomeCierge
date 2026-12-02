@@ -33,6 +33,12 @@ python3 scripts/manage_notice_services.py status
 
 서비스 상태의 `lastPdfRead`는 최근 모델 요청의 시각·상태·모델을 담는다. 구조화 응답을 받으면 입출력 토큰 수, 기존 가격표 기준 추정 비용과 지연 시간도 기록한다. `response_received`는 모델이 후보를 반환한 상태다. 각 값의 검산 결과는 분석 결과의 `evidence`와 `reasons`에서 확인한다. 응답 원문·PDF·프롬프트는 이 상태에 쓰지 않는다.
 
+### 비교 근거를 준비한다
+
+먼저 074000의 문서 출처 이관을 완료한다. 이관되지 않은 스냅샷은 권한 검사 때 원본에서 문서 출처를 읽는다. DB에 075000을 적용한 뒤 공고 분석 작업자를 새 코드로 재시작한다. 작업자는 완료 응답을 확인한 다음 별도 트랜잭션으로 해당 실행의 문서·거래 근거를 준비한다. `lastEvidenceCache`가 `ready`이면 준비가 끝났고, `restricted`는 현재 출처 또는 업로드 권한이 철회된 상태다. `deferred`이거나 완료 직후 작업자가 재시작된 실행은 기존 실행 ID로 다시 준비할 수 있다.
+
+관리자는 해당 환경의 PostgreSQL에 연결된 psql에서 `\i scripts/backfill_comparison_evidence.sql`을 실행한다. 스크립트는 현재 허용되고 준비되지 않은 실행만 한 건씩 별도 트랜잭션으로 처리한다. `eligible_remaining_count`가 0이면 현재 허용된 이관 대상은 모두 준비됐다. 잠금 등으로 남은 건이 있으면 같은 스크립트를 다시 실행한다. `restricted_count`는 현재 권한 때문에 제외한 건수다. [이관 스크립트](../../scripts/backfill_comparison_evidence.sql)
+
 ### 운영 서비스(`--environment production`, 총괄이 설치)
 
 운영 서비스는 개발 서비스를 건드리지 않고 개발 Mac에 따로 설치한다. 실제 운영 서비스 설치와 운영 키 등록은 총괄이 수행한다.

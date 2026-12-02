@@ -59,6 +59,9 @@ class NoticeAnalysisWorkerTests(TestCase):
         self.events.append((name, params))
         if name == 'claim_analysis_run':
             return self.job
+        if name == 'warm_analysis_comparison_evidence':
+            self.assertEqual(params, {'p_run_id': self.job['runId']})
+            return 'ready'
         self.assertEqual({key: params[key] for key in ('p_run_id', 'p_generation', 'p_lease_token')},
                          {'p_run_id': self.job['runId'], 'p_generation': self.job['generation'],
                           'p_lease_token': self.job['leaseToken']})
@@ -492,7 +495,7 @@ class NoticeAnalysisWorkerTests(TestCase):
                             patch('run_analysis_worker.live_notice_transports') as factory, \
                             redirect_stdout(io.StringIO()) as stdout:
                         self.assertEqual(main(), 0)
-                    self.assertEqual(json.loads(stdout.getvalue()), self.finished)
+                    self.assertEqual(json.loads(stdout.getvalue()), {**self.finished, 'evidenceCache': 'ready'})
                     factory.assert_not_called()
 
     def test_only_the_notice_needs_provider_key_and_missing_key_leaves_lease_recoverable(self):
@@ -517,7 +520,7 @@ class NoticeAnalysisWorkerTests(TestCase):
                         patch('notice_pdf_acquisition.make_live_fetch', return_value=self.pdf) as pdf_factory, \
                         patch.object(WorkerRpc, 'post', side_effect=self.rpc), redirect_stdout(io.StringIO()) as stdout:
                     self.assertEqual(main(), 0)
-                self.assertEqual(json.loads(stdout.getvalue()), self.finished)
+                self.assertEqual(json.loads(stdout.getvalue()), {**self.finished, 'evidenceCache': 'ready'})
                 self.assertEqual(pdf_factory.call_count, int(allowed))
                 self.assertEqual(self.calls('pdf'), [DETAIL, self.attachment] if allowed else [])
                 completion, = self.calls('finish_notice_with_funding' if allowed else 'finish_analysis_comparison')
