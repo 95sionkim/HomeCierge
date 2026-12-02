@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 
 const migrations = new URL('../../../supabase/migrations/', import.meta.url);
 
-export async function createBe03Db() {
+export async function createBe03Db({ beforeMigration } = {}) {
   const db = new PGlite();
   try {
     await db.exec(`
@@ -50,6 +50,7 @@ export async function createBe03Db() {
       grant all on storage.buckets, storage.objects to service_role;
     `);
     for (const file of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) {
+      if (beforeMigration && file >= beforeMigration) break;
       await db.exec(await readFile(new URL(file, migrations), 'utf8'));
     }
     return db;
