@@ -668,7 +668,7 @@ test('legacy uncatalogued 5-digit directory gates selections at propose and appr
   assert.deepEqual(approvedRegion.conditions.region_codes, ['99001', '99002']);
 
   await db.exec('reset role');
-  await db.exec('truncate private.notice_directory_publication, private.notice_search_index');
+  await db.exec('truncate private.notice_directory_read_projection, private.notice_directory_publication, private.notice_search_index');
   await as('authenticated', ownerId);
 
   // 이미 승인된 지역 변경안의 멱등 재호출(제안·승인 모두)은 디렉터리 만료 뒤에도 성공한다.
