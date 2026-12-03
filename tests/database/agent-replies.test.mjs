@@ -1334,3 +1334,80 @@ print(json.dumps(comp, ensure_ascii=False))
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_agent_replies where user_id = $1', [chainOwner.userId])).n, 0);
 });
+
+// Q-68: 화면은 agentReply가 있으면 AI 답변(작성 중·상태 안내 포함)만, null이면 규칙 기반 답변만 보인다.
+// 그래서 소유자 조회가 턴마다 대기열 상태 하나(또는 꺼짐일 때 null)만 내려주고, 꺼진 동안 만든 턴은 다시 켜도 대기열이 생기지 않아야 한다.
+test('Q-68 owner conversation returns one agentReply per turn for each status and null only for agent-off turns', async () => {
+  const owner = await createOwner();
+  const { runId } = await finishSyntheticRun(owner);
+  await db.exec('reset role');
+  await db.query("delete from private.analysis_agent_replies where status in ('queued', 'leased')");
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  const ids = {};
+  const submit = async (key, message, intent) => {
+    await as('authenticated', owner.userId);
+    const conv = await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, intent);
+    ids[key] = conv.turns.at(-1).id;
+  };
+  const claim = async (key) => {
+    await as('service_role');
+    const claimed = await rpc('claim_agent_reply', 60);
+    assert.equal(claimed.turnId, ids[key]);
+    return claimed;
+  };
+
+  await submit('answered', '왜 이 거래만 포함됐어?', 'inclusion');
+  const a = await claim('answered');
+  assert.equal((await rpc('complete_agent_reply', a.replyId, a.generation, a.leaseToken,
+    'answered', 'inclusion', '비교표에 포함된 주변 단지는 2곳입니다.',
+    json([{ kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' }]))).status, 'answered');
+
+  await submit('rejected', '보류 사유 알려줘', 'holds');
+  const r = await claim('rejected');
+  assert.equal((await rpc('complete_agent_reply', r.replyId, r.generation, r.leaseToken, 'rejected')).status, 'rejected');
+
+  await submit('failed', '비교 지역 알려줘', 'scope');
+  const f = await claim('failed');
+  await rpc('fail_agent_reply', f.replyId, f.generation, f.leaseToken, 'llm_timeout');
+
+  await submit('expired', '호실 가격 알려줘', 'price');
+  const e = await claim('expired');
+  await db.exec('reset role');
+  await db.query("update private.analysis_agent_replies set lease_expires_at = clock_timestamp() - interval '5 seconds' where id = $1", [e.replyId]);
+
+  await submit('leased', '계약 기간 알려줘', 'period');
+  await claim('leased');
+
+  await submit('queued', '무엇을 물어볼 수 있어?', 'help');
+
+  await as('service_role');
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await submit('off', '에이전트 꺼짐 질문', 'help');
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  await as('authenticated', owner.userId);
+  const view = await rpc('read_analysis_conversation', owner.analysisId, runId);
+  const byId = new Map(view.turns.map((t) => [t.id, t]));
+  assert.equal(view.turns.length, 7);
+  for (const status of ['queued', 'leased', 'answered', 'rejected', 'failed', 'expired']) {
+    const reply = byId.get(ids[status]).agentReply;
+    assert.equal(reply.status, status, status);
+    assert.equal(reply.answer === null, status !== 'answered', status);
+    assert.equal(reply.completedAt === null, status === 'queued' || status === 'leased', status);
+  }
+  assert.equal(byId.get(ids.off).agentReply, null);
+
+  await db.exec('reset role');
+  const rows = await db.query(
+    'select turn_id, count(*)::int as n from private.analysis_agent_replies where user_id = $1 group by turn_id',
+    [owner.userId],
+  );
+  assert.equal(rows.rows.length, 6);
+  assert.ok(rows.rows.every((row) => row.n === 1 && row.turn_id !== ids.off));
+  await as('service_role');
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await db.exec('reset role');
+});
