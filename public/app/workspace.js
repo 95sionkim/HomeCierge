@@ -56,7 +56,7 @@ const state = {
   suspended: false,
   sessionProblem: null,
   tradeKind: 'sale',
-  conditionsOpen: false,
+  cachedConditions: null,
   conditionLookup: null,
   railExpanded: true,
   runRegionChip: '',
@@ -85,7 +85,9 @@ function analysisRegionChip() {
 let evidenceController = null,
   evidenceCacheKey = null,
   evidencePending = null;
-let analysisKey, resultLinkFocus, originRun = null;
+let analysisKey, originRun = null;
+let pendingTabAnchor = null,
+  pinnedTabScroll = null;
 let marketRefresh = null;
 let profileDraft = null;
 let reviewFromProfile = null;
@@ -457,13 +459,14 @@ function resetPrivate(keepPrivacy = false) {
   profileStamp = null;
   analysisKey = null;
   state.conditionLookup = null;
-  resultLinkFocus = null;
+  state.cachedConditions = null;
+  pendingTabAnchor = null;
+  pinnedTabScroll = null;
   originRun = null;
   profileDraft = null;
   reviewFromProfile = null;
   pendingChatLookup = null;
   pendingStandaloneLookup = null;
-  state.conditionsOpen = false;
   state.tradeKind = 'sale';
   chatHome.reset();
   chatView.reset();
@@ -912,6 +915,68 @@ function currentAnalysisViewKey(route, comparison) {
   }
   return null;
 }
+function conditionSummaryFrom(result) {
+  if (!result || result.contractVersion !== 'comparison/v1') return null;
+  const { target, conditions, regionDecision, appliedScope } = result;
+  return { target, conditions, regionDecision, appliedScope };
+}
+function contextStickyTriggerY(ctx) {
+  if (!ctx) return 0;
+  const topOffset = parseFloat(getComputedStyle(ctx).top) || 0;
+  const head = ctx.previousElementSibling;
+  let normalDocTop;
+  if (head) {
+    const headBottomMargin = parseFloat(getComputedStyle(head).marginBottom) || 0;
+    const ctxTopMargin = parseFloat(getComputedStyle(ctx).marginTop) || 0;
+    const gap =
+      headBottomMargin >= 0 && ctxTopMargin >= 0
+        ? Math.max(headBottomMargin, ctxTopMargin)
+        : headBottomMargin <= 0 && ctxTopMargin <= 0
+          ? Math.min(headBottomMargin, ctxTopMargin)
+          : headBottomMargin + ctxTopMargin;
+    normalDocTop = head.getBoundingClientRect().bottom + window.scrollY + gap;
+  } else {
+    normalDocTop = ctx.getBoundingClientRect().top + window.scrollY;
+  }
+  return Math.max(0, normalDocTop - topOffset);
+}
+function captureTabAnchor(targetHash, focusTab = false) {
+  const ctx = root.querySelector('.analysis-context');
+  const tabBar = ctx?.querySelector('.analysis-tabs');
+  if (!ctx || !tabBar) return null;
+  const beforeTop = tabBar.getBoundingClientRect().top;
+  const beforeScrollY = window.scrollY;
+  const stickyTriggerY = contextStickyTriggerY(ctx);
+  const wasSticky = beforeScrollY > stickyTriggerY + 0.5;
+  const targetScrollY = wasSticky ? Math.ceil(stickyTriggerY) : beforeScrollY;
+  const anchor = {
+    hash: targetHash,
+    beforeTop,
+    beforeScrollY,
+    stickyTriggerY,
+    wasSticky,
+    targetScrollY,
+    focusTab,
+  };
+  pendingTabAnchor = anchor;
+  return anchor;
+}
+function ensurePanelScrollFloor(panel, targetScrollY) {
+  if (!panel) return;
+  panel.style.minHeight = '';
+  if (targetScrollY <= 0) return;
+  const requiredDocHeight = Math.ceil(targetScrollY + window.innerHeight);
+  if (document.documentElement.scrollHeight >= requiredDocHeight) return;
+  const panelDocTop = panel.getBoundingClientRect().top + window.scrollY;
+  const neededFromTop = Math.max(0, requiredDocHeight - panelDocTop);
+  const shortfall = requiredDocHeight - document.documentElement.scrollHeight;
+  const baseHeight = Math.max(panel.getBoundingClientRect().height + shortfall, neededFromTop);
+  panel.style.minHeight = `${Math.ceil(baseHeight)}px`;
+  const remaining = requiredDocHeight - document.documentElement.scrollHeight;
+  if (remaining > 0) {
+    panel.style.minHeight = `${Math.ceil(baseHeight + remaining)}px`;
+  }
+}
 function renderWorkspace(html, conversation, analysisViewKey = null) {
   if (conversation && conversation === renderedConversation) {
     // 같은 실행에서는 브라우저가 대화의 스크롤과 입력 위치를 그대로 유지하도록 채팅을 마운트한 채 둔다.
@@ -933,8 +998,51 @@ function renderWorkspace(html, conversation, analysisViewKey = null) {
       }
     }
     root.firstElementChild.className = next.content.firstElementChild.className;
-    for (const selector of ['.rail', '.topbar', '.analysis-results', '.mobile-nav'])
-      root.querySelector(selector).replaceWith(next.content.querySelector(selector));
+    for (const selector of ['.rail', '.topbar', '.mobile-nav']) {
+      root.querySelector(selector)?.replaceWith(next.content.querySelector(selector));
+    }
+    const curResults = root.querySelector('.analysis-results');
+    const nextResults = next.content.querySelector('.analysis-results');
+    const curHead = curResults?.querySelector(':scope > .analysis-head');
+    const nextHead = nextResults?.querySelector(':scope > .analysis-head');
+    const curCtx = curResults?.querySelector(':scope > .analysis-context');
+    const nextCtx = nextResults?.querySelector(':scope > .analysis-context');
+    const curTabs = curCtx?.querySelector(':scope > .analysis-tabs');
+    const nextTabs = nextCtx?.querySelector(':scope > .analysis-tabs');
+    const curPanel = curResults?.querySelector(':scope > .analysis-tab-panel');
+    const nextPanel = nextResults?.querySelector(':scope > .analysis-tab-panel');
+    if (curHead && nextHead && curCtx && nextCtx && curTabs && nextTabs && curPanel && nextPanel) {
+      if (curHead.innerHTML !== nextHead.innerHTML) curHead.replaceWith(nextHead);
+      const curCond = curCtx.querySelector(':scope > .condition-bar-wrap');
+      const nextCond = nextCtx.querySelector(':scope > .condition-bar-wrap');
+      if (curCond && nextCond) {
+        if (curCond.innerHTML !== nextCond.innerHTML) curCond.replaceWith(nextCond);
+      } else if (nextCond) {
+        curCtx.prepend(nextCond);
+      }
+      // 탭 링크 요소를 제자리에 두어 키보드 포커스와 가로 스크롤 위치를 끊지 않는다.
+      const curLinks = [...curTabs.querySelectorAll('a')];
+      const nextLinks = [...nextTabs.querySelectorAll('a')];
+      if (curLinks.length === nextLinks.length) {
+        curLinks.forEach((link, idx) => {
+          const nextLink = nextLinks[idx];
+          const href = nextLink.getAttribute('href');
+          if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+          if (nextLink.hasAttribute('aria-current')) {
+            link.setAttribute('aria-current', nextLink.getAttribute('aria-current'));
+          } else {
+            link.removeAttribute('aria-current');
+          }
+          if (link.textContent !== nextLink.textContent) link.textContent = nextLink.textContent;
+        });
+      } else {
+        curTabs.replaceWith(nextTabs);
+      }
+      if (curPanel.style.minHeight) nextPanel.style.minHeight = curPanel.style.minHeight;
+      curPanel.replaceWith(nextPanel);
+    } else if (curResults && nextResults) {
+      curResults.replaceWith(nextResults);
+    }
   } else {
     if (renderedConversation && renderedConversation === conversationPanel.getRenderContext())
       conversationPanel.captureScroll();
@@ -955,6 +1063,20 @@ function render() {
   document.body.dataset.workspaceView = route.key;
   const focus = document.activeElement;
   const previousControl = focusedControl(focus);
+  if (
+    pinnedTabScroll &&
+    pinnedTabScroll.version === routeVersion &&
+    pinnedTabScroll.appliedScrollY !== null &&
+    Math.abs(window.scrollY - pinnedTabScroll.appliedScrollY) > 2
+  ) {
+    pinnedTabScroll = null;
+  }
+  const activePin = pinnedTabScroll && pinnedTabScroll.version === routeVersion ? pinnedTabScroll : null;
+  const prevTabBar = root.querySelector('.analysis-context .analysis-tabs');
+  const stableScroll =
+    !activePin && prevTabBar && ['run', 'sample'].includes(route.key)
+      ? { scrollY: window.scrollY, top: prevTabBar.getBoundingClientRect().top }
+      : null;
   const searchFocus =
     ['notice-search', 'commute-origin', 'commute-destination', 'conversation-input', 'chat-home-input', 'chat-message-input', 'lookup-query', 'chat-title-input'].includes(focus?.id)
       ? { id: focus.id, start: focus.selectionStart, end: focus.selectionEnd }
@@ -1027,17 +1149,19 @@ function render() {
     else if (route.section === 'funding' && comparison && !state.runError) body = fundingPage.view();
     const lookup = route.key === 'run' && isReference(route) ? state.conditionLookup : null;
     const canEditConditions = route.section === 'comparison' && Boolean(comparison) && !state.runError;
-    const conditions = analysisConditionBar(state.runError ? null : comparison || lookup?.data, state.run?.input, state.conditionsOpen, lookup, {
+    const conditionData = state.runError
+      ? null
+      : comparison || lookup?.data || (route.key === 'run' ? state.cachedConditions : null);
+    const conditions = analysisConditionBar(conditionData, state.run?.input, lookup, {
       canEdit: canEditConditions, regionChip: route.key === 'run' ? state.runRegionChip : '',
     });
-    const summaryData = state.runError ? null : comparison || lookup?.data || null;
     const input = state.run?.input ?? null;
     const recent = state.analyses.find(a => a.analysisId === route.analysisId && a.runId === route.runId);
     const selection = selectionSummary({
-      data: summaryData, input, recent, selection: state.runError ? null : state.run?.selection,
+      data: conditionData, input, recent, selection: state.runError ? null : state.run?.selection,
     });
     const head = `<div class="analysis-head">${selection}</div>`;
-    body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div>` + body;
+    body = `${head}<div class="analysis-context">${conditions}<nav class="analysis-tabs" aria-label="분석 보기">${tabs}</nav></div><div class="analysis-tab-panel">${body}</div>`;
     conversation = state.runError ? null : conversationPanel.getRenderContext();
     if (conversation) {
       const chat = conversation === renderedConversation ? '' : conversationPanel.view();
@@ -1046,6 +1170,36 @@ function render() {
   }
   const chatScroll = chatView.captureTimeline();
   renderWorkspace(shell(body, route), conversation, currentAnalysisViewKey(route, comparison));
+  if (activePin) {
+    const tabBar = root.querySelector('.analysis-context .analysis-tabs');
+    const panel = root.querySelector('.analysis-tab-panel');
+    if (tabBar && panel) {
+      let targetY = activePin.targetScrollY;
+      ensurePanelScrollFloor(panel, targetY);
+      window.scrollTo({ top: targetY, behavior: 'instant' });
+      const afterTop = tabBar.getBoundingClientRect().top;
+      const delta = afterTop - activePin.beforeTop;
+      if (Math.abs(delta) > 0.5) {
+        targetY = Math.max(0, window.scrollY + delta);
+        ensurePanelScrollFloor(panel, targetY);
+        window.scrollTo({ top: targetY, behavior: 'instant' });
+      }
+      activePin.targetScrollY = targetY;
+      activePin.appliedScrollY = window.scrollY;
+    }
+  } else if (stableScroll) {
+    const panel = root.querySelector('.analysis-tab-panel');
+    if (panel) {
+      if (stableScroll.scrollY <= 0) {
+        panel.style.minHeight = '';
+      } else {
+        ensurePanelScrollFloor(panel, stableScroll.scrollY);
+        if (Math.abs(window.scrollY - stableScroll.scrollY) > 1) {
+          window.scrollTo({ top: stableScroll.scrollY, behavior: 'instant' });
+        }
+      }
+    }
+  }
   trackRunJourney(root);
   document.title =
     (route.section === 'funding' ? '호실별 자금표' : route.section === 'report' ? '분석 보고서' : isReference(route) ? referenceTitles[route.section] : { notices: '오늘의 청약', search: '맞춤 공고 찾기', home: '채팅 홈', chat: '채팅', lookup: '공고 찾기', analyses: '내 분석', reports: '저장 보고서', profile: '청약 프로필', privacy:'내 데이터 관리', run: '분석 결과', sample: '분석 예시' }[
@@ -1055,10 +1209,10 @@ function render() {
     const next = document.getElementById(searchFocus.id);
     next?.focus({ preventScroll: true });
     next?.setSelectionRange(searchFocus.start, searchFocus.end);
-  } else if (resultLinkFocus === location.hash && root.querySelector('.analysis-tabs')) {
-    resultLinkFocus = null;
-    if (focus === document.body || focus?.id === 'main-content' || focus?.closest('.analysis-tabs'))
-      defaultFocus('.analysis-tabs a[aria-current]');
+  } else if (activePin?.focusTab && root.querySelector('.analysis-tabs a[aria-current="page"]')) {
+    const activeTab = root.querySelector('.analysis-tabs a[aria-current="page"]');
+    if (document.activeElement !== activeTab) activeTab.focus({ preventScroll: true });
+    activePin.focusTab = false;
   } else if (previousControl) defaultFocus(previousControl);
   chatView.restoreTimeline(chatScroll);
 }
@@ -1126,9 +1280,14 @@ async function readRun(route, version = routeVersion) {
         const data = await read(api.getResult);
         if (!valid()) return;
         state.comparison = boundComparison(data, route, r.snapshotId);
+        state.cachedConditions = conditionSummaryFrom(state.comparison);
       } catch (error) {
         if (!valid()) return;
-        if (error.code !== 'comparison_source_restricted') throw error;
+        if (error.code === 'comparison_source_restricted') {
+          state.cachedConditions = null;
+        } else {
+          throw error;
+        }
       }
       const price = state.comparison?.noticePrice;
       const roomEntries = [...(price?.confirmedRooms ?? []), ...(price?.heldRooms ?? [])];
@@ -1141,13 +1300,14 @@ async function readRun(route, version = routeVersion) {
     } else if (r.status === 'finished' && isReference(route)) {
       if (!uuid.test(r.snapshotId)) throw new Error('unbound snapshot');
       const title = r.selection?.title || state.analyses.find(a => a.analysisId === r.analysisId)?.title;
-      state.conditionLookup = {};
+      state.conditionLookup = state.cachedConditions ? { data: state.cachedConditions } : {};
       loadReference(route, title || (r.input?.noticeNo ? '공고 ' + r.input.noticeNo : ''), r.snapshotId);
-      if (state.conditionsOpen) void loadReferenceConditions();
+      if (!state.cachedConditions) void loadReferenceConditions();
     } else if (r.status === 'finished') {
       const data = await read(api.getResult);
       if (!valid()) return;
       state.comparison = boundComparison(data, route, r.snapshotId);
+      state.cachedConditions = conditionSummaryFrom(state.comparison);
       if (route.section === 'funding') void loadFunding(route, data.result, r.snapshotId);
       else if (route.section === 'comparison') {
         uploadSupplementPanel.enter({
@@ -1166,13 +1326,19 @@ async function readRun(route, version = routeVersion) {
           reviewFromProfile = null;
         }
       }
-    } else if (['queued', 'running', 'retry_wait'].includes(r.status)) {
-      pollTimer = setTimeout(() => {
-        if (valid()) void readRun(route, version);
-      }, 4000);
+    } else {
+      state.cachedConditions = null;
+      if (['queued', 'running', 'retry_wait'].includes(r.status)) {
+        pollTimer = setTimeout(() => {
+          if (valid()) void readRun(route, version);
+        }, 4000);
+      }
     }
   } catch (error) {
-    if (valid()) state.runError = error;
+    if (valid()) {
+      state.runError = error;
+      state.cachedConditions = null;
+    }
   }
   if (valid()) render();
 }
@@ -1196,11 +1362,13 @@ async function loadReferenceConditions() {
     const response = await api.getResult(route.analysisId, route.runId);
     if (state.conditionLookup !== lookup) return;
     const result = boundComparison(response, route, snapshotId);
-    if (result?.contractVersion !== 'comparison/v1') throw new Error('unsupported result');
-    const { target, conditions, regionDecision, appliedScope } = result;
-    lookup.data = { target, conditions, regionDecision, appliedScope };
+    const summary = conditionSummaryFrom(result);
+    if (!summary) throw new Error('unsupported result');
+    lookup.data = summary;
+    state.cachedConditions = summary;
   } catch (error) {
     if (state.conditionLookup !== lookup) return;
+    if (error?.code === 'comparison_source_restricted') state.cachedConditions = null;
     lookup.error = error;
   }
   lookup.loading = false;
@@ -1285,18 +1453,39 @@ function routeChanged(focus = false) {
     history.replaceState(null, '', analysisBase(route));
     route = readRoute();
   }
-  const focusResultTab = resultLinkFocus === location.hash;
   const version = ++routeVersion;
   const key = route.key === 'run' ? route.analysisId + '/' + route.runId :
     route.key === 'sample' ? 'sample/' + (route.preset ?? route.noticeNo + '/' + route.modelNo) : null;
   const sameAnalysis = key !== null && key === analysisKey;
+  let tabAnchor = null;
+  if (sameAnalysis) {
+    if (pendingTabAnchor && pendingTabAnchor.hash === location.hash) {
+      tabAnchor = pendingTabAnchor;
+    } else {
+      const shouldFocus =
+        Boolean(focus && !isTextEntry(document.activeElement)) ||
+        Boolean(document.activeElement?.closest('.analysis-tabs'));
+      tabAnchor = captureTabAnchor(location.hash, shouldFocus);
+    }
+  }
+  pendingTabAnchor = null;
+  if (tabAnchor) {
+    pinnedTabScroll = {
+      version,
+      beforeTop: tabAnchor.beforeTop,
+      targetScrollY: tabAnchor.targetScrollY,
+      appliedScrollY: null,
+      focusTab: tabAnchor.focusTab,
+    };
+  } else {
+    pinnedTabScroll = null;
+  }
   if (!sameAnalysis) {
     conversationPanel.reset();
     analysisKey = key;
-    state.conditionsOpen = false;
     state.tradeKind = 'sale';
+    state.cachedConditions = null;
   }
-  if (resultLinkFocus !== location.hash) resultLinkFocus = null;
   if (route.key !== 'run' || route.section !== 'comparison' || reviewFromProfile?.proposal.analysisId !== route.analysisId ||
       reviewFromProfile?.proposal.runId !== route.runId) reviewFromProfile = null;
   const draft = route.key === 'profile' && state.session && profileDraft?.owner === state.session.id
@@ -1378,7 +1567,7 @@ function routeChanged(focus = false) {
       return;
     }
   }
-  if (focus && !(focusResultTab && document.activeElement?.matches('.analysis-tabs a[aria-current]'))) {
+  if (focus && !sameAnalysis) {
     const main = document.querySelector('#main-content');
     main?.classList.add('route-focus');
     main?.focus({ preventScroll: true });
@@ -1426,6 +1615,14 @@ root.addEventListener('click', (event) => {
     event.preventDefault();
     pendingComposerFocus = true;
     navigate('#home');
+    return;
+  }
+  const tabLink = event.target.closest('.analysis-tabs a[href]');
+  if (tabLink && root.contains(tabLink) && !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    if (tabLink.hash === location.hash) return;
+    if (!pendingTabAnchor || pendingTabAnchor.hash !== tabLink.hash) {
+      captureTabAnchor(tabLink.hash, true);
+    }
   }
 });
 root.addEventListener('click', (event) => {
@@ -1564,11 +1761,7 @@ root.addEventListener('click', (event) => {
       focusNext();
     }
   } else if (action === 'reload-conditions') void loadReferenceConditions();
-  else if (action === 'toggle-condition-details') {
-    state.conditionsOpen = !state.conditionsOpen;
-    render();
-    defaultFocus('[data-action="toggle-condition-details"]');
-  } else if (action === 'edit-conditions') {
+  else if (action === 'edit-conditions') {
     const route = readRoute();
     const data = route.key === 'sample' ? state.sample : state.comparison;
     if (!data || route.section !== 'comparison' || state.suspended || state.sessionProblem || state.runError) return;
@@ -1593,15 +1786,20 @@ root.addEventListener('click', (event) => {
       ),
     );
 });
-root.addEventListener('toggle', event => {
-  if (!event.target.matches('.condition-bar') || !root.contains(event.target)) return;
-  state.conditionsOpen = event.target.open;
-  if (state.conditionsOpen && state.conditionLookup && !state.conditionLookup.error) void loadReferenceConditions();
-}, true);
-
 root.addEventListener('keydown', event => {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const tabLink = event.target.closest('.analysis-tabs a[href]');
+  if (tabLink && event.key === ' ') {
+    event.preventDefault();
+    if (tabLink.hash !== location.hash) {
+      captureTabAnchor(tabLink.hash, true);
+      navigate(tabLink.hash);
+    } else {
+      tabLink.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const group = event.target.closest('[data-choice-group], .analysis-tabs');
   if (!group) return;
   const items = [...group.querySelectorAll('button:not(:disabled), a[href]')];
@@ -1612,7 +1810,7 @@ root.addEventListener('keydown', event => {
     (at + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
   const item = items[next];
   if (item === event.target) return;
-  if (item.matches('a')) resultLinkFocus = item.hash;
+  if (item.matches('a')) captureTabAnchor(item.hash, true);
   item.focus({ preventScroll: true });
   item.click();
 });
