@@ -54,7 +54,16 @@ _FORBIDDEN_CLAIMS = re.compile(
 
 
 class WebResponseFormatError(ValueError):
-    """완료된 검색과 연결할 수 있는 Responses 결과 형식이 아니다."""
+    """완료된 검색과 연결할 수 있는 Responses 결과 형식이 아니다.
+
+    code는 운영 진단용 고정 코드다(Q-66). 응답 본문·URL·검색어는 담지 않는다.
+    """
+
+    def __init__(self, code='format_error', *, completed=None, incomplete=None):
+        super().__init__(code)
+        self.code = code
+        self.completed = completed
+        self.incomplete = incomplete
 
 
 def _has_controls(value):
@@ -213,15 +222,20 @@ def _passages_from_block(block, sources):
 
 
 def _completed_web_sources(calls):
+    """완료된 하위 호출의 출처만 모은다. 미완료 호출은 건너뛰고 개수만 센다(Q-65)."""
     searches = 0
     sources = set()
     call_ids = set()
     saw_source_metadata = False
-    for _, call in calls:
+    completed = [call for _, call in calls if call.get('status') == 'completed']
+    incomplete = len(calls) - len(completed)
+    if not completed:
+        raise WebResponseFormatError('all_subcalls_incomplete', completed=0, incomplete=incomplete)
+    for call in completed:
         action, call_id = call.get('action'), call.get('id')
-        if (call.get('status') != 'completed' or not isinstance(call_id, str) or not call_id
+        if (not isinstance(call_id, str) or not call_id
                 or call_id in call_ids or not isinstance(action, dict)):
-            raise WebResponseFormatError()
+            raise WebResponseFormatError(completed=len(completed), incomplete=incomplete)
         call_ids.add(call_id)
         action_type = action.get('type')
         if action_type == 'search':
@@ -230,7 +244,7 @@ def _completed_web_sources(calls):
             if items is None:
                 continue
             if not isinstance(items, list):
-                raise WebResponseFormatError()
+                raise WebResponseFormatError(completed=len(completed), incomplete=incomplete)
             saw_source_metadata = True
             for item in items:
                 if isinstance(item, dict) and item.get('type') == 'url':
@@ -243,28 +257,36 @@ def _completed_web_sources(calls):
                 saw_source_metadata = True
                 sources.add(_same_document_key(url))
         else:
-            raise WebResponseFormatError()
-    if not searches or not saw_source_metadata:
-        raise WebResponseFormatError()
-    return sources, searches
+            raise WebResponseFormatError(completed=len(completed), incomplete=incomplete)
+    if not searches:
+        raise WebResponseFormatError('no_completed_search', completed=len(completed), incomplete=incomplete)
+    if not saw_source_metadata:
+        raise WebResponseFormatError(completed=len(completed), incomplete=incomplete)
+    return sources, searches, {'completed': len(completed), 'incomplete': incomplete}
 
 
 def extract_web_result(data):
-    """완료된 웹 조회의 인용 문장과 청구 검색 수를 반환한다."""
-    if not isinstance(data, dict) or data.get('status') != 'completed' or not isinstance(data.get('output'), list):
+    """완료된 웹 조회의 인용 문장, 청구 검색 수, 하위 호출 완료·미완료 개수를 반환한다.
+
+    미완료 하위 호출(원문 열기 실패 등)은 건너뛰고 완료된 호출의 출처에 연결된 인용 문장만 쓴다(Q-65).
+    최상위 응답이 완료가 아니면(출력 한도 등으로 incomplete) 본문이 잘렸을 수 있으므로 계속 닫는다.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get('output'), list):
         raise WebResponseFormatError()
+    if data.get('status') != 'completed':
+        raise WebResponseFormatError('response_incomplete' if data.get('status') == 'incomplete' else 'format_error')
     output = data['output']
     calls = [(index, item) for index, item in enumerate(output)
              if isinstance(item, dict) and item.get('type') == 'web_search_call']
     if not 1 <= len(calls) <= MAX_WEB_TOOL_CALLS:
         raise WebResponseFormatError()
-    sources, searches = _completed_web_sources(calls)
+    sources, searches, subcalls = _completed_web_sources(calls)
     # 집계가 없으면 공식 가이드에서 호출 비용을 명시한 완료 search 항목 수로만 추정한다.
     billing = data.get('web_search')
     if billing is not None:
         requests = billing.get('num_requests') if isinstance(billing, dict) else None
         if type(requests) is not int or requests < 0:
-            raise WebResponseFormatError()
+            raise WebResponseFormatError(**subcalls)
         searches = requests
     passages = {}
     saw_text = False
@@ -275,14 +297,17 @@ def extract_web_result(data):
             continue
         content = item.get('content')
         if not isinstance(content, list):
-            raise WebResponseFormatError()
+            raise WebResponseFormatError(**subcalls)
         for block in content:
             if not isinstance(block, dict) or block.get('type') != 'output_text':
                 continue
             saw_text = True
-            for passage in _passages_from_block(block, sources):
-                passages.setdefault(passage['text'], passage)
+            try:
+                for passage in _passages_from_block(block, sources):
+                    passages.setdefault(passage['text'], passage)
+            except WebResponseFormatError:
+                raise WebResponseFormatError(**subcalls) from None
     if not saw_text:
-        raise WebResponseFormatError()
+        raise WebResponseFormatError(**subcalls)
     ranked = sorted(passages.values(), key=lambda passage: not _official_source(passage['citations'][0]['reference']))
-    return ranked[:MAX_WEB_PASSAGES], searches
+    return ranked[:MAX_WEB_PASSAGES], searches, subcalls

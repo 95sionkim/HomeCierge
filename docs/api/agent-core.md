@@ -19,7 +19,7 @@
 
 ## 분석에 없는 공개 정보를 검색한다
 
-분석 대화에서 법령을 물으면 적용 시점에 맞는 공식 원문을 검색해 인용한다. `agent-core-v4`부터 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 분석·공고문 자료로 답할 수 없는 부분이 남으면 "확인할 수 없습니다"로 끝내지 않고 `externalQuery`로 공개 정보를 찾는다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 검색 지시는 사실 하나마다 한 줄에 200자 이내 문장(최대 4줄)과 마크다운 금지를 요구한다. 인용 문장은 340자(`MAX_WEB_PASSAGE_CHARS`)를 넘으면 버리므로, 2026-12-03 재현에서 여러 사실을 쉼표로 이은 약 350자 한 문장이 버려져 검색은 성공했는데 "공개 출처를 확인하지 못했습니다"로 답한 사례를 막기 위해서다. 웹 응답의 검색·열기 하위 호출 중 하나라도 완료되지 않으면(예: 원문 열기 실패) 형식 오류로 닫아 "외부 검색에 연결하지 못했습니다"로 답한다. 이 실패 코드는 현재 DB에 남지 않는다. 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
+분석 대화에서 법령을 물으면 적용 시점에 맞는 공식 원문을 검색해 인용한다. `agent-core-v4`부터 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 분석·공고문 자료로 답할 수 없는 부분이 남으면 "확인할 수 없습니다"로 끝내지 않고 `externalQuery`로 공개 정보를 찾는다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 검색 지시는 사실 하나마다 한 줄에 200자 이내 문장(최대 4줄)과 마크다운 금지를 요구한다. 인용 문장은 340자(`MAX_WEB_PASSAGE_CHARS`)를 넘으면 버리므로, 2026-12-03 재현에서 여러 사실을 쉼표로 이은 약 350자 한 문장이 버려져 검색은 성공했는데 "공개 출처를 확인하지 못했습니다"로 답한 사례를 막기 위해서다. 웹 응답의 검색·열기 하위 호출 중 일부가 완료되지 않아도(예: 원문 열기 실패) 전체를 닫지 않는다(Q-65, 2026-12-03 사용자 결정). 미완료 하위 호출은 건너뛰고, 완료된 하위 호출이 조회한 출처에 연결된 인용 문장만 쓴다. 미완료 호출에서만 나온 URL이나 출처 목록에 없는 URL을 하나라도 가리키는 문장은 버린다. 완료된 하위 호출이 없으면(`all_subcalls_incomplete`) 또는 완료된 검색(`search`)이 없으면(`no_completed_search`) 지금처럼 형식 오류로 닫아 "외부 검색에 연결하지 못했습니다"로 답하고, 남은 인용 문장이 없으면 "공개 출처를 확인하지 못했습니다"로 답한다. 최상위 응답 `status`가 `completed`가 아니면(`incomplete` 등) 계속 실패로 처리한다. 출력 한도로 끊긴 응답은 최종 메시지와 인용 위치가 잘렸을 수 있고 사용량 기록도 미완료 응답을 거부하기 때문이다(`response_incomplete`). 외부 검색마다 결과 코드와 숫자를 `usage.webDiagnostics`로 작업자 저장 호출에 보내고 `private.analysis_agent_replies.web_diagnostics`에 남긴다(Q-66, 3절). 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 같은 채팅에서 지역만 바꾸면 사용자가 해당 발화를 보낸 시점에 이미 받았던 추천 조건을 이어받는다. 워커는 서버가 저장한 조건과 새 발화를 결합한다. 모델에는 이전 추천 결과가 있었다는 표시만 전달한다.
 
@@ -50,6 +50,32 @@
 
 - `private.agent_settings`: 기능 사용 여부(`enabled`, 기본 `false`)와 모델(`model`, 기본 `gpt-6.2-sol` — 2026-11-26 Q-43으로 `gpt-6.1-sol`에서 변경). 꺼져 있으면 기존 규칙 기반 비교 대화와 완전히 동일하게 동작하며 대기열 행을 만들지 않는다.
 - `private.analysis_agent_replies`: `turn_id`(FK `private.analysis_chat_turns(id) on delete cascade`), 상태(`queued`/`leased`/`answered`/`rejected`/`failed`/`expired`), 임대 정보, 검증된 `answer_text`와 `citations`, 사용량·비용·지연, 검증 결과(`validation_status`, `validation_reasons`)만 저장한다. **프롬프트 원문과 비교 결과 전체는 따로 저장하지 않는다.**
+- 외부 검색 진단(Q-66): [진단 마이그레이션](../../supabase/migrations/20261203130000_agent_web_diagnostics.sql)이 `private.analysis_agent_replies.web_diagnostics`(jsonb)를 더한다. `complete_agent_reply`의 매개변수는 그대로이고 기존 `p_usage`의 선택 키 `webDiagnostics`를 `private.agent_web_diagnostics`로 다시 조립해 저장한다. 남는 값은 `code`(영문 소문자·숫자·밑줄 2~48자)와 범위가 정해진 정수 `elapsedMs`(0~600000)·`completedSubcalls`·`incompleteSubcalls`·`citedPassages`(0~100)·`httpStatus`(100~599)뿐이다. 다른 키·형식이 틀린 값은 버리고 답변 저장은 막지 않는다. 키가 없는 기존 작업자(`e2e1cab`) 호출도 그대로 성공하며 열은 `null`이다. 외부 검색을 하지 않은 턴도 `null`이다. 질문 원문·검색어·응답 본문·URL·키는 받지 않으며 `read_analysis_conversation` 등 사용자 응답에 싣지 않는다. 작업자가 쓰는 코드:
+
+  | 코드 | 뜻 |
+  |---|---|
+  | `ok` | 완료된 하위 호출로 인용 문장을 얻음(미완료 0) |
+  | `partial_incomplete_subcalls` | 일부 하위 호출이 미완료지만 완료 호출의 인용 문장으로 답함 |
+  | `no_citations` | 검색은 완료됐으나 남은 인용 문장 0개(근거 없음) |
+  | `all_subcalls_incomplete` · `no_completed_search` | 완료된 하위 호출 또는 완료된 검색이 없음(검색 실패) |
+  | `response_incomplete` · `format_error` | 최상위 응답 미완료, 응답 형식·JSON 오류 |
+  | `timeout` · `http_429` · `http_5xx` · `http_auth` · `http_4xx` · `network_error` · `error` | 호출 실패(`httpStatus`가 있으면 함께 기록) |
+  | `blocked_query` · `declined_by_user` · `budget_exhausted` | 개인정보로 검색어 차단, 사용자가 검색 거부, 남은 임대 시간 부족으로 검색하지 않음(`elapsedMs` 없음) |
+
+  운영 조회 예시(읽기 전용):
+
+  ```sql
+  select completed_at, status, prompt_version,
+         web_diagnostics->>'code' as web_code,
+         (web_diagnostics->>'incompleteSubcalls')::int as incomplete_subcalls,
+         (web_diagnostics->>'elapsedMs')::int as elapsed_ms,
+         (web_diagnostics->>'httpStatus')::int as http_status
+    from private.analysis_agent_replies
+   where web_diagnostics is not null
+     and completed_at >= now() - interval '1 day'
+   order by completed_at desc
+   limit 50;
+  ```
 - 작업자 RPC(`configure_agent_settings`, `claim_agent_reply`, `read_agent_reply_context`, `complete_agent_reply`, `fail_agent_reply`, `expire_stale_agent_replies`)는 `service_role` 전용이다.
 - `read_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`인 출처의 값만 문맥에 포함하고, 허용되지 않은 출처의 값은 제외한 뒤 `llmSourcePolicy.restrictedSources`에 표시한다. [자료 접근 마이그레이션](../../supabase/migrations/20261203090000_agent_data_access.sql)부터 이전 함수는 `private.read_legal_analysis_agent_reply_context`로 옮기고 공개 함수가 그 결과에 `noticeDocument`를 더한다. `naver_news`와 사용자 업로드(`user_upload`)는 항상 LLM 입력에서 제외한다.
 - 임대가 만료된 행은 소유자 조회(`read_analysis_conversation`) 시 즉시 `expired`로 표시하고, 작업자 정리(`expire_stale_agent_replies`·`claim_agent_reply`)로 `expired` 상태로 확정한다.
@@ -88,8 +114,20 @@ OpenAI의 `output_tokens`에는 `reasoning_tokens`가 이미 포함되므로 중
 
 ## 5. 화면 표시와 CLI 재현
 
-- 비교 대화 화면은 기존처럼 규칙 기반 답변을 즉시 보여준다. `agentReply.status = "answered"`가 도착하면 규칙 기반 답변을 유지한 채 **AI 설명** 배지와 모델 이름을 함께 표시한다.
-- `queued`·`leased` 상태일 때만 `AI 설명 작성 중`을 표시하고 폴링하며, 대기열 행이 없거나(`null`) `rejected`·`failed`·`expired`이면 규칙 기반 답변만 보이고 `작성 중`을 표시하지 않는다(A-58).
+- 비교 대화 화면은 질문마다 답변을 하나만 보인다(Q-68, 2026-12-03). 서버 응답의 규칙 기반 `answer`는 계약(`analysis-conversation/v1`)대로 계속 내려오지만, `agentReply`가 있으면 화면에 표시하지 않는다.
+
+| `agentReply` | 화면 표시 |
+| --- | --- |
+| `queued`·`leased` | `AI 설명 작성 중`만 표시하고 2.5초마다 폴링한다. 규칙 기반 답변은 보이지 않는다 |
+| `answered` | **AI 설명** 배지·모델 이름과 AI 답변 하나만 표시한다 |
+| `rejected` | 답변 대신 상태 안내 한 줄: `AI 답변을 만들지 못했습니다. 질문을 바꿔 다시 시도해 주세요.` |
+| `failed`·`expired` | 답변 대신 상태 안내 한 줄: `AI 답변을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.` |
+| `null`(대기열 행 없음: 에이전트 꺼짐·기능 이전 턴·게스트 예시) | 규칙 기반 답변 하나만 표시한다 |
+
+- 상태 안내는 아바타·이름 없는 회색 한 줄이며 챗봇 답변처럼 보이지 않는다. `작성 중`은 `queued`·`leased`에서만 표시한다(A-58).
+- 조건 변경 확인 카드(`proposal`)는 턴에 저장된 제안 상태로 그리므로 AI 상태와 관계없이 유지되고, 승인·거절·취소 흐름은 바뀌지 않는다.
+- 작성 중이던 답변이 끝나면 화면 낭독용으로 `AI 설명이 도착했습니다.` 또는 `AI 답변을 만들지 못했습니다.`를 한 번 알린다.
+- 작업자가 멈춰 대기열이 `queued`로 남으면 규칙 기반 답변 없이 `작성 중`이 계속 보인다. 대기열 행이 남아 있는 한 화면은 이를 진행 중으로 표시한다.
 
 오프라인 합성 실행 예:
 

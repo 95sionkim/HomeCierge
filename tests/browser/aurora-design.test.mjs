@@ -124,16 +124,19 @@ test('the root opens chat home, with notices available in the menu and no separa
 });
 
 // 사이드바 공통 머리 영역: 접기 버튼이 있는 화면도 '내 분석'과 같은 로고~'새 대화' 간격과 세로 위치를 쓴다.
-for (const width of [1440, 1100]) {
-  test(`sidebar new-chat button keeps one vertical position across screens and reloads at ${width}px`, async () => {
+// 사이드바 너비도 화면마다 같다(12월 3일 결정: '내 분석'을 채팅 홈·청약 프로필에 맞춤). 접으면 68px이다.
+for (const width of [1440, 1100, 761]) {
+  test(`sidebar width and new-chat button stay the same across screens and reloads at ${width}px`, async () => {
     const { context } = await guestContext({ viewport: { width, height: 900 } });
     try {
       const page = await context.newPage();
       const railBox = () => page.evaluate(() => {
         const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const rail = box('.rail');
         const button = box('.rail-new-chat');
         const logo = box('.rail-brand .brand-name');
-        return { top: button.top, left: button.left, width: button.width, height: button.height,
+        return { railLeft: rail.left, railWidth: rail.width,
+          top: button.top, left: button.left, width: button.width, height: button.height,
           gap: logo && logo.height ? button.top - logo.bottom : null };
       });
       await page.goto(origin + '/#home');
@@ -151,23 +154,52 @@ for (const width of [1440, 1100]) {
       }
       const reference = boxes['#analyses'];
       assert.ok(reference.gap >= 20 && reference.gap <= 28, `로고와 새 대화 사이 ${reference.gap}px`);
+      assert.equal(reference.railLeft, 0);
+      assert.equal(reference.railWidth, 240, `'내 분석' 사이드바 너비`);
       for (const hash of ['#home', '#profile']) {
+        assert.equal(boxes[hash].railLeft, reference.railLeft, `${hash} 사이드바 왼쪽`);
+        assert.equal(boxes[hash].railWidth, reference.railWidth, `${hash} 사이드바 너비`);
         assert.equal(boxes[hash].top, reference.top, `${hash} 새 대화 세로 위치`);
         assert.equal(boxes[hash].gap, reference.gap, `${hash} 로고 간격`);
         assert.equal(boxes[hash].left, reference.left, `${hash} 새 대화 왼쪽 정렬`);
+        assert.equal(boxes[hash].width, reference.width, `${hash} 새 대화 너비`);
         assert.equal(boxes[hash].height, reference.height, `${hash} 새 대화 높이`);
       }
-      // 메뉴를 접어도 '새 대화'의 세로 위치는 같다.
+      // 메뉴를 접으면 68px이 되고 '새 대화'의 세로 위치는 같다. 다시 펴면 원래 너비로 돌아온다.
       await page.evaluate(() => { location.hash = '#home'; });
       await page.locator('#chat-home-input').waitFor();
       await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
-      assert.equal((await railBox()).top, reference.top);
+      const compact = await railBox();
+      assert.equal(compact.railWidth, 68, '접힌 사이드바 너비');
+      assert.equal(compact.top, reference.top);
       await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
+      assert.equal((await railBox()).railWidth, reference.railWidth);
     } finally {
       await context.close();
     }
   });
 }
+
+// 모바일 경계(760px)부터는 세 화면 모두 사이드바를 숨기고 본문이 화면 너비를 쓴다.
+test('the sidebar stays hidden on home, profile and analyses at the 760px mobile boundary', async () => {
+  const { context } = await guestContext({ viewport: { width: 760, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(origin + '/#home');
+    await page.locator('#chat-home-input').waitFor();
+    for (const hash of ['#home', '#profile', '#analyses']) {
+      await page.evaluate((value) => { location.hash = value; }, hash);
+      await page.waitForFunction((value) => location.hash === value, hash);
+      await page.locator('.mobile-nav').first().waitFor();
+      assert.equal(await page.locator('.rail').isVisible(), false, `${hash} 사이드바 숨김`);
+      const workLeft = await page.locator('.work').evaluate((el) => el.getBoundingClientRect().left);
+      assert.equal(workLeft, 0, `${hash} 본문 왼쪽`);
+      assert.ok(await noOverflow(page), `${hash} 가로 넘침 없음`);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 for (const width of [1440, 390]) {
   test(`analysis at ${width}px shows selected home, five review tabs, keyboard navigation and accessible questions`, async () => {

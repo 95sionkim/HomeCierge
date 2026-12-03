@@ -1,9 +1,10 @@
 name: Refresh development notice directory
 
 on:
-  # GitHub 스케줄은 기본 브랜치에서 UTC로 실행한다. 00:17 UTC는 09:17 KST다.
+  # GitHub 스케줄은 기본 브랜치에서 UTC로 실행한다. 00:00·08:00 UTC는 09:00·17:00 KST다(Q-69).
+  # GitHub은 정시 부하로 예약 실행을 늦추거나 건너뛸 수 있다. Mac 목록 서비스와 함께 켜지 않는다.
   schedule:
-    - cron: '17 0 * * *'
+    - cron: '0 0,8 * * *'
   workflow_dispatch:
 
 permissions:

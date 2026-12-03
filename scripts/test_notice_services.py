@@ -177,7 +177,7 @@ class NoticeServiceTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.secrets = Path(tmp.name)
         self.directory_state = ops.state_file(self.secrets, 'directory')
-        self.at_deadline = datetime(2026, 11, 22, 0, 17, tzinfo=timezone.utc)
+        self.at_deadline = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)  # 한국 시각 09:00 회차
 
     def add_keys(self):
         for filename, key in [('worker.env', ops.WORKER_KEY), (ops.PROVIDER_KEY + '.env', ops.PROVIDER_KEY)]:
@@ -227,15 +227,121 @@ class NoticeServiceTests(unittest.TestCase):
         self.assertEqual(state['status'], 'idle')
         self.assertEqual(set(state), {'status', 'checkedAt'})
 
-    def test_daily_deadline_uses_korean_date_in_every_timezone(self):
+    def kst(self, day, hour, minute, second=0):
+        return datetime(2026, 11, day, hour, minute, second, tzinfo=ops.KST)
+
+    def test_twice_daily_slot_boundaries_use_korean_time_in_every_timezone(self):
+        # Q-69: 한국 시각 09:00·17:00 두 회차. 직전 회차 경계 1분 전·정각·자정 직전을 확인한다.
+        morning = {'attemptedSlot': '2026-11-22T09:00+09:00'}
+        evening = {'attemptedSlot': '2026-11-22T17:00+09:00'}
+        cases = [
+            ((22, 8, 59, 59), {}, None, False),
+            ((22, 9, 0), {}, '2026-11-22T09:00+09:00', True),
+            ((22, 9, 0), morning, '2026-11-22T09:00+09:00', False),
+            ((22, 16, 59, 59), morning, '2026-11-22T09:00+09:00', False),
+            ((22, 17, 0), morning, '2026-11-22T17:00+09:00', True),
+            ((22, 17, 0), evening, '2026-11-22T17:00+09:00', False),
+            ((22, 23, 59, 59), evening, '2026-11-22T17:00+09:00', False),
+            ((22, 23, 59, 59), morning, '2026-11-22T17:00+09:00', True),
+            ((23, 0, 0), evening, None, False),
+            ((23, 8, 59), evening, None, False),
+            ((23, 9, 0), evening, '2026-11-23T09:00+09:00', True),
+        ]
         for tz in (timezone.utc, ops.KST, timezone(timedelta(hours=-8))):
-            now = self.at_deadline.astimezone(tz)
-            self.assertFalse(ops.refresh_due(now - timedelta(seconds=1), {}))
-            self.assertTrue(ops.refresh_due(now, {}))
-            old = {'attemptedOn': '2026-11-22'}
-            self.assertFalse(ops.refresh_due(now + timedelta(hours=12), old))
-            self.assertFalse(ops.refresh_due(now + timedelta(days=1, seconds=-1), old))
-            self.assertTrue(ops.refresh_due(now + timedelta(days=1), old))
+            for clock_time, state, slot, due in cases:
+                now = self.kst(*clock_time).astimezone(tz)
+                with self.subTest(tz=tz, now=clock_time, state=state):
+                    self.assertEqual(ops.refresh_slot(now), slot)
+                    self.assertIs(ops.refresh_due(now, state), due)
+
+    @mock.patch.object(ops, 'refresh_once', return_value=('published', {'noticeCount': 3, 'publishedAt': 'obs'}))
+    @mock.patch.object(ops, 'verify_worker')
+    def test_each_slot_runs_once_per_day_across_restarts(self, verify, refresh):
+        state = {}
+        ticks = [(22, 8, 59), (22, 9, 0), (22, 9, 0, 30), (22, 12, 0), (22, 16, 59), (22, 17, 0),
+                 (22, 17, 0, 30), (22, 23, 59), (23, 0, 0), (23, 8, 59), (23, 9, 0), (23, 9, 1)]
+        attempted = []
+        for clock_time in ticks:
+            before = refresh.call_count
+            ops.directory_tick(self.directory_state, state, self.kst(*clock_time), {}, mock.sentinel.client)
+            state = ops.read_state(self.directory_state)  # 매 확인 뒤 재시작을 재현한다.
+            if refresh.call_count > before:
+                attempted.append(state['attemptedSlot'])
+        self.assertEqual(attempted, ['2026-11-22T09:00+09:00', '2026-11-22T17:00+09:00', '2026-11-23T09:00+09:00'])
+        self.assertEqual(verify.call_count, 3)
+        # 이전 작업자로 되돌려도 같은 날 다시 실행하지 않도록 날짜 기록을 함께 남긴다.
+        self.assertEqual(state['attemptedOn'], '2026-11-23')
+
+    @mock.patch.object(ops, 'refresh_once', return_value=('published', {'noticeCount': 3, 'publishedAt': 'obs'}))
+    @mock.patch.object(ops, 'verify_worker')
+    def test_late_start_runs_only_the_latest_missed_slot_of_the_day(self, verify, refresh):
+        # 전날 17:00 이후 꺼져 있다가 18:30에 켜지면 오늘 09:00과 17:00을 몰아서 돌리지 않고 17:00 한 번만 실행한다.
+        state = {'attemptedSlot': '2026-11-21T17:00+09:00', 'attemptedOn': '2026-11-21', 'status': 'published'}
+        for clock_time in ((22, 18, 30), (22, 18, 30, 30), (22, 23, 59)):
+            ops.directory_tick(self.directory_state, state, self.kst(*clock_time), {}, mock.sentinel.client)
+            state = ops.read_state(self.directory_state)
+        self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(state['attemptedSlot'], '2026-11-22T17:00+09:00')
+        # 10:00에 켜지면 놓친 09:00 회차를 한 번 실행하고 17:00 회차는 제시각에 실행한다.
+        state = {'attemptedSlot': '2026-11-22T17:00+09:00'}
+        for clock_time in ((23, 10, 0), (23, 16, 59), (23, 17, 0)):
+            ops.directory_tick(self.directory_state, state, self.kst(*clock_time), {}, mock.sentinel.client)
+            state = ops.read_state(self.directory_state)
+        self.assertEqual(refresh.call_count, 3)
+        self.assertEqual(state['attemptedSlot'], '2026-11-23T17:00+09:00')
+        # 전날 놓친 회차는 자정 이후 다음 날 09:00 전까지 따라잡지 않는다.
+        state = {'attemptedSlot': '2026-11-23T09:00+09:00'}
+        ops.directory_tick(self.directory_state, state, self.kst(24, 7, 0), {}, mock.sentinel.client)
+        self.assertEqual(refresh.call_count, 3)
+
+    def test_legacy_date_only_state_counts_as_the_morning_slot(self):
+        today = {'attemptedOn': '2026-11-22', 'status': 'published'}
+        self.assertFalse(ops.refresh_due(self.kst(22, 9, 0), today))
+        self.assertFalse(ops.refresh_due(self.kst(22, 9, 17), today))
+        self.assertFalse(ops.refresh_due(self.kst(22, 16, 59, 59), today))
+        self.assertTrue(ops.refresh_due(self.kst(22, 17, 0), today))
+        self.assertTrue(ops.refresh_due(self.kst(23, 9, 0), today))
+        yesterday = {'attemptedOn': '2026-11-21', 'status': 'published'}
+        self.assertTrue(ops.refresh_due(self.kst(22, 9, 0), yesterday))
+        # 새 회차 기록이 있으면 날짜 기록보다 우선한다.
+        self.assertTrue(ops.refresh_due(self.kst(22, 17, 0),
+                                        {'attemptedOn': '2026-11-22', 'attemptedSlot': '2026-11-22T09:00+09:00'}))
+
+    def test_clock_moving_backwards_does_not_repeat_a_recorded_slot(self):
+        self.assertFalse(ops.refresh_due(self.kst(22, 16, 0), {'attemptedSlot': '2026-11-22T17:00+09:00'}))
+        self.assertFalse(ops.refresh_due(self.kst(22, 23, 0), {'attemptedSlot': '2026-11-23T09:00+09:00'}))
+        self.assertFalse(ops.refresh_due(self.kst(22, 10, 0), {'attemptedOn': '2026-11-23'}))
+
+    @mock.patch.object(ops, 'verify_worker')
+    def test_slot_is_recorded_before_the_live_call_and_not_repeated_after_a_crash(self, verify):
+        seen = []
+
+        def crash(env):
+            seen.append(ops.read_state(self.directory_state))
+            raise KeyboardInterrupt  # 수집 중 프로세스 종료를 재현한다.
+
+        with mock.patch.object(ops, 'refresh_once', side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                ops.directory_tick(self.directory_state, {}, self.kst(22, 17, 0), {}, mock.sentinel.client)
+        self.assertEqual((seen[0]['status'], seen[0]['attemptedSlot']), ('refreshing', '2026-11-22T17:00+09:00'))
+        state = ops.read_state(self.directory_state)
+        self.assertFalse(ops.refresh_due(self.kst(22, 17, 5), state))
+        self.assertFalse(ops.refresh_due(self.kst(22, 23, 59), state))
+        self.assertTrue(ops.refresh_due(self.kst(23, 9, 0), state))
+
+    def test_schedule_summary_names_both_slots_and_the_next_run(self):
+        summary = ops.refresh_schedule(self.kst(22, 8, 0), {})
+        self.assertEqual(summary['refreshSlotsKst'], ['09:00', '17:00'])
+        self.assertEqual(summary['nextRefreshSlot'], '2026-11-22T09:00+09:00')
+        morning = {'attemptedSlot': '2026-11-22T09:00+09:00'}
+        self.assertEqual(ops.refresh_schedule(self.kst(22, 12, 0), morning)['nextRefreshSlot'],
+                         '2026-11-22T17:00+09:00')
+        evening = {'attemptedSlot': '2026-11-22T17:00+09:00'}
+        self.assertEqual(ops.refresh_schedule(self.kst(22, 20, 0), evening)['nextRefreshSlot'],
+                         '2026-11-23T09:00+09:00')
+        # 놓친 회차가 있으면 지금 실행할 회차를 보여 준다.
+        self.assertEqual(ops.refresh_schedule(self.kst(22, 20, 0), morning)['nextRefreshSlot'],
+                         '2026-11-22T17:00+09:00')
 
     @mock.patch.object(ops, 'refresh_once')
     @mock.patch.object(ops, 'verify_worker')
@@ -271,8 +377,12 @@ class NoticeServiceTests(unittest.TestCase):
         env = ops.worker_env(self.secrets)
         run.return_value = mock.Mock(returncode=0, stdout=json.dumps({
             'status': 'published', 'noticeCount': 11, 'observedAt': 'observation', 'notices': ['unused'],
+            'apiAttempts': {'applyhome_apt': 2, 'applyhome_apt_model': 5, 'unexpected': 'text', 'bad': True},
         }).encode())
-        self.assertEqual(ops.refresh_once(env), ('published', {'noticeCount': 11, 'publishedAt': 'observation'}))
+        # 회차별 청약홈 요청 수(재시도 포함)만 남겨 하루 두 번 실행의 호출량을 상태에서 확인한다.
+        self.assertEqual(ops.refresh_once(env), ('published', {
+            'noticeCount': 11, 'publishedAt': 'observation',
+            'lastApiAttempts': {'applyhome_apt': 2, 'applyhome_apt_model': 5}}))
         args, call_env = run.call_args.args[0], run.call_args.kwargs['env']
         self.assertEqual(Path(args[1]).name, 'refresh_notice_index.py')
         self.assertEqual(args[2:], ['--live', '--publish'])
@@ -280,6 +390,8 @@ class NoticeServiceTests(unittest.TestCase):
         self.assertEqual(call_env[ops.PROVIDER_KEY], env[ops.PROVIDER_KEY])
         run.return_value = mock.Mock(returncode=2, stdout=b'{"status":"publication_unconfirmed"}')
         self.assertEqual(ops.refresh_once(env), ('publication_unconfirmed', {}))
+        run.return_value = mock.Mock(returncode=2, stdout=b'{"status":"kept_previous","apiAttempts":{"applyhome_remainder":3}}')
+        self.assertEqual(ops.refresh_once(env), ('kept_previous', {'lastApiAttempts': {'applyhome_remainder': 3}}))
 
     def test_worker_waits_with_no_remote_calls_until_both_keys_exist(self):
         for name in ('waiting_for_worker_key', 'waiting_for_provider_key'):
@@ -615,6 +727,10 @@ class NoticeServiceTests(unittest.TestCase):
         prod_lines = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([line['label'] for line in prod_lines], list(prod_labels.values()))
         self.assertTrue(all(line['environment'] == 'production' for line in prod_lines))
+        directory_status = next(line for line in prod_lines if line['service'] == 'directory')
+        self.assertEqual(directory_status['refreshSlotsKst'], ['09:00', '17:00'])
+        self.assertIn('nextRefreshSlot', directory_status)
+        self.assertFalse(any('refreshSlotsKst' in line for line in prod_lines if line['service'] != 'directory'))
         worker_status = next(line for line in prod_lines if line['service'] == 'worker')
         self.assertEqual(worker_status['status'], 'waiting_for_worker_key')
         self.assertNotIn('lastJobStatus', worker_status)
