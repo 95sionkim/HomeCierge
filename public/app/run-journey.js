@@ -33,32 +33,60 @@ export function trackRunJourney(root) {
   cancelAnimationFrame(frame);
   observedScene = scene;
   if (!scene) return;
-  const information = scene.closest('.journey-content').querySelector('.journey-run-info');
-  information.addEventListener('toggle', () => {
-    if (information.isConnected) detailsOpen = information.open;
-  });
-  if (reducedMotion.matches) return;
-  const traveler = scene.querySelector('.journey-traveler');
   const content = scene.closest('.journey-content');
+  const information = content.querySelector('.journey-run-info');
+  if (!information.dataset.journeyToggleBound) {
+    information.dataset.journeyToggleBound = '1';
+    information.addEventListener('toggle', () => {
+      if (information.isConnected) detailsOpen = information.open;
+    });
+  }
+  const traveler = scene.querySelector('.journey-traveler');
   const marks = [...scene.querySelectorAll('.journey-footprint')].map(mark => {
     const matrix = mark.transform.baseVal.consolidate().matrix;
     return { mark, x: matrix.e, edge: matrix.e + 10 * Math.hypot(matrix.a, matrix.b) };
   });
-  function update() {
-    if (!scene.isConnected || reducedMotion.matches) return;
-    const travel = traveler.getAnimations().find(animation => animation.animationName === 'journey-walk');
-    const progress = travel?.effect.getComputedTiming().progress;
+  function syncFootprints(reduced) {
+    if (!scene.clientWidth) return false;
     const start = (parseFloat(getComputedStyle(content).getPropertyValue('--journey-start')) || 12) * 10;
-    const reached = parseFloat(getComputedStyle(traveler).left) / scene.clientWidth * 1000;
-    for (const { mark, x, edge } of marks) mark.classList.toggle('is-passed', progress != null && progress < .96 && x >= start && edge + 8 < reached);
+    const left = parseFloat(getComputedStyle(traveler).left);
+    if (!Number.isFinite(left)) return false;
+    const reached = left / scene.clientWidth * 1000;
+    let active = reduced;
+    if (!reduced) {
+      const travel = traveler.getAnimations().find(animation => animation.animationName === 'journey-walk');
+      const progress = travel?.effect?.getComputedTiming().progress;
+      active = progress != null && progress < .96;
+    }
+    for (const { mark, x, edge } of marks) {
+      mark.classList.toggle('is-passed', active && x >= start && edge + 8 < reached);
+    }
+    return true;
+  }
+  if (reducedMotion.matches) {
+    if (!syncFootprints(true)) {
+      for (const { mark } of marks) mark.classList.remove('is-passed');
+    }
+    return;
+  }
+  function update() {
+    if (!scene.isConnected) return;
+    // 모션 감소로 바뀌면 정지 위치 기준으로 한 번 맞추고 반복을 멈춘다(change 이벤트가 늦거나 없어도 남은 발자국을 정리).
+    if (reducedMotion.matches) {
+      syncFootprints(true);
+      return;
+    }
+    syncFootprints(false);
     frame = requestAnimationFrame(update);
   }
   update();
 }
 
+// 모션 설정이 바뀐 직후에는 이전 애니메이션 위치가 남아 있을 수 있어 다음 프레임의 계산된 위치로 다시 맞춘다.
 reducedMotion.addEventListener('change', () => {
   observedScene = null;
-  trackRunJourney(document);
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => trackRunJourney(document));
 });
 
 export function runJourney(run, title, caption, region, originLink) {
@@ -71,7 +99,7 @@ export function runJourney(run, title, caption, region, originLink) {
   const ending = property.trim().slice(-1);
   const particle = /[가-힣]/u.test(ending) ? (ending.charCodeAt(0) - 0xac00) % 28 ? '을' : '를' : ' 공고를';
   const elapsed = (performance.now() - startedAt) / 1000;
-  const task = { queued: '분석 접수 대기', running: '공고·주택형 및 공식 출처 확인', retry_wait: '다시 시도 대기' }[run.status];
+  const task = { queued: '분석 접수 대기', running: '공고·주택형 및 공식 출처 확인', retry_wait: '다시 시도 대기' }[run.status] ?? '실행 상태 확인 중';
   return `<section class="journey-page" data-run-status="${esc(run.status)}" aria-labelledby="journey-title">
   <div class="journey-content" data-frame="auto" style="--walk-delay:-${elapsed.toFixed(2)}s"><div aria-hidden="true" class="journey-aurora"><span class="aurora-veil aurora-blue"></span><span class="aurora-veil aurora-lilac"></span><span class="aurora-veil aurora-mint"></span></div>
     <div aria-hidden="true" class="journey-scene" >
@@ -84,10 +112,9 @@ export function runJourney(run, title, caption, region, originLink) {
 <span aria-hidden="true" class="journey-star star-one">✧</span><span aria-hidden="true" class="journey-star star-two">✧</span>
 </div>
     <div class="journey-copy"><h1 id="journey-title"><span class="journey-property">${esc(property)}</span>${particle}<br>꼼꼼하게 분석 중이에요.</h1>
-      <p class="journey-current-task" role="status"><span class="journey-status-dot" aria-hidden="true"></span><span id="journey-status">${esc(task)}</span></p></div>
+      <p class="journey-current-task"><span class="journey-status-dot" aria-hidden="true"></span><span id="journey-status" role="status" aria-live="polite" aria-atomic="true">${esc(task)}</span></p></div>
     <div class="journey-actions"><button class="journey-cancel" type="button" data-action="cancel">분석 취소</button>${originLink}</div>
     <details class="journey-run-info"${detailsOpen ? ' open' : ''}><summary>분석 정보 ${icon('chevron-down')}</summary><p>${esc(caption)}</p>${region || ''}
-      <dl><div><dt>접수일</dt><dd>${esc(dateText(todayKst(run.submittedAt)))}</dd></div><div><dt>공고 번호</dt><dd>${esc(run.input?.noticeNo ?? '—')}</dd></div><div><dt>모델 번호</dt><dd>${esc(run.input?.modelNo ?? run.selection?.modelNo ?? '—')}</dd></div></dl>
-      <button class="text-button" type="button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></details>
+      <dl><div><dt>접수일</dt><dd>${esc(dateText(todayKst(run.submittedAt)))}</dd></div><div><dt>공고 번호</dt><dd>${esc(run.input?.noticeNo ?? '—')}</dd></div><div><dt>모델 번호</dt><dd>${esc(run.input?.modelNo ?? run.selection?.modelNo ?? '—')}</dd></div></dl></details>
   </div></section>`;
 }

@@ -437,11 +437,10 @@ for (const width of [1440, 390]) {
       await page.locator('[data-run-status="queued"]').waitFor();
       await page.getByRole('link', { name: '이전 결과와 대화 보기' }).waitFor();
 
-      // 실행 정보를 펼치면 새로고침과 공고·모델 근거를 다룰 수 있다.
+      // 실행 정보를 펼쳐도 상태 새로고침 버튼은 없으며, 자동 상태 확인으로 queued -> running -> finished가 이어진다.
       await page.locator('.journey-run-info summary').click();
-      await page.getByRole('button', { name: '상태 새로고침' }).click();
+      assert.equal(await page.getByRole('button', { name: '상태 새로고침' }).count(), 0);
       await page.locator('[data-run-status="running"]').waitFor();
-      await page.getByRole('button', { name: '상태 새로고침' }).click();
       await page.locator('[data-run-status="finished"]').waitFor();
 
       // 새 실행은 자체 실행별 대화 기록을 표시한다.
