@@ -351,6 +351,35 @@ for (const width of [1440, 390]) {
           },
         });
       }
+      if (p === `/api/v1/analyses/${aid}/runs/${nextRunId}/evidence`) {
+        return route.fulfill({
+          json: {
+            contractVersion: 'comparison-evidence-detail/v1',
+            analysisId: aid,
+            runId: nextRunId,
+            snapshotId: snap2,
+            dataOrigin: 'collected',
+            noticeLink: null,
+            documents: [{
+              id: `upload:${enqueuedPayload.uploadId}`,
+              version: `sha256:${fakeHash}`,
+              versionShort: `sha256:${fakeHash.slice(0, 12)}…`,
+              source: 'upload',
+              originCheck: 'confirmed',
+              status: 'accepted',
+              reasons: [],
+              houseManageNo: '9900000001',
+              noticeNo: '9900000042',
+              edition: '2026-10-05',
+              officialUrl: null,
+              uploadId: enqueuedPayload.uploadId,
+              uploadContentPath: `/api/v1/analyses/${aid}/uploads/${enqueuedPayload.uploadId}/content`,
+              uploadStatus: 'registered',
+            }],
+            tradeObservations: [],
+          },
+        });
+      }
       if (p === `/api/v1/analyses/${aid}/runs/${nextRunId}/upload-supplement`) {
         return route.fulfill({
           json: {
@@ -467,11 +496,23 @@ for (const width of [1440, 390]) {
     assert.equal(calls.storage[0].bucket, 'analysis-uploads');
     assert.deepEqual(calls.storage[0].options, { contentType: 'application/pdf', cacheControl: '0', upsert: false });
 
-    // 값별 근거에 '사용자 업로드 · 파일 ID · 판본 해시 · 쪽'이 표시된다.
-    const evidenceDetails = page.locator('.result-evidence details.evidence-disclosure');
-    await evidenceDetails.locator('summary').click();
-    const evText = await evidenceDetails.innerText();
-    assert.match(evText, new RegExp(`사용자 업로드 · ${enqueuedPayload.uploadId} · sha256:${fakeHash} · 1쪽`));
+    // 업로드 반영 안내 카드와 공고 원문 O-5 시트에서 업로드 출처·파일 ID·판본 해시·쪽수를 확인한다.
+    assert.equal(await page.locator('.result-evidence').count(), 0);
+    const verifiedText = await page.locator('.upload-supp-panel.is-verified').innerText();
+    assert.match(verifiedText, /사용자 업로드/);
+    assert.match(verifiedText, new RegExp(enqueuedPayload.uploadId));
+    assert.match(verifiedText, new RegExp(`sha256:${fakeHash}`));
+    await page.locator('.price-panel .price-source-button').click();
+    const sheet = page.locator('#evidence-sheet[open]');
+    await sheet.locator('#sheet-title').getByText('원문 근거 · 공고 가격').waitFor();
+    await sheet.getByText('본인 업로드 문서', { exact: true }).waitFor();
+    await sheet.getByText(`upload:${enqueuedPayload.uploadId}`, { exact: true }).waitFor();
+    await sheet.getByText('2쪽, 3쪽', { exact: true }).waitFor();
+    await sheet.locator('.ev-full-hash summary').click();
+    await sheet.locator('.ev-full-hash').getByText(`sha256:${fakeHash}`, { exact: true }).waitFor();
+    await sheet.locator('[data-evidence-item="target:supplyArea"]').click();
+    await sheet.getByText('1쪽', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
 
     const overflowAfter = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert.equal(overflowAfter, false, `horizontal overflow after upload at ${width}px`);

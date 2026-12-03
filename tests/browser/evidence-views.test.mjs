@@ -219,13 +219,18 @@ for (const viewport of viewports) {
       assert.ok(chevronRect.left > labelRect.right + 16, '꺾쇠가 문구 바로 옆에 붙어 있다');
       assert.ok(buttonRect.right - chevronRect.right <= 8.5, `꺾쇠가 버튼 오른쪽 끝에 있지 않다: ${buttonRect.right - chevronRect.right}`);
 
-      // 거래 통계 표 펼침(팀 B 영역)의 기본 동작 유지 확인
+      // 거래 통계 표: 단지명 옆 상세 버튼 없이 행마다 실거래 근거 펼침
       const stats = page.getByRole('region', { name: '아파트 매매 단지별 통계' });
       assert.equal(await stats.locator('.notice-price-row').count(), 0);
-      await stats.locator('.market-row-toggle summary').first().click();
-      const visibleTrades = stats.locator('.market-trade-detail:visible');
+      assert.equal(await stats.locator('button[data-open-complex]').count(), 0);
+      const evidenceToggle = stats.locator('button.trade-evidence-toggle').first();
+      await evidenceToggle.click();
+      assert.equal(await evidenceToggle.getAttribute('aria-expanded'), 'true');
+      const visibleTrades = stats.locator('.trade-evidence-row:not([hidden]) .trade-transactions-table');
+      assert.deepEqual(await visibleTrades.locator('thead th').allTextContents(), ['계약일', '층', '금액']);
       await visibleTrades.getByText('2026.10.20', { exact: true }).waitFor();
-      await stats.locator('.market-row-toggle summary').first().click();
+      await evidenceToggle.click();
+      assert.equal(await evidenceToggle.getAttribute('aria-expanded'), 'false');
 
       // O-4: 비교 단지 카드에서 단지 상세 우측 팝업 열기
       await cardTrigger.click();
@@ -299,22 +304,24 @@ for (const viewport of viewports) {
       assert.equal(await sheet.evaluate((el) => el.open), false);
       assert.equal(await cardTrigger.evaluate((el) => el === document.activeElement), true);
 
-      // 공고 가격의 단일 원문 진입을 제공하면서 행별 근거를 유지한다.
-      await page.getByRole('button', { name: '공고 원문', exact: true }).click();
-      await sheet.locator('#sheet-title').getByText('원문 근거 · 공고 가격').waitFor();
-      await page.keyboard.press('Escape');
-      // O-5: 분양가 SourceChip 클릭 -> 문서·판본·쪽·점검 상태 + 항목 전환(공급면적)
+      // 공고 가격의 단일 원문 버튼으로 O-5 시트를 열고 시트 안에서 분양가·필수 옵션·공급면적 근거를 전환한다.
+      assert.equal(await page.locator('.result-evidence').count(), 0);
       await page.locator('[data-price-expand]').first().click();
-      const saleChip = page.locator('button[data-open-evidence="room:0:salePrice"]');
-      await saleChip.click();
-      await sheet.locator('#sheet-title').getByText('원문 근거 · 101동 101호 분양가').waitFor();
+      assert.equal(await page.locator('.price-panel .notice-price-detail button[data-open-evidence], .price-panel .notice-price-detail .evidence-disclosure').count(), 0);
+      await page.locator('.price-panel .price-source-button').click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 공고 가격').waitFor();
       assert.equal(await sheet.getAttribute('data-sheet'), 'evidence');
+      await sheet.locator('[data-evidence-item="room:0:salePrice"]').click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 101동 101호 분양가').waitFor();
       await sheet.getByText('synthetic-notice-pdf', { exact: true }).waitFor();
       await sheet.getByText('synthetic-v1', { exact: true }).waitFor();
       await sheet.getByText('7쪽', { exact: true }).waitFor();
       await sheet.locator('.ev-doc-card').getByText('자동 점검 통과 · 같은 회차', { exact: true }).waitFor();
       await sheet.getByText('합성 예시 문서', { exact: true }).waitFor();
       assert.equal(await sheet.locator('a[target="_blank"]').count(), 0);
+      await sheet.locator('[data-evidence-item="room:0:requiredOptions"]').click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 101동 101호 필수 옵션').waitFor();
+      await sheet.getByText('8쪽', { exact: true }).waitFor();
       await sheet.locator('[data-evidence-item="target:supplyArea"]').click();
       await sheet.locator('#sheet-title').getByText('원문 근거 · 대상 주택형 공급면적').waitFor();
       await sheet.getByText('4쪽', { exact: true }).waitFor();
@@ -759,9 +766,11 @@ test('authenticated run loads /evidence for official links, authenticated own up
     await page.goto(`${origin}/#run/${aid}/${ridOk}`);
     await page.locator('.scope-panel').waitFor();
 
-    // 1) 공식 PDF 근거 칩 -> 단축 해시, 전체 해시 펼침, 공식 ApplyHome 출처 링크(재호스팅 없음), 반려 문서 기록 확인
-    await page.locator('button[data-open-evidence="target:supplyArea"]').click();
+    // 1) 공고 가격의 단일 원문 버튼으로 O-5 시트를 열고 공급면적 항목에서 공식 PDF 링크·단축/전체 해시·반려 문서를 확인한다.
+    assert.equal(await page.locator('.result-evidence').count(), 0);
+    await page.locator('.price-panel .price-source-button').click();
     const sheet = page.locator('#evidence-sheet');
+    await sheet.locator('[data-evidence-item="target:supplyArea"]').click();
     await sheet.getByText('sha256:97987f527a96…', { exact: true }).waitFor();
     const officialLink = sheet.locator('a', { hasText: '공식 출처에서 PDF 열기' });
     assert.equal(
@@ -791,7 +800,7 @@ test('authenticated run loads /evidence for official links, authenticated own up
     // 4) 출처 제한(403 comparison_source_restricted) -> 에러 배너로 분명히 표시
     await page.goto(`${origin}/#run/${aid}/${ridRestricted}`);
     await page.locator('.scope-panel').waitFor();
-    await page.locator('button[data-open-evidence="target:supplyArea"]').click();
+    await page.locator('.price-panel .price-source-button').click();
     await sheet.locator('.sheet-error-banner').getByText('출처의 표시 권한을 확인 중입니다').waitFor();
   } finally {
     await ctx.close();

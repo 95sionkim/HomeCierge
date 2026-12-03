@@ -38,29 +38,23 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
         buildings: JSON.parse(row.dataset.buildings),
         total: BigInt(row.dataset.total),
       }));
+      const controls = this.querySelector('.notice-price-controls');
       const sort = this.querySelector('[data-price-sort]');
-      const filter = this.querySelector('[data-price-filter]');
+      // 동 필터는 선택박스 대신 칩 버튼이다. data-price-filter 값이 ''이면 전체.
+      const filters = [...this.querySelectorAll('button[data-price-filter]')];
+      const hasFilter = filters.length > 0;
       const pagination = this.querySelector('[data-price-pagination]');
       const previous = this.querySelector('[data-price-page="previous"]');
       const next = this.querySelector('[data-price-page="next"]');
+      const pageNumber = this.querySelector('[data-price-page-number]');
       const status = this.querySelector('[data-price-page-status]');
       const summary = this.querySelector('[data-price-summary]');
       const originalSummary = summary.textContent;
       const previousView = this.initialView && typeof this.initialView === 'object' ? this.initialView : null;
       const requestedBuilding = typeof previousView?.building === 'string' ? previousView.building : '';
-      let filterInvalidated = false;
-      if (filter) {
-        const hasBuilding = [...filter.options].some(option => option.value === requestedBuilding);
-        if (hasBuilding) {
-          filter.value = requestedBuilding;
-        } else {
-          filter.value = '';
-          if (filter.selectedIndex < 0 && filter.options.length > 0) filter.selectedIndex = 0;
-          filterInvalidated = requestedBuilding !== '';
-        }
-      } else if (requestedBuilding !== '') {
-        filterInvalidated = true;
-      }
+      const hasBuilding = filters.some(button => button.dataset.priceFilter === requestedBuilding);
+      let building = hasBuilding ? requestedBuilding : '';
+      const filterInvalidated = !hasBuilding && requestedBuilding !== '';
 
       const previousSize = normalizePageSize(previousView?.size);
       const measuredSize = pageSizeForWidth(this.getBoundingClientRect().width);
@@ -81,7 +75,7 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
         page,
         descending,
         size,
-        building: filter?.value ?? '',
+        building,
         expandedRoom: expanded?.roomKey || null,
       });
 
@@ -93,7 +87,7 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
       }
 
       function render() {
-        const building = filter?.value || '';
+        for (const button of filters) button.setAttribute('aria-pressed', String(button.dataset.priceFilter === building));
         const filtered = rows.filter(item => !building || item.buildings.includes(building));
         const pages = Math.ceil(filtered.length / size);
         page = Math.min(normalizePage(page), Math.max(0, pages - 1));
@@ -110,7 +104,9 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
         pagination.hidden = pages < 2;
         previous.disabled = page === 0;
         next.disabled = page >= pages - 1;
+        if (pageNumber) pageNumber.textContent = pages > 0 ? `${page + 1} / ${pages}` : '';
         sort.hidden = filtered.length < 2;
+        if (controls) controls.hidden = !hasFilter && sort.hidden;
         sort.setAttribute('aria-pressed', String(descending));
         sort.textContent = descending ? '합계 높은 순' : '합계 낮은 순';
         status.textContent = filtered.length
@@ -129,7 +125,12 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
       this.addEventListener('click', event => {
         const button = event.target.closest('button');
         if (!button || !this.contains(button)) return;
-        if (button.hasAttribute('data-price-sort')) {
+        if (button.hasAttribute('data-price-filter')) {
+          building = button.dataset.priceFilter;
+          expanded = null;
+          page = 0;
+          render();
+        } else if (button.hasAttribute('data-price-sort')) {
           descending = !descending;
           expanded = null;
           page = 0;
@@ -143,11 +144,6 @@ if (globalThis.customElements && !customElements.get('hc-notice-prices')) {
           expanded = expanded === item ? null : item;
           showExpanded();
         }
-      });
-      filter?.addEventListener('change', () => {
-        expanded = null;
-        page = 0;
-        render();
       });
       this.observer = new ResizeObserver(([entry]) => {
         const nextSize = pageSizeForWidth(entry?.contentRect?.width);

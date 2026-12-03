@@ -566,29 +566,6 @@ button.hc-src:hover .hc-src-detail {
   color: var(--primary-foreground);
 }
 
-/* ---------- 비교표 단지 상세 트리거 ---------- */
-.complex-row-trigger {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  text-align: left;
-  font-weight: 650;
-  color: var(--foreground);
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 6px;
-}
-.complex-row-trigger:hover {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-.complex-row-hint {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-}
-
 /* ---------- O-4 & O-5 오버레이 시트 ---------- */
 dialog.hc-sheet-dialog {
   --price-notice: var(--primary);
