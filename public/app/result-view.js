@@ -86,7 +86,7 @@ function scopeLabel(data) {
   };
 }
 
-export function analysisConditionBar(data, input, open, lookup = null, { canEdit = false, regionChip = '' } = {}) {
+export function analysisConditionBar(data, input, lookup = null, { canEdit = false, regionChip = '' } = {}) {
   const target = data?.target;
   const notice = target?.noticeNo || input?.noticeNo;
   const model = target?.houseType || (input?.modelNo ? '모델 ' + input.modelNo : '주택형 미확인');
@@ -96,52 +96,38 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
   const criterion = comparisonAreaCriterion(data);
   const isAreaClass = criterion.basis === 'exclusive_area_class';
   const areaBase = target?.supplyArea?.status === 'confirmed' ? supplyLabel(target.supplyArea.m2) : '면적 미확인';
-  const exclusive = houseTypeArea(target?.houseType, { exclusiveM2: target?.exclusiveAreaM2, areaClass: target?.areaClass });
   const tol = !isAreaClass && c?.area?.tolerancePercent != null ? '±' + c.area.tolerancePercent + '%' : null;
   const areaSummary = isAreaClass
-    ? criterion.full
+    ? criterion.short
     : areaBase !== '면적 미확인' && tol
       ? `${areaBase} (${tol})`
       : areaBase;
-  const kinds = (c?.tradeKinds ?? []).map(k => tradeNames[k]).filter(Boolean).join(' · ');
-  const manualCount = (data?.comparables ?? []).filter(item => item?.selectionReason === 'manual_replacement').length;
   const cell = (label, value, cls = '') => `<span class="condition-item ${cls}"><small>${label}</small><strong>${esc(value)}</strong></span>`;
   if (!data) {
-    const known = notice ? cell('공고 번호', notice) + cell('주택형', model) :
-      cell('분석 입력', input?.kind === 'synthetic' ? '합성 분석' : '저장된 수집본');
-    const note = lookup?.error ? errorText(lookup.error) : lookup?.loading ? '분석 조건을 불러오고 있습니다.' :
-      lookup ? '펼치면 이 결과에 적용한 비교 조건을 조회합니다.' : '현재 확인할 수 있는 비교 조건이 없습니다.';
-    return `<details class="condition-bar"${open ? ' open' : ''}><summary id="analysis-conditions">
-      <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${regionChip}${known}${icon('chevron-down', 'condition-chevron')}</summary>
-      <div class="condition-message" role="status">${esc(note)}${lookup?.error && lookup.error.code !== 'comparison_source_restricted' ? '<button type="button" class="text-button" data-action="reload-conditions">조건 다시 조회</button>' : ''}</div></details>`;
+    const known = notice
+      ? cell('공고 번호', notice, 'condition-notice') + cell('주택형', model, 'condition-model')
+      : cell('분석 입력', input?.kind === 'synthetic' ? '합성 분석' : '저장된 수집본');
+    const note = lookup?.error
+      ? errorText(lookup.error)
+      : lookup?.loading
+        ? '분석 조건을 불러오고 있습니다.'
+        : '현재 확인할 수 있는 비교 조건이 없습니다.';
+    const reload = lookup?.error && lookup.error.code !== 'comparison_source_restricted'
+      ? '<button type="button" class="text-button" data-action="reload-conditions">조건 다시 조회</button>'
+      : '';
+    return `<div class="condition-bar-wrap"><section class="condition-bar" aria-label="분석 조건">
+      <div class="condition-head"><span class="condition-key">분석 조건</span>${regionChip}</div>
+      <div class="condition-overview" id="analysis-conditions">${known}</div>
+      <div class="condition-message" role="status">${esc(note)}${reload}</div>
+    </section></div>`;
   }
-  const detailRows = isAreaClass
-    ? [
-        ['공고 번호', notice || '미확인'],
-        ['주택형', model],
-        ['주거전용면적', exclusive.primary],
-        ['비교 기준', criterion.full],
-        ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')],
-        ['계약 기간', period],
-        ['공급면적 (부가 정보)', areaBase],
-        ['거래 유형', kinds || '미확인'],
-        ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '직선거리순 자동 선정'],
-      ]
-    : [
-        ['공고 번호', notice || '미확인'],
-        ['주택형', model],
-        ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')],
-        ['계약 기간', period],
-        ['공급면적', areaBase],
-        ['면적 허용 범위', tol || '미확인'],
-        ['거래 유형', kinds || '미확인'],
-        ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '자동 선정'],
-      ];
-  const edit = canEdit ? `<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button>` : '';
+  // 조건 변경이 없는 탭에도 같은 크기의 보이지 않는 자리를 두어 탭 사이에서 조건 바 높이와 줄바꿈이 같게 한다.
+  const edit = canEdit
+    ? `<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button>`
+    : `<span class="action secondary compact condition-edit-btn condition-edit-placeholder" aria-hidden="true">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></span>`;
   return `<div class="condition-bar-wrap"><section class="condition-bar" aria-label="분석 조건">
-    <div class="condition-head"><button type="button" class="condition-key" data-action="toggle-condition-details" aria-controls="condition-details" aria-expanded="${open}">분석 조건</button>${regionChip}${edit}</div>
+    <div class="condition-head"><span class="condition-key">분석 조건</span>${regionChip}${edit}</div>
     <div class="condition-overview" id="analysis-conditions">${cell('공고 번호', notice || '미확인', 'condition-notice')}${cell('주택형', model, 'condition-model')}${cell('비교 범위', scope.name + (scope.expanded ? ' · 확대' : scope.pending ? ' · 판정 보류' : ''), 'condition-scope')}${cell('계약 기간', period, 'condition-period')}${cell(isAreaClass ? '비교 기준' : '공급면적', areaSummary, 'condition-area')}</div>
-    <dl id="condition-details" class="condition-detail"${open ? '' : ' hidden'}>${detailRows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
     </section></div>`;
 }
 

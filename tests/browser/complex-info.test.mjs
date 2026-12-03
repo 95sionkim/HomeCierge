@@ -425,12 +425,17 @@ for (const width of [1440, 390]) {
     const { ctx, page } = await openRun(width, 'blank', evidenceDetail(), comparison);
     try {
       const table = page.getByRole('region', { name: '아파트 매매 단지별 통계' });
-      for (const { name, text } of cases) {
+      for (const [index, { name, text }] of cases.entries()) {
+        // 비교 단지 카드와 단지 상세 팝업은 거리값만 보이고 산정 기준 문구는 거래 통계 표에서 확인한다(2026-12 시안).
+        const meters = ['400m', '800m', '1.20km'][index];
         const card = page.locator('.scope-candidate-card').filter({ hasText: name });
-        await card.getByText(text, { exact: true }).waitFor();
+        await card.getByText(meters, { exact: true }).waitFor();
+        assert.equal(await card.getByText(/직선거리/).count(), 0);
         await table.getByRole('row').filter({ hasText: name }).getByText(text, { exact: false }).waitFor();
         await card.getByRole('button', { name: /단지 상세/ }).click();
-        await page.getByRole('dialog').getByText(text, { exact: true }).waitFor();
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('.complex-criteria').getByText(meters, { exact: true }).waitFor();
+        assert.equal(await dialog.getByText(/직선거리/).count(), 0);
         await page.keyboard.press('Escape');
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

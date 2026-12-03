@@ -5,10 +5,9 @@ import {
   esc,
   icon,
   reasonText,
-  supplyAreaRefLabel,
   supplyLabel,
 } from './display.js';
-import { distanceBasisLabel, tradeRange } from './comparison-values.js';
+import { tradeRange } from './comparison-values.js';
 
 const tradeNames = { sale: '아파트 매매', presale_right: '분양권', occupancy_right: '입주권' };
 const regionKindLabels = {
@@ -196,6 +195,161 @@ export function scopeInfo(data) {
   };
 }
 
+let scopeHelpListenersBound = false;
+
+function positionScopeTooltip(tip) {
+  tip.style.left = '0px';
+  tip.style.top = 'calc(100% + 8px)';
+  const box = tip.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (vw > 0) {
+    const shiftX = Math.max(16 - box.left, Math.min(0, vw - 16 - box.right));
+    tip.style.left = `${shiftX}px`;
+  }
+  if (vh > 0 && box.bottom > vh - 16) {
+    tip.style.top = `${-(tip.offsetHeight + 8)}px`;
+  }
+}
+
+function setScopeHelpOpen(help, open, { pin = null } = {}) {
+  const trigger = help?.querySelector?.('.scope-help-trigger');
+  const tip = help?.querySelector?.('.scope-help-tooltip');
+  if (!trigger || !tip) return;
+  if (pin !== null) {
+    if (pin) help.dataset.pinned = 'true';
+    else delete help.dataset.pinned;
+  } else if (!open) {
+    delete help.dataset.pinned;
+  }
+  tip.hidden = !open;
+  trigger.setAttribute('aria-expanded', String(open));
+  if (open) {
+    positionScopeTooltip(tip);
+  }
+}
+
+function closeAllScopeHelps(exceptHelp = null) {
+  if (typeof document === 'undefined') return;
+  for (const help of document.querySelectorAll('.scope-help')) {
+    if (help === exceptHelp) continue;
+    setScopeHelpOpen(help, false, { pin: false });
+  }
+}
+
+function ensureScopeHelpListeners() {
+  if (scopeHelpListenersBound || typeof document === 'undefined') return;
+  scopeHelpListenersBound = true;
+
+  document.addEventListener('pointerover', (event) => {
+    if (event.pointerType === 'touch') return;
+    const help = event.target?.closest?.('.scope-help');
+    if (!help) return;
+    closeAllScopeHelps(help);
+    setScopeHelpOpen(help, true);
+  });
+
+  document.addEventListener('pointerout', (event) => {
+    if (event.pointerType === 'touch') return;
+    const help = event.target?.closest?.('.scope-help');
+    if (!help) return;
+    if (event.relatedTarget && help.contains(event.relatedTarget)) return;
+    if (help.dataset.pinned === 'true' || help.contains(document.activeElement)) return;
+    setScopeHelpOpen(help, false);
+  });
+
+  document.addEventListener('pointerdown', (event) => {
+    const trigger = event.target?.closest?.('.scope-help-trigger');
+    if (!trigger) return;
+    const help = trigger.closest('.scope-help');
+    if (!help) return;
+    help._pressedWhilePinned = help.dataset.pinned === 'true';
+    help._suppressNextFocusOpen = true;
+    queueMicrotask(() => {
+      help._suppressNextFocusOpen = false;
+    });
+  });
+
+  document.addEventListener('focusin', (event) => {
+    const trigger = event.target?.closest?.('.scope-help-trigger');
+    if (!trigger) return;
+    const help = trigger.closest('.scope-help');
+    if (!help || help._suppressNextFocusOpen) return;
+    closeAllScopeHelps(help);
+    setScopeHelpOpen(help, true);
+  });
+
+  document.addEventListener('focusout', (event) => {
+    const help = event.target?.closest?.('.scope-help');
+    if (!help) return;
+    if (event.relatedTarget && help.contains(event.relatedTarget)) return;
+    if (help.dataset.pinned === 'true') return;
+    setScopeHelpOpen(help, false);
+  });
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target?.closest?.('.scope-help-trigger');
+    if (!trigger) {
+      if (!event.target?.closest?.('.scope-help')) {
+        closeAllScopeHelps();
+      }
+      return;
+    }
+    const help = trigger.closest('.scope-help');
+    const tip = help?.querySelector?.('.scope-help-tooltip');
+    if (!help || !tip) return;
+    event.stopPropagation();
+    const isKeyboardActivate = event.detail === 0;
+    const shouldClose = isKeyboardActivate ? !tip.hidden : Boolean(help._pressedWhilePinned);
+    help._pressedWhilePinned = false;
+    if (shouldClose) {
+      setScopeHelpOpen(help, false, { pin: false });
+    } else {
+      closeAllScopeHelps(help);
+      setScopeHelpOpen(help, true, { pin: true });
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const openTips = document.querySelectorAll('.scope-help-tooltip:not([hidden])');
+    if (!openTips.length) return;
+    if (event.target?.closest?.('.scope-help')) {
+      event.preventDefault();
+    }
+    closeAllScopeHelps();
+  });
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => closeAllScopeHelps());
+    window.addEventListener('hashchange', () => closeAllScopeHelps());
+  }
+}
+
+export function isNormalPriorityResult(data) {
+  if (!data || data.completeness !== 'complete') return false;
+  const info = scopeInfo(data);
+  if (info.level !== 'priority' || info.expanded || info.pending) return false;
+  const holds = Array.isArray(data.holds) ? data.holds : [];
+  if (holds.length > 0 || data.rankingComplete === false) return false;
+  const comparables = Array.isArray(data.comparables) ? data.comparables : [];
+  if (comparables.length === 0) return false;
+  const priority = data.regionDecision?.priority ?? null;
+  const activeTradeKinds = data.tradeKinds ?? priority?.tradeKinds ?? {};
+  const configuredKinds = (data.conditions?.tradeKinds ?? Object.keys(activeTradeKinds)).filter((kind) =>
+    Object.hasOwn(tradeNames, kind),
+  );
+  if (configuredKinds.length === 0) return false;
+  return configuredKinds.every((kind) => {
+    const summary = activeTradeKinds[kind];
+    return (
+      summary?.conclusion === 'candidates_found' &&
+      summary?.collectionStatus === 'complete' &&
+      summary?.unresolvedRows === 0
+    );
+  });
+}
+
 export function scopeBadge(data) {
   const info = scopeInfo(data);
   if (info.expanded) {
@@ -203,6 +357,9 @@ export function scopeBadge(data) {
   }
   if (info.level === 'unidentified') {
     return badge('unknown', 'circle-help', '비교 범위 미판정');
+  }
+  if (isNormalPriorityResult(data)) {
+    return `<span class="hc-scope hc-scope-dong">${icon('map-pin')}<span class="hc-scope-name">${esc(info.name)}</span></span>`;
   }
   const note = info.expansionHeld
     ? `${info.kindLabel} · 확대 보류`
@@ -350,12 +507,12 @@ function renderCandidateCard(candidate, role, isAreaClass) {
   const cardStatus = !isTarget && trade.hasProvisional ? badge('partial', 'chart-pie', '잠정 · 일부 확인') : '';
   const distHtml =
     dist?.status === 'confirmed' && typeof dist.meters === 'number'
-      ? `<span class="num">${esc(formatMeters(dist.meters))}</span> <small class="muted">${esc(distanceBasisLabel(dist) || '직선거리')}</small>`
+      ? `<span class="num">${esc(formatMeters(dist.meters))}</span>`
       : dist?.status === 'conflict'
-        ? `<span class="hc-cell-empty" aria-label="값 없음">—</span> ${badge('conflict', 'link-2-off', '좌표 충돌')}`
-        : `<span class="hc-cell-empty" aria-label="값 없음">—</span> ${badge('unknown', 'circle-help', '거리 미확인')}`;
+        ? `<span class="hc-cell-empty" aria-label="좌표 충돌">—</span> ${badge('conflict', 'link-2-off', '좌표 충돌')}`
+        : `<span class="hc-cell-empty" aria-label="거리 미확인">—</span>`;
   const areaBlock = isAreaClass
-    ? `<div><dt>비교 평형</dt><dd><strong>${esc(areaClassLabel(candidate.areaClass))}</strong> <small class="muted">${esc(supplyAreaRefLabel(candidate))}</small></dd></div>`
+    ? `<div><dt>비교 평형</dt><dd><strong>${esc(areaClassLabel(candidate.areaClass))}</strong></dd></div>`
     : `<div><dt>선정 면적</dt><dd><strong>공급 ${esc(supplyLabel(candidate.supplyAreaM2))}</strong>${
         candidate.areaDifferenceM2 != null
           ? `<small class="muted">기준 대비 ${esc(formatAreaDiff(candidate.areaDifferenceM2))} 차이</small>`
@@ -377,7 +534,7 @@ function renderCandidateCard(candidate, role, isAreaClass) {
     </dl>
     <div class="scope-card-foot">
       <button type="button" class="text-button scope-detail-btn" data-open-complex="${esc(candidate.complexId)}" data-complex-role="${esc(role)}">
-        ${icon('building-2')}<span>단지 상세 · 거래 목록</span>${icon('chevron-right', 'scope-detail-chevron')}
+        ${icon('building-2')}<span class="scope-detail-label">단지 상세 · 거래 목록</span>${icon('chevron-right', 'scope-detail-chevron')}
       </button>
     </div>
   </article>`;
@@ -385,7 +542,9 @@ function renderCandidateCard(candidate, role, isAreaClass) {
 
 export function comparisonScopeView(data) {
   if (!data || data.contractVersion !== 'comparison/v1') return '';
+  ensureScopeHelpListeners();
   const info = scopeInfo(data);
+  const normalPriority = isNormalPriorityResult(data);
   const priority = data.regionDecision?.priority ?? null;
   const expansion = data.regionDecision?.expansion ?? null;
   const activeScopeObj = info.expanded ? expansion : priority;
@@ -457,6 +616,14 @@ export function comparisonScopeView(data) {
       </div>
       <p class="scope-notice-sub">이름 추측이나 거리 반경으로 대체하지 않고 지역 소속 근거를 확인한 뒤 확대합니다.</p>
     </div>`;
+  } else if (comparables.length === 0 && info.substantiatedPriorityZero) {
+    noticeHtml = `<div class="scope-zero-notice" role="status" aria-label="정상 0건 안내">
+      <div class="scope-notice-head">
+        ${badge('zero', 'circle-minus', '정상 0건')}
+        <strong>${esc(info.name)}에서 현재 조건에 맞는 비교 단지가 없습니다.</strong>
+      </div>
+      <p class="scope-notice-sub">수집과 판별을 마쳤으며 보류나 조회 오류 없이 정상 0건으로 확인되었습니다.</p>
+    </div>`;
   }
 
   // 거래 종류별 판정 상태 (A-24 · A-25)
@@ -508,13 +675,31 @@ export function comparisonScopeView(data) {
     </div>
   </div>`;
 
+  const scopeHelpHtml = `<span class="scope-help">
+    <button type="button" class="scope-help-trigger" aria-label="비교 지역 확대 기준 안내" aria-describedby="scope-region-tooltip" aria-expanded="false">
+      ${icon('info')}
+    </button>
+    <span class="scope-help-tooltip" id="scope-region-tooltip" role="tooltip" hidden>${esc(kindFootnote)}</span>
+  </span>`;
+
   // 확인된 비교 단지 카드 + 자체 거래 카드
   const criterion = comparisonAreaCriterion(data);
   const isAreaClass = criterion.basis === 'exclusive_area_class';
+  const candidateHeadingText =
+    configuredKinds.length === 1 && configuredKinds[0] === 'sale'
+      ? `아파트 매매 · ${comparables.length}개 단지`
+      : configuredKinds.length === 1
+        ? `${tradeNames[configuredKinds[0]]} · ${comparables.length}개 단지`
+        : `비교 단지 · ${comparables.length}개 단지`;
+  const singleKindVerdictAttr =
+    normalPriority && configuredKinds.length === 1 ? ` data-kind-verdict="${esc(configuredKinds[0])}"` : '';
   const candidateCardsHtml = comparables.length
     ? `<div class="scope-candidates-wrap">
         <div class="scope-subhead">
-          <h3>비교 단지 <span class="num">${comparables.length}곳</span></h3>
+          <div class="scope-heading-copy">
+            <h3${singleKindVerdictAttr}>${esc(candidateHeadingText)}</h3>
+            ${scopeHelpHtml}
+          </div>
         </div>
         <div class="scope-candidate-grid">${comparables.map((c) => renderCandidateCard(c, 'comparable', isAreaClass)).join('')}</div>
       </div>`
@@ -584,19 +769,9 @@ export function comparisonScopeView(data) {
     ruleNote = `${info.name}에서 확인된 ${comparables.length}개 단지만 비교합니다. 최대 5단지를 채우려고 상위 구·시·군에서 단지를 더하지 않습니다.`;
   }
 
-  return `<section class="panel scope-panel" aria-label="비교 대상 판정" data-scope-level="${esc(info.level)}">
-    <div class="scope-head">
-      <div class="scope-head-main">
-        <div class="panel-title">${icon('map-pin')}<h2>비교 매물 탐색</h2></div>
-        ${scopeBadge(data)}
-        ${criterion.basis !== 'unknown' ? `<span class="scope-criterion-chip" data-comparison-criterion>${icon('sliders-horizontal')}${esc(criterion.banner)}</span>` : ''}
-      </div>
-      ${info.code ? `<span class="scope-code-chip code" title="적용 지역 코드">코드 ${esc(info.code)}</span>` : ''}
-    </div>
-    ${noticeHtml}
-    ${candidateCardsHtml}
-    ${targetRefHtml}
-    <details class="keypage-scope-method" data-preserve-disclosure="scope-method"><summary>비교 대상 판정 근거</summary>
+  const methodDisclosureHtml = normalPriority
+    ? ''
+    : `<details class="keypage-scope-method" data-preserve-disclosure="scope-method"><summary>비교 대상 판정 근거</summary>
     ${countMetrics}
     ${configuredKinds.length ? `<div class="scope-kinds-wrap" aria-label="거래 종류별 판정">
       <div class="scope-subhead">
@@ -608,6 +783,21 @@ export function comparisonScopeView(data) {
     </div>` : ''}
     ${breakdownHtml}
     ${ruleNote ? `<p class="scope-rule-note" role="note">${icon('info')}<span>${esc(ruleNote)}</span></p>` : ''}
-    </details>
+    </details>`;
+
+  return `<section class="panel scope-panel" aria-label="비교 매물 탐색" data-scope-level="${esc(info.level)}">
+    <div class="scope-head">
+      <div class="scope-head-main">
+        <div class="panel-title">${icon('map-pin')}<h2>비교 매물 탐색</h2></div>
+        ${scopeBadge(data)}
+        ${criterion.basis !== 'unknown' ? `<span class="scope-criterion-chip" data-comparison-criterion>${icon('sliders-horizontal')}비교 기준: ${esc(criterion.short)}</span>` : ''}
+        ${comparables.length === 0 ? scopeHelpHtml : ''}
+      </div>
+      ${info.code ? `<span class="scope-code-chip code" title="적용 지역 코드">코드 ${esc(info.code)}</span>` : ''}
+    </div>
+    ${noticeHtml}
+    ${candidateCardsHtml}
+    ${targetRefHtml}
+    ${methodDisclosureHtml}
   </section>`;
 }

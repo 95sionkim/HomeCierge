@@ -20,6 +20,10 @@
   gap: 10px;
   margin-block: 0 10px;
 }
+.keypage-comparison .result-heading h1 {
+  font-size: 20px;
+  line-height: 1.4;
+}
 .keypage-comparison .result-heading .badge.verified {
   color: var(--primary);
   background: linear-gradient(115deg, var(--primary-soft), #f4edff);
@@ -27,8 +31,19 @@
   gap: 5px;
   padding: 5px 9px;
 }
+.keypage-comparison .result-heading .badge.verified .icon {
+  color: inherit;
+}
 .keypage-comparison .result-heading p {
-  margin-block: 0;
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  .keypage-comparison .result-heading h1 {
+    font-size: 18px;
+  }
 }
 .keypage-panel-heading,
 .keypage-analysis-actions,
@@ -58,8 +73,18 @@
   font-size: 12px;
   font-weight: 600;
 }
+.scope-candidates-wrap > .scope-subhead {
+  margin-top: 4px;
+}
 .scope-detail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
   width: 100%;
+  max-width: 100%;
+  padding: 6px 0;
+  min-height: 36px;
 }
 .scope-detail-btn .scope-detail-chevron {
   margin-inline-start: auto;
@@ -349,16 +374,85 @@ hc-notice-prices {
 .news-search-link {
   white-space: nowrap;
 }
+dialog.hc-sheet-dialog[data-sheet='complex'] {
+  --sheet-width: 780px;
+  width: min(780px, 100vw);
+  border-left: 1px solid #e1dced;
+  border-radius: 24px 0 0 24px;
+  background: #f7f5fc;
+  box-shadow: -16px 0 64px #30274724;
+}
+dialog.hc-sheet-dialog[data-sheet='complex']::backdrop {
+  background: #27223938;
+  backdrop-filter: blur(3px);
+}
 dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-head {
-  background: var(--surface);
+  padding: 24px 28px 20px;
+  background: #fff;
+  border-bottom: 1px solid #e7e1f1;
+}
+dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-title-wrap h2 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.4;
+  letter-spacing: -0.8px;
+}
+dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-sub {
+  margin: 5px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-body {
+  padding: 24px 28px 28px;
+  gap: 20px;
+  overscroll-behavior: contain;
 }
 dialog.hc-sheet-dialog[data-sheet='complex'] .sheet-section h3 {
+  margin: 0;
   font-size: 15px;
+  line-height: 1.6;
+  font-weight: 650;
+  color: var(--foreground);
 }
 dialog.hc-sheet-dialog[data-sheet='complex'] .sheet-section h3 small {
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
+}
+dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-foot {
+  padding: 14px 28px;
+  background: #fff;
+  border-top: 1px solid #e5dfef;
+}
+dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-foot .action {
+  min-width: 88px;
+}
+@media (max-width: 760px) {
+  dialog.hc-sheet-dialog[data-sheet='complex'] {
+    margin: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-head {
+    padding: 20px 18px 17px;
+  }
+  dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-title-wrap h2 {
+    font-size: 24px;
+  }
+  dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-sub {
+    font-size: 12px;
+  }
+  dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-body {
+    padding: 18px 16px 22px;
+    gap: 17px;
+  }
+  dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-foot {
+    padding: 12px 16px;
+  }
 }
 
 .commute-provider-info {
