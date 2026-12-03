@@ -65,6 +65,8 @@ ROLE_POLL_SECONDS = {
     'deletion': 30,
     'directory': 30,
 }
+# Q-69: 공고 목록은 한국 시각 매일 09:00·17:00 두 회차에 갱신한다.
+REFRESH_SLOTS = ((9, 0), (17, 0))
 AUTH_REJECTED_BACKOFF_SECONDS = 60
 RPC_UNAVAILABLE_BACKOFF_SECONDS = 15
 
@@ -187,10 +189,45 @@ def record(path, state, status, **fields):
     write_private(path, json.dumps(state, sort_keys=True).encode())
 
 
-def refresh_due(now, state):
+def slot_key(day, slot):
+    return f'{day.isoformat()}T{slot[0]:02d}:{slot[1]:02d}+09:00'
+
+
+def refresh_slot(now):
+    """지금 한국 날짜에서 이미 시작한 가장 최근 회차. 09:00 전이면 없다."""
     local = now.astimezone(KST)
-    return ((local.hour, local.minute) >= (9, 17)
-            and state.get('attemptedOn') != local.date().isoformat())
+    started = [slot for slot in REFRESH_SLOTS if (local.hour, local.minute) >= slot]
+    return slot_key(local.date(), started[-1]) if started else None
+
+
+def attempted_slot(state):
+    """기록한 마지막 회차. 날짜만 남긴 이전 상태는 그날 오전 회차(09:17 실행)를 마친 것으로 본다."""
+    slot = state.get('attemptedSlot')
+    if isinstance(slot, str):
+        return slot
+    try:
+        return slot_key(datetime.strptime(state.get('attemptedOn'), '%Y-%m-%d').date(), REFRESH_SLOTS[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def refresh_due(now, state):
+    # 회차당 한 번만 실행한다. 놓친 회차는 그날 가장 최근 회차 하나로 따라잡고, 시계가 되돌아가도 반복하지 않는다.
+    slot = refresh_slot(now)
+    done = attempted_slot(state)
+    return slot is not None and (done is None or done < slot)
+
+
+def refresh_schedule(now, state):
+    """상태 표시용 회차 요약. 지금 실행할 회차가 있으면 그것을, 없으면 다음 회차를 보여 준다."""
+    if refresh_due(now, state):
+        upcoming = refresh_slot(now)
+    else:
+        local = now.astimezone(KST)
+        later = [slot for slot in REFRESH_SLOTS if (local.hour, local.minute) < slot]
+        upcoming = (slot_key(local.date(), later[0]) if later
+                    else slot_key(local.date() + timedelta(days=1), REFRESH_SLOTS[0]))
+    return {'refreshSlotsKst': [f'{h:02d}:{m:02d}' for h, m in REFRESH_SLOTS], 'nextRefreshSlot': upcoming}
 
 
 def refresh_once(env):
@@ -199,10 +236,16 @@ def refresh_once(env):
                             env=safe_env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=31 * 60)
     report = json.loads(result.stdout)
+    # 회차별 청약홈 요청 수(재시도 포함)만 남긴다. 하루 두 회차의 호출량을 상태에서 확인한다.
+    attempts = report.get('apiAttempts')
+    counted = ({source: count for source, count in attempts.items()
+                if type(count) is int and source.startswith('applyhome_')}
+               if isinstance(attempts, dict) else {})
+    extra = {'lastApiAttempts': counted} if counted else {}
     if result.returncode == 0 and report.get('status') == 'published':
-        return 'published', {'publishedAt': report['observedAt'], 'noticeCount': report['noticeCount']}
+        return 'published', {'publishedAt': report['observedAt'], 'noticeCount': report['noticeCount'], **extra}
     return ('publication_unconfirmed' if report.get('status') == 'publication_unconfirmed'
-            else 'kept_previous'), {}
+            else 'kept_previous'), extra
 
 
 def directory_tick(path, state, now, env, client):
@@ -212,12 +255,15 @@ def directory_tick(path, state, now, env, client):
             record(path, state, state.get('lastPublicationStatus', 'scheduled'))
         return
     verify_worker(client)
-    # 커밋 응답 유실·재시작 직후에도 같은 날 회차의 실조회를 중복 실행하지 않는다.
-    record(path, state, 'refreshing', attemptedOn=now.astimezone(KST).date().isoformat())
+    # 커밋 응답 유실·재시작 직후에도 같은 회차의 실조회를 중복 실행하지 않는다.
+    # attemptedOn도 함께 남겨 이전 작업자로 되돌려도 같은 날 다시 실행하지 않게 한다.
+    record(path, state, 'refreshing', attemptedSlot=refresh_slot(now),
+           attemptedOn=now.astimezone(KST).date().isoformat())
     try:
         status, fields = refresh_once(env)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         status, fields = 'publication_unconfirmed', {}
+    state.pop('lastApiAttempts', None)  # 이번 회차 요청 수만 보여 준다.
     record(path, state, status, lastPublicationStatus=status, **fields)
 
 
@@ -424,12 +470,14 @@ def manage(root, command, api_env=None, requested_role=None, environment='develo
     agents = Path.home() / 'Library/LaunchAgents'
     if command == 'status':
         for role, label in labels.items():
+            state = read_state(state_file(secrets, role, environment))
             print(json.dumps({
                 'environment': environment,
                 'service': role,
                 'label': label,
                 'launchd': job_state(role, environment),
-                **read_state(state_file(secrets, role, environment)),
+                **state,
+                **(refresh_schedule(clock(), state) if role == 'directory' else {}),
             }, ensure_ascii=False))
         return
     if command == 'set-key':
