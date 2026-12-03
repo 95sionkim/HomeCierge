@@ -9,7 +9,8 @@
 | 모듈 | 역할 |
 | --- | --- |
 | [`scripts/agent_llm.py`](../../scripts/agent_llm.py) | 공급자 인터페이스(`LLMProvider`), OpenAI Responses API(`POST https://api.openai.com/v1/responses`) 어댑터(`OpenAIResponsesProvider`), PRD §7.6.1 단가표 기반 비용 추정, 테스트·오프라인 회귀용 합성 대역(`StubProvider`, 비교 대화·채팅 홈 겸용) |
-| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v5`, `AGENT_TURN_OUTPUT_SCHEMA`, 공고문 원문 확인 도구 `read_notice_document`) 및 채팅 홈용(`chat-agent-v6`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형, 마크다운·표 금지와 주택형 생략 안내) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
+| [`scripts/agent_data_search.py`](../../scripts/agent_data_search.py) | 분석 대화 자료 검색 도구 `search_analysis_data`(Q-67). 공고·주택형·단지 정보·호실·납부 일정·수집 실거래를 구조화 필드와 키워드로 찾고 미리 찾기(`pre_retrieve`)를 제공한다. 임베딩·외부 API 없음 |
+| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v6`, `AGENT_TURN_OUTPUT_SCHEMA`, 공고문 원문 확인 도구 `read_notice_document`, 자료 검색 도구 `search_analysis_data`) 및 채팅 홈용(`chat-agent-v6`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형, 마크다운·표 금지와 주택형 생략 안내) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
 | [`scripts/agent_tools.py`](../../scripts/agent_tools.py) | 비교 대화 도구 4종(`read_comparison_summary`, `explain_holds`, `propose_period_change`, `propose_condition_change`)과 출처별 `llm_permission` 필터, 채팅 홈 도구 4종(`lookup_notices`, `extract_search_conditions`, `propose_shared_profile_change`, `describe_service_capabilities`). `lookup_notices`는 공고명 키워드를 단어 단위로 대조하고 회차별 접수 일정·입주 예정월·주택형(회차당 최대 20개, 넘으면 `omittedModelCount`)·공급면적·API 최고 분양가를 돌려준다. 제안 도구는 초안만 만들며 검증·실행·저장은 서버와 DB가 수행 |
 | [`scripts/agent_orchestrator.py`](../../scripts/agent_orchestrator.py) | 비교 대화 턴(`run_turn`, `validate_turn_output`, 공고문 원문 확인 `_read_notice_document`) 및 채팅 홈 턴(`run_chat_turn`, `validate_chat_turn_output`, 공고명 키워드 대체 조회 `_keyword_lookup_fallback`). 도구 호출 루프, A-58 근거(숫자·금액·면적·날짜·건수·행정구역명) 일치·금지 표현·제안 형식 검증 |
 | [`scripts/agent_cli.py`](../../scripts/agent_cli.py) | 합성 또는 고정 `comparison/v1` 파일로 한 턴을 실행해 JSON을 출력하는 CLI(`--provider stub|openai`, `--model`). Colab과 평가셋 비교에서 직접 재사용 |
@@ -30,6 +31,72 @@
 - **수집 자료**: 작업자는 `read_agent_reply_context`가 출처 권한(`llmSourcePolicy.allowedSources`)으로 이미 걸러 낸 비교 결과를 그대로 모델에 전달한다. 이전 작업자는 같은 결과를 빈 권한표로 한 번 더 걸러 공고 가격(`noticePrice`)과 비교 단지(`comparables`의 `tradeStats`·`observations`)를 모두 지웠다. 이 때문에 실거래 질문에 답하지 못했다. 작업자 문맥에 `sourcePermissions`가 따로 있으면 이전처럼 그 권한으로 다시 거른다. `noticeDocument`와 `read_notice_document`도 `applyhome_notice_pdf`가 허용된 수집본에서만 전달한다.
 - **공고문 자료(`noticeDocument`)**: `applyhome_notice_pdf` 출처가 LLM 입력과 저장·재사용·표시 권한 모두 허용이고 분석 자료가 실수집본(`data_origin = 'collected'`)일 때만 `private.analysis_notice_document`가 만든다. 청약홈 공식 문서(`applyhome:` 4단 식별자, `sha256:` 판본, 같은 공고 대상), 수락·출처 확인된 판본(`(document, version)` 일치) 근거만 쓴다. 담는 값은 단지 주요정보, 분양가와 필수 옵션 근거가 모두 공식 판본으로 확인된 대상 주택형 호실별 가격 구성(최대 40개), 대상 주택형 최소·최대 총액 호실의 공식 판본 납부 일정이다. 업로드 PDF와 구판본·누락 근거는 넣지 않는다. 크기는 120,000바이트로 제한하며 초과 시 존재하는 항목만 납부 일정→호실→단지 정보 순으로 덜어 낸다. 원문을 다시 받는 데 쓰는 `pdf`(문서 식별자·판본·청약홈 공식 상세 URL)는 작업자만 읽고 모델 입력에서 뺀다.
 - **공고문 원문 확인(`read_notice_document`)**: `noticeDocument.pdf`(청약홈 `www.applyhome.co.kr` HTTPS URL, 공식 `applyhome:`·`sha256:` 판본)가 있고 `applyhome_notice_pdf`가 허용될 때만 모델에 제공한다. 한 턴에 한 번만 시도할 수 있으며(실패·판본 변경 후 재시도 불가), 작업자가 같은 공고 페이지에서 공식 PDF를 다시 받아 식별자·판본이 일치하는 문서만 남긴다. 판본이 바뀌었으면 `document_version_changed`로 읽지 않는다. 같은 모델의 별도 Responses 요청에 PDF(`input_file`)와 질문만 보낸다. 이 요청은 시간 한도 90초(남은 턴 임대 예산으로 추가 제한, 최종 답변용 35초 확보), 재시도 없음, 출력 2,000토큰이다. 돌려받는 값은 원문 발췌 최대 6개와 쪽 번호다. 발췌와 쪽 번호는 근거 대조(A-58)에 추가한다. 질문에 도로명·동호수 주소, 예산·소득 금액, 키·계좌·주민등록번호 같은 개인 정보가 있으면 외부 검색과 같은 기준(`_PRIVATE_QUERY`)으로 `private_document_question`을 돌려주고 읽지 않는다.
+
+## 분석 자료를 검색해 답한다 (Q-67)
+
+2026-12-03 사용자 요청(Q-67)에 따라 분석 대화는 분석 때 외부 API로 모은 자료(청약 공고, 공식 공고문 PDF에서 확인한 값, 주변 실거래)를 먼저 찾아 답하고, 그 자료로 답할 수 없는 공개 정보만 외부 검색한다. 검색은 구조화 필드와 키워드 대조이며 임베딩·벡터 DB·유료 외부 API를 쓰지 않는다. `agent-core-v6`부터 적용한다.
+
+**문맥에 빠지거나 잘렸던 자료(2026-12-03 운영 재현 기준).** 기존 문맥(`read_agent_reply_context`)은 다음 자료를 모델에 주지 않았다.
+
+| 자료 | 저장 위치 | 기존 대화 문맥 | Q-67 이후 |
+|---|---|---|---|
+| 공고 API 필드(공고명·위치·공고일·접수일·입주 예정월) | `analysis_input_snapshots.result_snapshot.catalog.notice.fields` | 없음 | 검색 가능(`notice`) |
+| 주택형(공급면적·API 최고 분양가) | `catalog.housingTypes` | 없음 | 검색 가능(`housing_type`) |
+| 공고문 호실 가격 구성 | `catalog.rooms` | 대상 주택형 확인 호실 최대 40개 | 모든 주택형, 공식 근거가 있는 호실 최대 2,000개. 일부 근거가 공식이 아니면 금액 없이 `held` |
+| 단지 주요정보 | `catalog.complexInfo` | 값 300자에서 자름 | 값 400자, 이름 80자 |
+| 납부 일정 | `private.analysis_funding_schedule_snapshots` | 대상 주택형 최소·최대 총액 호실 2개 | 공식 판본으로 확인된 모든 일정, 최대 600개 |
+| 수집 실거래 전체 행(다른 동·다른 평형·취소 거래 포함) | `catalog.tradeBatches` | 비교 단지 관측값만. 제외 행에는 가격·날짜 없음 | 최대 10,000행 검색 가능. 비교 포함·제외 사유·비교 밖을 표시 |
+| 공고문 PDF 전체 원문 | 저장하지 않음 | 없음 | 검색 대상 아님. 계속 `read_notice_document`로 한 턴 한 번 읽음 |
+| 통근 시간 | 저장하지 않음 | 없음 | 해당 없음 |
+| 뉴스(`naver_news`)·사용자 업로드 | — | 항상 제외 | 항상 제외 |
+
+**DB 함수.** [분석 자료 검색 마이그레이션](../../supabase/migrations/20261203140000_analysis_data_search.sql)은 새 함수 `public.read_agent_reply_search_data(p_reply_id, p_generation, p_lease_token)`만 더한다. `service_role` 전용이고 `security definer`·`volatile`·`search_path = ''`이다. `read_agent_reply_context`와 같은 임대 검사(`private.lock_leased_agent_reply`)를 거쳐 임대가 다르거나 만료되면 `PT409`, 응답이 없으면 `PT404`를 낸다. 그 응답의 기준 분석 실행이 끝난 실수집본(`data_origin = 'collected'`)이 아니면 `{status: 'unavailable'}`이다. 수집본 출처 중 표시 권한이 철회된 출처가 있거나 묶인 업로드가 비활성이면 `{status: 'restricted'}`로 아무 자료도 주지 않는다. 그 밖에는 `{status: 'ok'}`에 다음 구역을 출처별 `private.source_llm_allowed`가 허용할 때만 넣는다.
+
+- `notice`: 위 공고 API 필드 중 `reported` 문자열 값(240자).
+- `housingTypes`: 주택형 번호·주택형·공급면적·API 최고 분양가.
+- `noticeDocument`: `applyhome_notice_pdf`가 허용될 때만 만든다. 청약홈 공식 문서(`applyhome:` 식별자, `sha256:` 판본, 수락·출처 확인, 같은 공고 대상) 근거만 쓴다. 업로드 PDF 근거 값과 업로드 식별자는 넣지 않는다. 잘린 경우 `roomsTruncated`·`paymentSchedulesTruncated`를 표시한다.
+- `trades`: `apt_trade`·`apt_rights` 중 허용된 출처의 수집 행과 월별 수집 상태(`collections`), `totalRows`, `truncated`.
+
+기존 `read_agent_reply_context`는 바꾸지 않는다. 마이그레이션만 먼저 적용되고 작업자가 이전 커밋(`e2e1cab`)이어도 그 작업자는 새 함수를 부르지 않으므로 그대로 동작한다. 반대로 새 작업자가 함수가 없는 DB를 만나면(`PT404`가 아닌 404·형식 오류 등 `WorkerRpcError`) 또는 응답이 8MB(`MAX_AGENT_SEARCH_DATA_BYTES`)를 넘으면 검색 자료 없이 문맥만 검색해 답한다. 임대 상실(`PT409`)과 응답 삭제(`PT404`)는 기존과 같이 턴을 멈춘다.
+
+**검색 도구(`search_analysis_data`, [`scripts/agent_data_search.py`](../../scripts/agent_data_search.py)).** 입력은 모두 필수이며 쓰지 않는 값은 `null`이다(엄격 스키마).
+
+| 입력 | 뜻 |
+|---|---|
+| `query` | 검색어(200자 이내). 조사·요청어를 빼고 단어 단위로 대조 |
+| `kinds` | `notice`·`housing_type`·`complex_info`·`room`·`payment_schedule`·`trade` 중 일부 |
+| `room` | `105동 1201호`처럼 동·호 |
+| `dateFrom`·`dateTo` | `YYYY-MM` 또는 `YYYY-MM-DD` |
+| `minWon`·`maxWon` | 원 단위 정수 문자열. 종류별 대표 금액(호실 분양가, 거래 금액, 일정 총액)만 비교 |
+| `complexName` | 거래 단지명 일부 |
+| `areaClass` | 전용면적 정수부 평형(Q-52). 공급면적과 섞지 않는다 |
+
+`room`·날짜·평형이 `null`이면 `query`의 `1201호`, `2026년 1월`, `84㎡형` 같은 표현에서 채운다. 결과는 `{ok, dataScope, matchCount, returned, truncated, items, tradeSummary, sourceTruncated}`다. 거래가 아닌 항목은 최대 20개, 거래는 최대 30개를 돌려주고 나머지는 `truncated`로 알린다. `tradeSummary`는 맞는 거래 전체의 건수·취소 건수·비교 포함 건수·최저·중위·최고가와 그 기간의 수집 상태(`complete`·`partial`·`unknown`)다. 거래 항목에는 `comparison`(`comparable:<단지>`, `excluded:<사유 코드>`, `not_in_comparison`)을 붙이고 원본 기록 식별자·쪽·위치는 내보내지 않는다. 한 턴에 3회까지 부를 수 있고 넘으면 `search_limit`이다. 검색 자료는 턴마다 한 번만 읽는다. 검색 자료가 없으면(`unavailable`·`restricted`·이전 DB·크기 초과) 같은 도구가 이미 받은 문맥(비교 관측값·`noticeDocument`)만 찾고 `dataScope: 'context_only'`로 알린다.
+
+**미리 찾기.** 질문에 분양가·호실·동·실거래·납부·전매·입주·주택형·평형 같은 분석 자료 표현이 있으면 작업자가 모델 호출 전에 같은 검색을 한 번 돌려 최대 12개 항목을 `<ANALYSIS_DATA_SEARCH>`로 첫 입력에 붙인다. 결과가 없으면 붙이지 않는다.
+
+**답변 순서와 외부 검색 판단.** 프롬프트 규칙 14는 `DATA_JSON`·`ANALYSIS_DATA_SEARCH` → `search_analysis_data` → `read_notice_document` → 공개 정보에 한한 `externalQuery` 순서다. 규칙 22는 검색 결과 사용법이다. 비교 제외·비교 밖 거래를 비교 통계처럼 말하지 않고, 취소 거래를 구분하며, 수집 상태가 `partial`이면 일부 수집이라고 쓴다. 보류 호실 금액은 추정하지 않고 공급면적과 전용면적을 구분한다. `matchCount`를 세대 수로 쓰지 않는다. 작업자는 모델 응답 뒤 외부 검색 여부만 다듬고 외부 검색 자체(`_answer_with_web`)는 바꾸지 않는다.
+
+- 이번 턴의 자료 검색에 결과가 있고, 질문이 분석 자료 질문이며 교통·학군·개발 계획·세금·제도 같은 공개 정보 질문이 아니고, 답변이 "확인할 수 없습니다"류가 아니면 모델의 `externalQuery`를 버린다(`answered_from_analysis_data`).
+- 공개 정보 질문인데 답변이 비었거나 "확인할 수 없습니다"류이고 모델이 `externalQuery`를 두지 않았으면 단지명(없으면 우선 지역명)과 질문의 공개 주제어로 검색어를 만들어 외부 검색한다(`public_info_not_in_analysis_data`). 검색어는 `safe_public_web_query`를 거친다. 사용자가 검색하지 말라고 하면 하지 않는다. 분석 자료 질문에서 자료를 찾지 못한 경우는 외부 검색으로 메우지 않는다.
+
+**근거 대조(A-58).** 이번 턴의 검색 결과(`dataSearches`, 미리 찾기 포함)는 저장하지 않지만 근거 집합에 더한다. 원 단위 금액, `*M2` 면적, 날짜, 층, 거래가 아닌 항목의 쪽수, 식별자(동·호·주택형·단지명·출처 표시)를 넣는다. 거래 전용면적의 정수부는 면적과 `N㎡형` 식별자로 넣는다(Q-52). `tradeSummary`의 건수, 건수−취소 건수, 최저·중위·최고가도 넣는다. 허용 수준은 그대로다. 큰 자리 반올림·차액·비율 파생은 검색 값으로 넓히지 않는다. 고정 시드 합성 조밀 문맥(확인 호실 40개, 비교 단지 5곳×3개 거래유형)에서 같은 방법으로 쟀다. 대상은 변경 전 코드, 검색 없는 턴, 한 턴 최대치(미리 찾기 1회 + 도구 3회, 회당 호실 20개 + 거래 30개, 합성)이다.
+
+| 측정 | 변경 전 | 검색 없음 | 한 턴 최대치 |
+|---|---|---|---|
+| 무작위 만 원 금액 | 0/995 | 0/995 | 0/995 |
+| 100만 원 단위 금액(근거 값 제외) | 38/454 | 38/454 | 38/453 |
+| 1원 단위 무작위 금액 | 0/2000 | 0/2000 | 0/2000 |
+| 근거 정수 퍼센트(1~100) | 45 | 45 | 45 |
+| 근거 소수 퍼센트(0.1~30.0) | 55 | 55 | 55 |
+
+이 측정은 근거 값과 겹치는 100만 원 단위 금액을 분모에서 뺀다. 그래서 2절의 `72/488`과 분모가 다르다. 검색 값이 더해져도 근거에 없는 값의 통과 수는 늘지 않았다.
+
+**실호출 확인(2026-12-03, 수동, `gpt-6.2-sol`, 재시도 없음, 6회).** 키는 실행 환경 변수로만 읽었고 결과 원문은 저장하지 않았다.
+
+- 합성 자료 "105동 1201호 분양가와 전매제한 기간": 미리 찾기로 답했다. 호출 1회, 입력 4,613·출력 332토큰, US$0.0125였다.
+- 운영 재현 비교 결과(검색 자료 없이 문맥만) "2026년 1월 홍릉동부 거래 몇 건·가격": 2건과 가격을 답했다. 호출 1회, 입력 55,379토큰, US$0.113였다. 기존 문맥에 제외 행이 약 185KB 들어 있어 입력이 크다.
+- 같은 비교 결과 "근처 개통 예정 지하철": 모델이 `externalQuery`를 두었다. 첫 실행은 외부 검색 연결 실패였고(2회), 다시 실행하자 외부 출처 4개로 답했다(2회, `webDiagnostics.code = ok`, US$0.162).
 
 ## 2. 검증 규칙과 거절 처리 (A-58)
 
@@ -76,7 +143,7 @@
    order by completed_at desc
    limit 50;
   ```
-- 작업자 RPC(`configure_agent_settings`, `claim_agent_reply`, `read_agent_reply_context`, `complete_agent_reply`, `fail_agent_reply`, `expire_stale_agent_replies`)는 `service_role` 전용이다.
+- 작업자 RPC(`configure_agent_settings`, `claim_agent_reply`, `read_agent_reply_context`, `read_agent_reply_search_data`, `complete_agent_reply`, `fail_agent_reply`, `expire_stale_agent_replies`)는 `service_role` 전용이다. `read_agent_reply_search_data`(Q-67)는 같은 임대로 분석 자료 검색용 수집 자료를 읽으며 결과를 저장하지 않는다([분석 자료를 검색해 답한다](#분석-자료를-검색해-답한다-q-67)).
 - `read_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`인 출처의 값만 문맥에 포함하고, 허용되지 않은 출처의 값은 제외한 뒤 `llmSourcePolicy.restrictedSources`에 표시한다. [자료 접근 마이그레이션](../../supabase/migrations/20261203090000_agent_data_access.sql)부터 이전 함수는 `private.read_legal_analysis_agent_reply_context`로 옮기고 공개 함수가 그 결과에 `noticeDocument`를 더한다. `naver_news`와 사용자 업로드(`user_upload`)는 항상 LLM 입력에서 제외한다.
 - 임대가 만료된 행은 소유자 조회(`read_analysis_conversation`) 시 즉시 `expired`로 표시하고, 작업자 정리(`expire_stale_agent_replies`·`claim_agent_reply`)로 `expired` 상태로 확정한다.
 - `turn_id`가 `on delete cascade`로 연결돼 있어 기존 개별 턴 삭제(`delete_personal_data('turn', ...)`·`resolve_turn_deletion_scope`)와 계정 삭제 시 에이전트 응답 및 파생 턴의 응답도 함께 삭제되며, 삭제된 턴을 임대하던 작업자의 쓰기는 `PT404`로 차단된다.
@@ -141,6 +208,7 @@ python3 scripts/agent_cli.py \
 
 ## 6. 현재 검수 범위와 한계
 
+- Q-67 분석 자료 검색은 합성 자료의 Python 검사([`test_analysis_data_search.py`](../../scripts/test_analysis_data_search.py))와 PGlite DB 검사([`agent-replies.test.mjs`](../../tests/database/agent-replies.test.mjs))로 확인했고, 실호출은 위 6회뿐이다. 운영 DB에 마이그레이션을 적용하거나 운영 작업자로 실행하지 않았다. 공고문 PDF 전체 원문 검색은 원문 쪽별 텍스트를 저장해야 가능하며(임베딩은 필요 없음) 이번 범위가 아니다. 기존 문맥에 들어가는 비교 제외 행(운영 재현 약 185KB, 턴당 입력 약 55,000토큰)을 줄이는 것은 제안으로 남긴다.
 - 이번 작업은 합성 비교 결과, `StubProvider`, 모의 HTTP 응답, PGlite DB, 합성 브라우저 세션으로 검증했다. 실제 OpenAI API 실호출, 모델 4종(`gpt-6.2-sol`/`terra`/`luna`/`astra`) 비교 평가, 원격 Supabase 마이그레이션 적용 및 실제 Auth 통합 검수는 별도 단계다.
 - 2026-11-26 총괄이 개발 Mac에서 합성 `comparison-example.json`과 질문 "왜 이 거래만 포함됐어?"로 `--provider openai --model gpt-6.1-sol`을 한 번 실행했다. 상태 `answered`, 의도 `inclusion`, 검증 `passed`(날짜·면적·비율·건수 7개 대조), 입력 3,496·출력 460(추론 74) 토큰, 지연 11.3초, 추정 비용 US$0.0116이었다. 한 번의 합성 실행이며 모델 품질·지연·비용의 평가 결과가 아니다.
 - 같은 날 사용자 결정(Q-42)으로 서울 개발 DB에서 `naver_news`를 뺀 11개 출처의 `llm_permission`을 `allowed`로 바꾸고 `configure_agent_settings(true, 'gpt-6.1-sol')`로 기능을 켰다. 이어서 사용자 결정(Q-43)으로 기준 모델을 `gpt-6.2-sol`로 바꾸는 마이그레이션을 적용했고, 같은 합성 질문을 `--model gpt-6.2-sol`로 한 번 실행했다. 상태 `answered`, 검증 `passed`(7개 대조), 입력 3,645·출력 415 토큰, 지연 7.7초, 추정 비용 US$0.0114(단가 확인일 2026-11-26). 아래 문장은 작업 당시 상태다.

@@ -21,6 +21,9 @@ else:
 
 
 MAX_AGENT_CONTEXT_BYTES = 4 * 1024 * 1024
+# Q-67 분석 수집 자료 검색용 읽기. DB 함수가 행 수를 제한하며 넘치면 문맥만 검색한다.
+MAX_AGENT_SEARCH_DATA_BYTES = 8 * 1024 * 1024
+SEARCH_DATA_RPC = 'read_agent_reply_search_data'
 # 공고문 원문 확인(재수집 40초 + 판독 90초)과 일반 호출·웹 검색·완료 저장까지 같은 임대에서 끝낸다(DB 상한 300초).
 AGENT_LEASE_SECONDS = 300
 LEASE_COMPLETE_MARGIN_SECONDS = 15
@@ -236,8 +239,20 @@ def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS,
                 }
                 return fetch_official_notice_pdfs(pdf_meta, limits=fetch_limits)
             active_fetcher = bounded_fetcher
+
+        def read_search_data():
+            # 같은 임대 토큰으로만 읽는다. 함수가 아직 없거나(배포 순서) 너무 크면 문맥만 검색한다.
+            try:
+                return client.post(SEARCH_DATA_RPC, lease, limit=MAX_AGENT_SEARCH_DATA_BYTES)
+            except WorkerRpcResponseTooLarge:
+                return None
+            except WorkerRpcError as exc:
+                if exc.code in ('PT404', 'PT409'):
+                    raise
+                return None
+
         result = run_turn(context['message'], context, provider, notice_pdf_fetcher=active_fetcher,
-                          deadline=turn_deadline)
+                          deadline=turn_deadline, analysis_data_reader=read_search_data)
         completed = client.post('complete_agent_reply', {
             **lease,
             'p_status': result['status'],

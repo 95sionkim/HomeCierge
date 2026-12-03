@@ -1215,7 +1215,7 @@ class AgentDataAccessTests(unittest.TestCase):
 
     def test_markdown_prompt_and_pre_validation_emphasis_stripping(self):
         # 1) 프롬프트 버전 갱신 및 마크다운 금지·규칙 5 갱신 확인
-        self.assertEqual(agent_prompts.PROMPT_VERSION, 'agent-core-v5')
+        self.assertEqual(agent_prompts.PROMPT_VERSION, 'agent-core-v6')
         self.assertIn('마크다운', agent_prompts.SYSTEM_PROMPT)
         self.assertIn('salePriceWon', agent_prompts.SYSTEM_PROMPT)
 
@@ -1232,7 +1232,7 @@ class AgentDataAccessTests(unittest.TestCase):
             context,
         )
         self.assertEqual(ok['status'], 'answered', ok['validation'])
-        self.assertEqual(ok['promptVersion'], 'agent-core-v5')
+        self.assertEqual(ok['promptVersion'], 'agent-core-v6')
         self.assertNotIn('**', ok['answer'])
         self.assertNotIn('__', ok['answer'])
         self.assertIn('7억 1,000만 원', ok['answer'])
@@ -1310,20 +1310,37 @@ class AgentCliAndWorkerTests(unittest.TestCase):
 
         # 2) answered
         client = mock.Mock()
-        client.post.side_effect = [job, ctx, {'replyId': reply_id, 'status': 'answered'}]
+        client.post.side_effect = [job, ctx, {'status': 'unavailable'}, {'replyId': reply_id, 'status': 'answered'}]
         out = agent_worker.process_once(client, lambda m: agent_llm.StubProvider(model=m))
         self.assertEqual(out, {'status': 'answered', 'replyId': reply_id})
         self.assertEqual([c.args[0] for c in client.post.call_args_list],
-                         ['claim_agent_reply', 'read_agent_reply_context', 'complete_agent_reply'])
+                         ['claim_agent_reply', 'read_agent_reply_context', 'read_agent_reply_search_data',
+                          'complete_agent_reply'])
+        # 분석 자료 검색은 같은 임대 토큰으로만 읽는다(Q-67).
+        self.assertEqual(client.post.call_args_list[2].args[1], client.post.call_args_list[1].args[1])
+        self.assertEqual(client.post.call_args_list[2].kwargs['limit'], agent_worker.MAX_AGENT_SEARCH_DATA_BYTES)
+
+        # 2-1) 마이그레이션 전 DB(함수 없음)·응답 초과는 문맥만 검색하고 답변을 계속한다.
+        for error in (WorkerRpcError(404, None), agent_worker.WorkerRpcResponseTooLarge()):
+            old_db = mock.Mock()
+            old_db.post.side_effect = [job, ctx, error, {'replyId': reply_id, 'status': 'answered'}]
+            self.assertEqual(agent_worker.process_once(old_db, lambda m: agent_llm.StubProvider(model=m)),
+                             {'status': 'answered', 'replyId': reply_id})
+
+        # 2-2) 검색 읽기 중 임대를 잃으면 답변을 저장하지 않는다.
+        lost_search = mock.Mock()
+        lost_search.post.side_effect = [job, ctx, WorkerRpcError(409, 'PT409')]
+        self.assertEqual(agent_worker.process_once(lost_search, lambda m: agent_llm.StubProvider(model=m)),
+                         {'status': 'lease_lost', 'replyId': reply_id})
 
         # 3) LLM failure -> fail_agent_reply
         fail_client = mock.Mock()
-        fail_client.post.side_effect = [job, ctx, {'replyId': reply_id, 'status': 'failed'}]
+        fail_client.post.side_effect = [job, ctx, {'status': 'unavailable'}, {'replyId': reply_id, 'status': 'failed'}]
         bad_provider = agent_llm.StubProvider(scripted=[agent_llm.LLMRateLimitError()])
         out_fail = agent_worker.process_once(fail_client, lambda _m: bad_provider)
         self.assertEqual(out_fail, {'status': 'failed', 'replyId': reply_id, 'failureCode': 'llm_rate_limited'})
-        self.assertEqual(fail_client.post.call_args_list[2].args[0], 'fail_agent_reply')
-        self.assertEqual(fail_client.post.call_args_list[2].args[1]['p_failure_code'], 'llm_rate_limited')
+        self.assertEqual(fail_client.post.call_args_list[3].args[0], 'fail_agent_reply')
+        self.assertEqual(fail_client.post.call_args_list[3].args[1]['p_failure_code'], 'llm_rate_limited')
 
         # 4) lease_lost on deleted turn / expired lease (PT404/PT409)
         lost_client = mock.Mock()

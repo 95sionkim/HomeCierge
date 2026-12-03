@@ -1411,3 +1411,171 @@ test('Q-68 owner conversation returns one agentReply per turn for each status an
   await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
   await db.exec('reset role');
 });
+
+// Q-67: 분석 대화 자료 검색 RPC. 합성 수집본에 합성 공식 공고문 자료를 넣고 권한·임대·하위 호환을 검사한다.
+test('read_agent_reply_search_data returns leased analysis data filtered by LLM permission and keeps the context RPC unchanged', async () => {
+  const officialId = 'applyhome:9900000001:9900000042:1:1';
+  const officialVersion = 'sha256:' + 'd'.repeat(64);
+  const uploadId = 'upload:synthetic-search';
+  const uploadVersion = 'sha256:' + 'e'.repeat(64);
+  const evidence = page => [{ document: officialId, version: officialVersion, page }];
+  const room = (name, modelNo, sale, opt, page, extra = {}) => ({
+    room: name, modelNo, houseType: modelNo === '01' ? '084.0000A' : '059.0000B', status: 'confirmed',
+    salePrice: { status: 'confirmed', won: sale, evidence: evidence(page),
+      components: { items: [{ key: 'land', label: '대지비', won: '300000000' }] } },
+    requiredOptions: { status: 'confirmed', won: opt, evidence: evidence(page + 1) },
+    subtotal: { status: 'confirmed', won: String(Number(sale) + Number(opt)) },
+    unit: { buildings: [name.split(' ')[0]] }, ...extra,
+  });
+  const pdfCatalogPatch = {
+    documents: [
+      { id: officialId, version: officialVersion, source: 'official', status: 'accepted', originCheck: 'confirmed',
+        houseManageNo: '9900000001', noticeNo: '9900000042', edition: 'synthetic-edition-1', reasons: [] },
+      // 업로드 문서 목록 항목은 바인딩이 없으면 수집본 전체를 막으므로(아래 restricted 검사) 근거에서만 섞는다.
+    ],
+    complexInfo: {
+      status: 'confirmed', evidence: { document: officialId, version: officialVersion, page: 2 },
+      fields: [{ key: 'resale_restriction', label: '전매제한', value: '합성 3년 ' + '가'.repeat(320) + ' 끝' }],
+      schedule: [{ key: 'move_in', label: '입주예정', value: '2028년 12월' }],
+      inquiry: { label: '분양문의', value: '000-0000-0000' },
+    },
+    rooms: [
+      room('101동 101호', '01', '700000000', '10000000', 5),
+      room('205동 1203호', '02', '520000000', '8000000', 6),
+      // 업로드 근거만 있는 호실은 빠져야 한다.
+      { room: '업로드 301호', modelNo: '01', houseType: '084.0000A', status: 'confirmed',
+        salePrice: { status: 'confirmed', won: '999000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] },
+        requiredOptions: { status: 'confirmed', won: '1000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] },
+        subtotal: { status: 'confirmed', won: '1000000000' } },
+      // 분양가는 공식, 옵션은 업로드: 호실은 남되 금액 없이 보류로 표시한다.
+      room('102동 102호', '01', '711000000', '12000000', 5, {
+        requiredOptions: { status: 'confirmed', won: '12000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] } }),
+    ],
+  };
+  const schedule = (roomName, modelNo, total) => ({
+    room: roomName, modelNo, houseType: '084.0000A', item: 'sale_price', status: 'confirmed', totalWon: total, reasons: [],
+    evidence: evidence(9),
+    installments: [{ stage: 'interim', won: String(Number(total) / 10), timing: { date: '2027-06-15', dateStatus: 'exact', trigger: 'calendar_date', evidence: [] } }],
+  });
+
+  async function searchDataFor(allowed, { patch = true, mutate = null, message = '205동 분양가와 거래 알려줘' } = {}) {
+    const owner = await createOwner();
+    const { runId, snapshotId } = await finishCollectedRun(owner, allowed);
+    await db.exec('reset role');
+    if (patch) {
+      await db.query(`update public.analysis_input_snapshots
+        set result_snapshot = jsonb_set(result_snapshot, '{catalog}', (result_snapshot->'catalog') || $2::jsonb)
+        where id = $1`, [snapshotId, json(pdfCatalogPatch)]);
+      await db.query(`insert into private.analysis_funding_schedule_snapshots(snapshot_id, schedules) values ($1, $2::jsonb)
+        on conflict (snapshot_id) do update set schedules = excluded.schedules`,
+      [snapshotId, json([schedule('205동 1203호', '02', '520000000'), { ...schedule('101동 101호', '01', '700000000'),
+        evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] }])]);
+    }
+    await as('service_role');
+    await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+    await as('authenticated', owner.userId);
+    await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'price');
+    await as('service_role');
+    const job = await rpc('claim_agent_reply', 60);
+    if (mutate) await mutate(owner, job);
+    const context = await rpc('read_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+    const data = await rpc('read_agent_reply_search_data', job.replyId, job.generation, job.leaseToken);
+    await rpc('complete_agent_reply', job.replyId, job.generation, job.leaseToken, 'rejected',
+      null, null, json([]), null, json({}), json({ status: 'rejected', reasons: ['synthetic'] }), 'agent-core-v6');
+    return { context, data, owner, job, runId };
+  }
+
+  const all = [...collectedCaptureSources, ...supplementalSources];
+  const { context, data } = await searchDataFor(all);
+  assert.equal(data.status, 'ok');
+  // 공고 API 필드와 주택형(공급면적)은 공고 출처가 허용될 때 들어간다.
+  assert.equal(data.notice.source, 'applyhome_apt');
+  assert.equal(data.notice.fields.MVN_PREARNGE_YM, '202812');
+  assert.equal(data.housingTypes.source, 'applyhome_apt_model');
+  assert.deepEqual(data.housingTypes.items.map(item => [item.modelNo, item.supplyAreaM2, item.topAmountWon]),
+    [['01', '112.40', '750000000']]);
+  // 문맥 noticeDocument와 달리 다른 주택형 호실·전체 길이 값·모든 납부 일정을 찾을 수 있다.
+  const doc = data.noticeDocument;
+  assert.equal(doc.source, 'applyhome_notice_pdf');
+  assert.ok(doc.complexInfo.fields[0].value.endsWith(' 끝'));
+  assert.deepEqual(doc.rooms.map(item => [item.room, item.status, item.salePriceWon ?? null, item.page]),
+    [['101동 101호', 'confirmed', '700000000', 5], ['205동 1203호', 'confirmed', '520000000', 6],
+      ['102동 102호', 'held', null, 5]]);
+  assert.equal(doc.rooms[2].requiredOptionsWon, undefined);
+  assert.ok(!JSON.stringify(doc).includes('업로드 301호'));
+  assert.ok(!JSON.stringify(doc).includes('999000000'));
+  assert.deepEqual(doc.paymentSchedules.map(item => [item.room, item.totalWon, item.page]), [['205동 1203호', '520000000', 9]]);
+  assert.equal(doc.roomsTruncated, false);
+  // 수집 실거래 행 전체(비교 단지 밖 거래 포함)와 수집 묶음 상태
+  assert.ok(data.trades.rows.length >= 3);
+  assert.equal(data.trades.totalRows, data.trades.rows.length);
+  assert.ok(data.trades.rows.some(row => row.won === '515000000' && row.contractDate === '2026-10-20' && row.floor === '7'));
+  assert.ok(data.trades.collections.every(col => ['apt_trade', 'apt_rights'].includes(col.source)));
+  assert.ok(!JSON.stringify(data).includes('naver_news'));
+  assert.ok(!JSON.stringify(data).includes(uploadId));
+  // 기존 문맥 함수는 그대로다(운영 작업자 하위 호환): 새 키를 붙이지 않는다.
+  assert.equal(Object.hasOwn(context, 'trades'), false);
+  assert.equal(Object.hasOwn(context, 'searchData'), false);
+  assert.ok(context.comparison && context.llmSourcePolicy);
+
+  // 공고문 출처가 LLM 미허용이면 공고문 자료가 빠지고, 실거래 출처 미허용이면 거래 행이 빠진다.
+  const noPdf = (await searchDataFor(all.filter(source => source !== 'applyhome_notice_pdf'))).data;
+  assert.equal(noPdf.status, 'ok');
+  assert.equal(Object.hasOwn(noPdf, 'noticeDocument'), false);
+  const noTrades = (await searchDataFor(['applyhome_apt', 'applyhome_apt_model'])).data;
+  assert.equal(Object.hasOwn(noTrades, 'trades'), false);
+  assert.equal(Object.hasOwn(noTrades, 'noticeDocument'), false);
+  assert.ok(noTrades.notice);
+
+  // 표시 권한이 철회된 출처가 있는 수집본은 아무 자료도 돌려주지 않는다.
+  const restricted = (await searchDataFor(all, { mutate: async () => {
+    await db.exec('reset role');
+    await db.exec("update public.source_registry set display_permission = 'denied' where id = 'apt_trade'");
+    await as('service_role');
+  } })).data;
+  assert.deepEqual(restricted, { status: 'restricted' });
+  // 활성 바인딩이 없는 업로드 문서가 수집본 문서 목록에 있으면 아무 자료도 돌려주지 않는다.
+  const unboundUpload = (await searchDataFor(all, { mutate: async (owner) => {
+    await db.exec('reset role');
+    await db.query(`update public.analysis_input_snapshots set result_snapshot = jsonb_insert(result_snapshot,
+      '{catalog,documents,0}', $2::jsonb) where analysis_id = $1`, [owner.analysisId, json({
+      id: uploadId, version: uploadVersion, source: 'upload', status: 'accepted', originCheck: 'confirmed',
+      houseManageNo: '9900000001', noticeNo: '9900000042', edition: 'synthetic-edition-1', reasons: [] })]);
+    await db.query('delete from private.snapshot_document_sources where snapshot_id in (select id from public.analysis_input_snapshots where analysis_id = $1)', [owner.analysisId]);
+    await as('service_role');
+  } })).data;
+  assert.deepEqual(unboundUpload, { status: 'restricted' });
+
+  // 임대 토큰이 다르거나 만료되면 읽을 수 없고, 사용자·익명 역할은 실행 권한이 없다.
+  const stale = await searchDataFor(all, { patch: false, mutate: async (_owner, job) => {
+    await assert.rejects(rpc('read_agent_reply_search_data', job.replyId, job.generation, randomUUID()), staleLease);
+    await assert.rejects(rpc('read_agent_reply_search_data', randomUUID(), job.generation, job.leaseToken), replyNotFound);
+  } });
+  assert.equal(stale.data.status, 'ok');
+  for (const role of ['anon', 'authenticated']) {
+    await as(role, role === 'authenticated' ? stale.owner.userId : '');
+    await assert.rejects(rpc('read_agent_reply_search_data', stale.job.replyId, stale.job.generation, stale.job.leaseToken), forbidden);
+  }
+  await db.exec('reset role');
+  const meta = await one(`select p.provolatile, p.prosecdef, p.proconfig,
+    has_function_privilege('public', p.oid, 'EXECUTE') as pub,
+    has_function_privilege('service_role', p.oid, 'EXECUTE') as svc
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'read_agent_reply_search_data'`);
+  assert.equal(meta.provolatile, 'v');
+  assert.equal(meta.prosecdef, true);
+  assert.ok(meta.proconfig?.includes('search_path=""'));
+  assert.deepEqual({ pub: meta.pub, svc: meta.svc }, { pub: false, svc: true });
+
+  // 합성 분석 실행은 수집 자료가 없으므로 unavailable이다(문맥만 검색).
+  const synthOwner = await createOwner();
+  const synth = await finishSyntheticRun(synthOwner);
+  await as('authenticated', synthOwner.userId);
+  await rpc('submit_analysis_chat_turn', synthOwner.analysisId, synth.runId, randomUUID(), '거래 알려줘', 'help');
+  await as('service_role');
+  const synthJob = await rpc('claim_agent_reply', 60);
+  assert.deepEqual(await rpc('read_agent_reply_search_data', synthJob.replyId, synthJob.generation, synthJob.leaseToken),
+    { status: 'unavailable' });
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await db.exec('reset role');
+});
