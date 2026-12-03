@@ -643,6 +643,184 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out['intent'], 'search_clarify')
         self.assertIn('희망 지역을', out['answer'])
 
+    def test_lookup_keyword_tokens_parity_and_overmatch_guards(self):
+        # 공통 합성 입력 표로 Python 토큰화 규칙을 검증한다.
+        fixture_path = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'lookup-keyword-tokens.json'
+        fixture = json.loads(fixture_path.read_text(encoding='utf-8'))
+        self.assertEqual(fixture['dataOrigin'], 'synthetic')
+        self.assertGreaterEqual(len(fixture['cases']), 30)
+        for entry in fixture['cases']:
+            with self.subTest(case=entry['id']):
+                self.assertEqual(agent_tools.lookup_keyword_tokens(entry['input']), entry['expected'])
+
+        # 합성 자료: 공고명 없이 지역명·주소 지역에 걸리는 짧은 단어·불용어·지역 어중 일치를 차단한다.
+        notices = make_synthetic_chat_context()['directoryIndex']['notices'] + [
+            {
+                'houseManageNo': '9900000303', 'noticeNo': '9900000303', 'edition': '2026-11-12',
+                'title': '합성 리버뷰', 'kind': 'new_sale', 'regionCode': None, 'regionName': None,
+                'addressRegion': '서울특별시 광진구 중곡동',
+                'application': {'start': '2026-11-20', 'end': '2026-11-26'}, 'applicationSegments': None,
+                'models': [], 'reasonCodes': ['region_unverified'],
+            },
+            {
+                'houseManageNo': '9900000404', 'noticeNo': '9900000404', 'edition': '2026-11-12',
+                'title': '합성 오션 시티', 'kind': 'new_sale', 'regionCode': '26110', 'regionName': '부산광역시 중구',
+                'addressRegion': None,
+                'application': {'start': '2026-11-20', 'end': '2026-11-26'}, 'applicationSegments': None,
+                'models': [], 'reasonCodes': [],
+            },
+        ]
+        ctx = make_synthetic_chat_context(notices=notices)
+        for query in ('청약 공고 알려줘', '아파트', '중', '동', '시', '구', '특별', '광역', '중구', '광진구', '동구 가람', '특별 가람'):
+            with self.subTest(overmatch=query):
+                res = agent_tools.execute_chat_tool('lookup_notices', {'query': query, 'mode': 'name'}, ctx)
+                self.assertEqual(res['counts']['matched'], 0)
+        city = agent_tools.execute_chat_tool('lookup_notices', {'query': '시티', 'mode': 'name'}, ctx)
+        self.assertEqual([n['houseManageNo'] for n in city['notices']], ['9900000404'])
+        addr = agent_tools.execute_chat_tool('lookup_notices', {'query': '중곡동 리버뷰', 'mode': 'name'}, ctx)
+        self.assertEqual([n['houseManageNo'] for n in addr['notices']], ['9900000303'])
+
+    def test_keyword_fallback_preserves_ambiguous_region_and_notes_partial_coverage(self):
+        notices = make_synthetic_chat_context()['directoryIndex']['notices'] + [
+            {
+                'houseManageNo': '9900000555', 'noticeNo': '9900000555', 'edition': '2026-11-12',
+                'title': '합성 중구 리버뷰', 'kind': 'new_sale', 'regionCode': '11140', 'regionName': '서울특별시 중구',
+                'application': {'start': '2026-11-28', 'end': '2026-11-30'}, 'applicationSegments': None,
+                'models': [], 'reasonCodes': [],
+            },
+            {
+                'houseManageNo': '9900000556', 'noticeNo': '9900000556', 'edition': '2026-11-12',
+                'title': '합성 송도 리버뷰', 'kind': 'new_sale', 'regionCode': None, 'regionName': None,
+                'application': {'start': '2026-11-28', 'end': '2026-11-30'}, 'applicationSegments': None,
+                'models': [], 'reasonCodes': ['region_unverified'],
+            },
+        ]
+        rec_regions = [
+            {'code': '11', 'name': '서울특별시'},
+            {'code': '11140', 'name': '서울특별시 중구'},
+            {'code': '26', 'name': '부산광역시'},
+            {'code': '26110', 'name': '부산광역시 중구'},
+        ]
+        request = {'regionQueries': None, 'budgetMaxWon': None, 'exclusiveArea': None, 'applicationStatuses': None,
+                   'budgetEvidence': None, 'areaEvidence': None, 'statusEvidence': None}
+
+        # 동명 공식 지역('중구')은 공고명 대체 조회로 가로채지 않고 확인 질문(search_clarify)을 유지한다.
+        ctx_complete = make_synthetic_chat_context(notices=notices, profile_conditions={'sale_price_budget_max_won': '750000000'})
+        ctx_complete['recommendationRegions'] = rec_regions
+        ambiguous_stub = agent_llm.StubProvider(scripted=[{
+            'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': {**request, 'regionQueries': ['중구']},
+        }])
+        ambiguous_out = agent_orchestrator.run_chat_turn('중구 청약 공고 정리해줘', ctx_complete, ambiguous_stub)
+        self.assertEqual(ambiguous_out['status'], 'answered', ambiguous_out['validation'])
+        self.assertEqual(ambiguous_out['intent'], 'search_clarify')
+        self.assertIsNone(ambiguous_out['lookupQuery'])
+
+        # 한 글자('중')만 남는 추천 요청도 대체 조회로 가로채지 않는다.
+        short_stub = agent_llm.StubProvider(scripted=[{
+            'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': request,
+        }])
+        short_out = agent_orchestrator.run_chat_turn('청약 중 공고 정리해줘', ctx_complete, short_stub)
+        self.assertEqual(short_out['intent'], 'search_clarify')
+        self.assertIsNone(short_out['lookupQuery'])
+
+        # 부분 수집(coverage=partial)에서 대체 조회가 공고를 찾으면 누락 가능성 단서를 붙인다.
+        ctx_partial = make_synthetic_chat_context(
+            coverage_status='partial', notices=notices, profile_conditions={'sale_price_budget_max_won': '750000000'})
+        ctx_partial['recommendationRegions'] = rec_regions
+        partial_stub = agent_llm.StubProvider(scripted=[{
+            'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': {**request, 'regionQueries': ['송도']},
+        }])
+        partial_out = agent_orchestrator.run_chat_turn('송도 청약 공고 정리해줘', ctx_partial, partial_stub)
+        self.assertEqual(partial_out['status'], 'answered', partial_out['validation'])
+        self.assertEqual(partial_out['intent'], 'lookup')
+        self.assertIn('누락', partial_out['answer'])
+
+        # 부분 수집에서 0건 단정 문구는 거부하고, 보류 문구는 허용한다.
+        ctx_partial_empty = make_synthetic_chat_context(coverage_status='partial', notices=[])
+        for bad_zero in ('조회 결과 0건입니다.', '해당 공고는 0건으로 조회됐습니다.', '일치하는 공고가 없습니다.', '조회 결과 0건이 확인되었습니다.'):
+            with self.subTest(bad_zero=bad_zero):
+                bad_stub = agent_llm.StubProvider(scripted=[
+                    tool_call_response('call_lk_zero', 'lookup_notices', {'query': '없는단지', 'mode': 'name'}),
+                    {'intent': 'lookup', 'answer': bad_zero, 'citations': [],
+                     'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+                     'lookupQuery': {'query': '없는단지', 'mode': 'name'}},
+                ])
+                rej = agent_orchestrator.run_chat_turn('없는단지 찾아줘', ctx_partial_empty, bad_stub)
+                self.assertEqual(rej['status'], 'rejected')
+                self.assertIn('status_false_normal_zero', rej['validation']['reasons'])
+
+        safe_partial_stub = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lk_safe', 'lookup_notices', {'query': '없는단지', 'mode': 'name'}),
+            {'intent': 'lookup', 'answer': '공유 색인의 공고 수집이 완전하지 않아 0건으로 확정하지 않습니다.',
+             'citations': [], 'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+             'lookupQuery': {'query': '없는단지', 'mode': 'name'}},
+        ])
+        safe_partial = agent_orchestrator.run_chat_turn('없는단지 찾아줘', ctx_partial_empty, safe_partial_stub)
+        self.assertEqual(safe_partial['status'], 'answered', safe_partial['validation'])
+
+    def test_chat_grounding_blocks_model_no_leak_area_swap_and_budget_rounding(self):
+        # 합성 자료: modelNo='5', 전용 84㎡형, 공급면적 112.40㎡, API 최고 분양가 8억 1,500만 원
+        notices = make_synthetic_chat_context()['directoryIndex']['notices']
+        notices[2] = {
+            **notices[2],
+            'moveIn': {'start': '2029-03', 'end': '2029-03'},
+            'models': [{'modelNo': '5', 'houseType': '084.0000A', 'supplyAreaM2': '112.40', 'apiTopPriceWon': '815000000'}],
+        }
+        ctx = make_synthetic_chat_context(notices=notices)
+
+        # 1) 짧은 숫자 modelNo('5')가 근거 없는 '5건'·'5%'를 통과시키면 안 된다.
+        bad_modelno = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lk_m', 'lookup_notices', {'query': '가람', 'mode': 'name'}),
+            {'intent': 'lookup', 'answer': '합성 가람 아파트 공고 5건을 찾았고 비율은 5%입니다.',
+             'citations': [], 'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+             'lookupQuery': {'query': '가람', 'mode': 'name'}},
+        ])
+        rej_m = agent_orchestrator.run_chat_turn('가람 알려줘', ctx, bad_modelno)
+        self.assertEqual(rej_m['status'], 'rejected')
+        self.assertIn('ungrounded_count', rej_m['validation']['reasons'])
+        self.assertIn('ungrounded_percent', rej_m['validation']['reasons'])
+
+        # 2) 공급면적(112.40㎡)과 전용면적·평형(84㎡형)을 뒤바꿔 표시하면 거부한다.
+        for swapped in (
+            '합성 가람 아파트는 전용 112.40㎡입니다.',
+            '합성 가람 아파트는 112.40㎡형입니다.',
+            '합성 가람 아파트의 공급면적은 84㎡입니다.',
+        ):
+            with self.subTest(swapped=swapped):
+                bad_area = agent_llm.StubProvider(scripted=[
+                    tool_call_response('call_lk_a', 'lookup_notices', {'query': '가람', 'mode': 'name'}),
+                    {'intent': 'lookup', 'answer': swapped,
+                     'citations': [], 'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+                     'lookupQuery': {'query': '가람', 'mode': 'name'}},
+                ])
+                rej_a = agent_orchestrator.run_chat_turn('가람 면적 알려줘', ctx, bad_area)
+                self.assertEqual(rej_a['status'], 'rejected')
+                self.assertIn('ungrounded_area', rej_a['validation']['reasons'])
+
+        # 3) lookup API 최고 분양가 반올림('약 8억 2,000만 원')은 허용하되, 검색 조건 예산 반올림('11억 4,000만 원' → '11억 원')은 거부한다.
+        ok_lookup_round = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lk_r', 'lookup_notices', {'query': '가람', 'mode': 'name'}),
+            {'intent': 'lookup', 'answer': '합성 가람 아파트 84㎡형(공급 112.40㎡)의 API 최고 분양가는 약 8억 2,000만 원입니다.',
+             'citations': [], 'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+             'lookupQuery': {'query': '가람', 'mode': 'name'}},
+        ])
+        ok_r = agent_orchestrator.run_chat_turn('가람 분양가 알려줘', ctx, ok_lookup_round)
+        self.assertEqual(ok_r['status'], 'answered', ok_r['validation'])
+
+        bad_budget_round = agent_llm.StubProvider(scripted=[{
+            'intent': 'search_confirm',
+            'answer': '서울특별시 광진구에서 최대 예산 11억 원으로 확인 카드를 준비했습니다.',
+            'citations': [],
+            'searchProposal': {'regionCodes': ['11215'], 'budgetMaxWon': '1140000000', 'exclusiveArea': None, 'moveIn': None, 'includeClosed': False},
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': None,
+        }])
+        rej_b = agent_orchestrator.run_chat_turn('광진구에서 11억 4천만 원 이하로 찾아줘', ctx, bad_budget_round)
+        self.assertEqual(rej_b['status'], 'rejected')
+        self.assertIn('ungrounded_amount', rej_b['validation']['reasons'])
+
     def test_agent_worker_processes_chat_queue_via_fallback_and_handles_failures(self):
         reply_id, msg_id, chat_id, token = (str(uuid4()) for _ in range(4))
         job = {

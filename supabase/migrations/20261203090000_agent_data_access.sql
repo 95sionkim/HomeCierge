@@ -240,27 +240,44 @@ revoke all on function private.analysis_notice_document(uuid,jsonb),
 grant execute on function public.read_agent_reply_context(uuid,integer,uuid) to service_role;
 
 -- 2) 채팅 홈: 게시 공고 문맥에 입주 예정월·주택형별 공급면적·API 최고 분양가를 더하고,
--- 바이트 상한으로 공고를 덜어 낼 때 사용자 발화의 공고명 키워드와 맞는 공고를 먼저 남긴다.
--- 단어 규칙은 src/server/notice-lookup.ts의 lookupKeywordTokens와 같다. 지역 판정에는 쓰지 않는다.
+-- 바이트 상한으로 공고를 덜어 낼 때 사용자 발화의 공고번호·공고명 키워드와 맞는 공고를 먼저 남긴다.
+-- 단어 규칙은 src/server/notice-lookup.ts의 lookupKeywordTokens, scripts/agent_tools.py의 lookup_keyword_tokens와 같다.
+-- 지역 판정에는 쓰지 않는다.
 create function private.chat_lookup_keywords(p_message text)
 returns text[] language sql immutable set search_path = '' as $$
-  select coalesce(array_agg(distinct token), '{}'::text[]) from (
-    select case when char_length(stripped) >= 2 then stripped else raw end as token
-    from (
-      select raw, regexp_replace(raw, '(에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$', '') as stripped
-      from regexp_split_to_table(lower(coalesce(p_message, '')), '[^0-9a-z가-힣]+') as words(raw)
-      where raw <> ''
-    ) split
-    where not (raw = any(array['청약','공고','공고명','분양','아파트','매물','단지','단지명','회차','모집','입주자모집공고',
-      '모집공고','찾아','찾아줘','찾아주세요','찾기','검색','검색해줘','조회','조회해줘','알려줘','알려주세요','보여줘',
+  with stopwords as (
+    select array[
+      '청약','공고','공고명','분양','아파트','매물','단지','단지명','회차','모집','입주자모집공고','모집공고',
+      '찾아','찾아줘','찾아주세요','찾기','검색','검색해줘','조회','조회해줘','알려줘','알려주세요','보여줘',
       '보여주세요','정보','관련','최근','이번','현재','신규','새','좀','해줘','주세요','줘',
-      '정리','정리해줘','확인','알아봐줘','언제','언제야','얼마','얼마야','어디','어디야','뭐야','있어','있나요','목록','리스트','일정','분양가','가격','입주']))
-      and raw !~ '(줘|주세요|줄래)$'
-      and not (stripped = any(array['청약','공고','공고명','분양','아파트','매물','단지','단지명','회차','모집',
-      '입주자모집공고','모집공고','찾아','찾기','검색','조회','정보','관련','최근','이번','현재','신규',
-      '정리','정리해줘','확인','알아봐줘','언제','언제야','얼마','얼마야','어디','어디야','뭐야','있어','있나요','목록','리스트','일정','분양가','가격','입주']))
-  ) tokens
-  where char_length(token) >= 2;
+      '정리','정리해줘','확인','알아봐줘','언제','언제야','얼마','얼마야','어디','어디야','뭐야','있어','있나요',
+      '목록','리스트','일정','분양가','가격','입주'
+    ]::text[] as words
+  ), split as (
+    select
+      raw,
+      ord,
+      regexp_replace(raw, '(에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$', '') as stripped
+    from regexp_split_to_table(lower(normalize(coalesce(p_message, ''), NFC)), '[^0-9a-z가-힣]+') with ordinality as w(raw, ord)
+    where raw <> ''
+  ), filtered as (
+    select
+      case when char_length(s.stripped) >= 2 then s.stripped else s.raw end as token,
+      s.ord
+    from split s
+    cross join stopwords sw
+    where not (s.raw = any(sw.words))
+      and s.raw !~ '(줘요?|주세요|줄래요?)$'
+      and not (s.stripped = any(sw.words))
+      and s.stripped !~ '(줘요?|주세요|줄래요?)$'
+  ), dedup as (
+    select token, min(ord) as first_ord
+    from filtered
+    where char_length(token) >= 2
+    group by token
+  )
+  select coalesce(array_agg(token order by first_ord), '{}'::text[])
+  from dedup;
 $$;
 
 -- 직전 정의: supabase/migrations/20261130113830_notice_directory_publication_scopes.sql
@@ -273,7 +290,9 @@ declare
   context jsonb := private.read_unbounded_chat_agent_context(p_reply_id, p_generation, p_lease_token);
   directory_notices jsonb := context#>'{directoryIndex,notices}';
   published jsonb;
+  pdf_allowed boolean := false;
   keywords text[];
+  number_tokens text[];
   limited_notices jsonb;
   context_notice_bytes constant integer := 1500000;
 begin
@@ -282,8 +301,11 @@ begin
   end if;
 
   -- 문맥에 남은 공고와 주택형에만 값을 더한다. 출처 권한으로 비운 주택형 목록은 비운 채로 둔다.
+  -- supplyAreaM2는 공식 공고 PDF 근거에서 나오므로 applyhome_notice_pdf의 LLM·표시 권한이 허용될 때만 포함한다.
   published := private.notice_directory_index_value();
   if jsonb_typeof(published->'notices') = 'array' then
+    pdf_allowed := private.source_llm_allowed('applyhome_notice_pdf')
+      and private.comparison_sources_permitted(array['applyhome_notice_pdf']);
     with source as (
       select distinct on (n.val->>'houseManageNo', n.val->>'noticeNo', n.val->>'edition')
         n.val->>'houseManageNo' as house_no, n.val->>'noticeNo' as notice_no, n.val->>'edition' as edition, n.val
@@ -297,8 +319,8 @@ begin
         'models', coalesce((
           select jsonb_agg(m.val || coalesce((
             select jsonb_strip_nulls(jsonb_build_object(
-              'supplyAreaM2', case when jsonb_typeof(sm.val->'supplyAreaM2') = 'string' then sm.val->'supplyAreaM2' end,
-              'apiTopPriceWon', case when sm.val->>'apiTopPriceWon' ~ '\A[0-9]{1,15}\Z' then sm.val->'apiTopPriceWon' end))
+              'supplyAreaM2', case when pdf_allowed and jsonb_typeof(sm.val->'supplyAreaM2') = 'string' then sm.val->'supplyAreaM2' end,
+              'apiTopPriceWon', case when sm.val->>'apiTopPriceWon' ~ '\A[0-9]{1,20}\Z' then sm.val->'apiTopPriceWon' end))
             from jsonb_array_elements(case when jsonb_typeof(s.val->'models') = 'array' then s.val->'models' else '[]'::jsonb end)
               as sm(val)
             where sm.val->>'modelNo' = m.val->>'modelNo'
@@ -315,17 +337,61 @@ begin
 
   if octet_length(directory_notices::text) > context_notice_bytes then
     keywords := private.chat_lookup_keywords(context->>'message');
-    with hits as (
-      select value, ordinality,
-        cardinality(keywords) > 0 and exists (
-          select 1 from unnest(keywords) as k(token)
-          where replace(lower(coalesce(value->>'title', '')), ' ', '') like '%' || k.token || '%'
-        ) as keyword_hit
+    number_tokens := coalesce((
+      select array_agg(distinct m[1])
+      from regexp_matches(regexp_replace(coalesce(context->>'message', ''), '-', '', 'g'), '[0-9]{4,10}', 'g') as m
+    ), '{}'::text[]);
+    with base as (
+      select
+        value,
+        ordinality,
+        regexp_replace(lower(normalize(coalesce(value->>'title', ''), NFC)), '[[:space:]]+', '', 'g') as compact_title
       from jsonb_array_elements(directory_notices) with ordinality
+    ), scored as (
+      select
+        value,
+        ordinality,
+        compact_title,
+        (cardinality(number_tokens) > 0 and exists (
+          select 1 from unnest(number_tokens) as num(token)
+          where (char_length(num.token) = 10 and (value->>'noticeNo' = num.token or value->>'houseManageNo' = num.token))
+             or (char_length(num.token) < 10 and (
+                  strpos(coalesce(value->>'noticeNo', ''), num.token) > 0
+                  or strpos(coalesce(value->>'houseManageNo', ''), num.token) > 0))
+        )) as number_hit,
+        case when cardinality(keywords) = 0 or compact_title = '' then 0
+          else (select count(*)::integer from unnest(keywords) as k(token) where strpos(compact_title, k.token) > 0)
+        end as title_hits
+      from base
+    ), hits as (
+      select
+        value,
+        ordinality,
+        number_hit,
+        title_hits,
+        case
+          when title_hits = 0 then false
+          when title_hits = cardinality(keywords) then true
+          else not exists (
+            select 1 from unnest(keywords) as k(token)
+            where strpos(compact_title, k.token) = 0
+              and not exists (
+                select 1
+                from unnest(array[value->>'regionName', value->>'addressRegion']) as reg(txt)
+                cross join lateral regexp_split_to_array(btrim(lower(normalize(coalesce(reg.txt, ''), NFC))), '[[:space:]]+') as rw(words)
+                cross join lateral generate_subscripts(rw.words, 1) as idx(i)
+                where reg.txt is not null and btrim(reg.txt) <> ''
+                  and left(array_to_string(rw.words[idx.i:array_upper(rw.words, 1)], ''), char_length(k.token)) = k.token
+              )
+          )
+        end as all_hit
+      from scored
     ), ranked as (
       select value, ordinality,
         row_number() over (
-          order by keyword_hit desc,
+          order by number_hit desc,
+            all_hit desc,
+            title_hits desc,
             (value#>>'{application,end}' >= context->>'asOf') desc nulls last,
             value->>'edition' desc, ordinality
         ) as priority

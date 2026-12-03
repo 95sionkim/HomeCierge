@@ -179,32 +179,46 @@ const lookupStopwords = new Set([
   '보여주세요', '정보', '관련', '최근', '이번', '현재', '신규', '새', '좀', '해줘', '주세요', '줘',
   '정리', '정리해줘', '확인', '알아봐줘', '언제', '언제야', '얼마', '얼마야', '어디', '어디야', '뭐야', '있어', '있나요', '목록', '리스트', '일정', '분양가', '가격', '입주',
 ]);
-// '정리해줘'·'알아봐 줄래'처럼 요청으로 끝나는 단어는 공고명 단어로 쓰지 않는다.
-const lookupRequestEnding = /(?:줘|주세요|줄래)$/u;
+// '정리해줘'·'알려줘요'·'알아봐 줄래요'처럼 요청으로 끝나는 단어는 공고명 단어로 쓰지 않는다.
+const lookupRequestEnding = /(?:줘요?|주세요|줄래요?)$/u;
 const lookupParticlePattern = /(?:에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$/u;
 
 export function lookupKeywordTokens(value: string): string[] {
   const tokens: string[] = [];
-  for (const raw of value.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+  for (const raw of value.normalize('NFC').toLowerCase().split(/[^0-9a-z가-힣]+/u)) {
     if (!raw || lookupStopwords.has(raw) || lookupRequestEnding.test(raw)) continue;
     const stripped = raw.replace(lookupParticlePattern, '');
-    if (lookupStopwords.has(stripped)) continue;
+    if (lookupStopwords.has(stripped) || lookupRequestEnding.test(stripped)) continue;
     const token = Array.from(stripped).length >= 2 ? stripped : raw;
+    if (Array.from(token).length < 2) continue;
     if (!tokens.includes(token)) tokens.push(token);
   }
-  // 한 글자 단어는 다른 단어가 있으면 빼서 거의 모든 공고명과 맞는 일을 막는다.
-  const meaningful = tokens.filter(token => Array.from(token).length >= 2);
-  return meaningful.length ? meaningful : tokens;
+  return tokens;
 }
 
-function lookupNameMatcher(query: string): (texts: (string | null)[]) => boolean {
+function regionWordSuffixes(value: string): string[] {
+  const words = value.normalize('NFC').toLowerCase().trim().split(/\s+/u).filter(Boolean);
+  const suffixes: string[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    suffixes.push(words.slice(i).join(''));
+  }
+  return suffixes;
+}
+
+function lookupNameMatcher(query: string): (title: string | null, regionTexts: (string | null)[]) => boolean {
   const compactNeedle = compactSearchText(query);
   const tokens = lookupKeywordTokens(query);
-  return texts => {
-    const haystacks = texts.filter((text): text is string => typeof text === 'string').map(compactSearchText);
-    if (!haystacks.length) return false;
-    if (compactNeedle && haystacks[0] !== undefined && texts[0] !== null && haystacks[0].includes(compactNeedle)) return true;
-    return tokens.length > 0 && tokens.every(token => haystacks.some(text => text.includes(token)));
+  return (title, regionTexts) => {
+    if (!tokens.length || typeof title !== 'string') return false;
+    const compactTitle = compactSearchText(title);
+    if (!compactTitle) return false;
+    if (compactNeedle && compactTitle.includes(compactNeedle)) return true;
+    if (!tokens.some(token => compactTitle.includes(token))) return false;
+    const suffixes = regionTexts
+      .filter((text): text is string => typeof text === 'string' && text.trim().length > 0)
+      .flatMap(regionWordSuffixes);
+    return tokens.every(token =>
+      compactTitle.includes(token) || suffixes.some(suffix => suffix.startsWith(token)));
   };
 }
 
@@ -423,12 +437,15 @@ export function evaluateNoticeLookup(index: unknown, query: NoticeLookupQuery, a
         ? notice.noticeNo === query.normalized || notice.houseManageNo === query.normalized
         : notice.noticeNo.includes(query.normalized) || notice.houseManageNo.includes(query.normalized);
       if (exact) matched.push(notice);
-    } else if (nameMatches && nameMatches([
-      notice.title,
-      notice.regionCode !== null ? regions.names.get(notice.regionCode) ?? null : null,
-      notice.addressRegion ?? null,
-    ])) {
-      matched.push(notice);
+    } else if (nameMatches) {
+      const regionVerified = notice.regionCode !== null && regions.codes.size > 0
+        && !notice.reasonCodes.includes('region_unverified');
+      if (nameMatches(notice.title, [
+        regionVerified ? regions.names.get(notice.regionCode!) ?? null : null,
+        regionVerified ? null : notice.addressRegion ?? null,
+      ])) {
+        matched.push(notice);
+      }
     }
   }
 

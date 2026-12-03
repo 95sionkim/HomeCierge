@@ -1761,7 +1761,19 @@ _CHAT_UNCONFIRMED_EXEC_RE = re.compile(
 )
 
 _CHAT_FALSE_ZERO_RE = re.compile(
-    r'(?:정상\s*)?0\s*건(?:으로|이)\s*(?:확정|확인됐|없습니다)(?!\s*(?:라고|이라고)\s*확정하지)'
+    r'(?:정상\s*)?0\s*(?:건|개)(?:으로|로|이|가)?\s*(?:확정|확인|조회)(?:됐|되었|했|합|됩|입)'
+)
+
+_CHAT_UNQUALIFIED_ZERO_RE = re.compile(
+    r'(?:'
+    r'(?:정상\s*)?0\s*(?:건|개)\s*(?:입니다|이에요|예요|이\s*없습니다|없습니다)'
+    r'|(?:일치하는|해당|맞는|조회된|등록된|게시된)?\s*공고(?:가|는|를)\s*(?:없습니다|찾지\s*못했|찾을\s*수\s*없)'
+    r')'
+)
+
+_CHAT_PARTIAL_CAVEAT_RE = re.compile(
+    r'(?:수집이\s*완전하지\s*않|부분\s*수집|일부\s*(?:만|수집|누락)|누락(?:된|될)'
+    r'|확정(?:하지|할\s*수)\s*(?:않|없)|단정(?:하지|할\s*수)\s*(?:않|없))'
 )
 
 _EXPLICIT_PROVINCE_DISTRICT_RE = re.compile(
@@ -1808,26 +1820,51 @@ def _ingest_text_tokens_into_chat_grounding(text, grounded, catalog):
         if 1 <= mo <= 12:
             grounded['months'].add(f'{y:04d}-{mo:02d}')
 
-    for m in re.finditer(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만?(?:\s*원)?', text):
-        val = _to_decimal(m.group(1)) * _HUNDRED_MILLION + _to_decimal(m.group(2)) * _TEN_MILLION
-        grounded['amountsWon'].add(val.normalize())
-    for m in re.finditer(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만(?:\s*원)?', text):
-        val = _to_decimal(m.group(1)) * _HUNDRED_MILLION + _to_decimal(m.group(2)) * _TEN_THOUSAND
-        grounded['amountsWon'].add(val.normalize())
-    for m in re.finditer(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억(?:\s*원)?', text):
-        val = _to_decimal(m.group(1)) * _HUNDRED_MILLION
-        grounded['amountsWon'].add(val.normalize())
-    for m in re.finditer(r'(\d+(?:,\d{3})*)\s*천\s*만(?:\s*원)?', text):
-        val = _to_decimal(m.group(1)) * _TEN_MILLION
-        grounded['amountsWon'].add(val.normalize())
-    for m in re.finditer(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원', text):
-        val = _to_decimal(m.group(1)) * _TEN_THOUSAND
-        grounded['amountsWon'].add(val.normalize())
-    for m in re.finditer(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원', text):
+    amount_scan = text
+    for pattern, unit, sub_unit in (
+        (r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만?(?:\s*원)?', _HUNDRED_MILLION, _TEN_MILLION),
+        (r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만(?:\s*원)?', _HUNDRED_MILLION, _TEN_THOUSAND),
+        (r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억(?:\s*원)?', _HUNDRED_MILLION, None),
+        (r'(\d+(?:,\d{3})*)\s*천\s*만(?:\s*원)?', _TEN_MILLION, None),
+        (r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원', _TEN_THOUSAND, None),
+        (r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원', Decimal('1'), None),
+    ):
+        def _record_amount(m, u=unit, su=sub_unit):
+            main = _to_decimal(m.group(1))
+            sub = _to_decimal(m.group(2)) if su is not None else Decimal('0')
+            if main is not None and sub is not None:
+                grounded['amountsWon'].add((main * u + sub * (su or 0)).normalize())
+            return ' ' * (m.end() - m.start())
+        amount_scan = re.sub(pattern, _record_amount, amount_scan)
+
+    for m in re.finditer(
+        r'공급(?:\s*면적)?\s*(?:은|는|이|가|:)?\s*(?:약\s*)?'
+        r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:[~–-]\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*)?(?:㎡|m²|m2|제곱미터)',
+        text,
+    ):
+        for grp in (m.group(1), m.group(2)):
+            if grp:
+                val = _to_decimal(grp)
+                if val is not None:
+                    grounded['supplyAreasM2'].add(val.normalize())
+                    grounded['areasM2'].add(val.normalize())
+    for m in re.finditer(
+        r'(?:주거\s*)?전용(?:\s*(?:면적|평형))?\s*(?:은|는|이|가|:)?\s*(?:약\s*)?'
+        r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:(?:㎡|m²|m2|제곱미터)\s*형?)?\s*'
+        r'(?:[~–-]\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*)?(?:㎡|m²|m2|제곱미터)\s*형?',
+        text,
+    ):
+        for grp in (m.group(1), m.group(2)):
+            if grp:
+                val = _to_decimal(grp)
+                if val is not None:
+                    grounded['exclusiveAreasM2'].add(val.normalize())
+                    grounded['areasM2'].add(val.normalize())
+    for m in re.finditer(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:㎡|m²|m2|제곱미터)\s*형', text):
         val = _to_decimal(m.group(1))
         if val is not None:
-            grounded['amountsWon'].add(val.normalize())
-
+            grounded['exclusiveAreasM2'].add(val.normalize())
+            grounded['areasM2'].add(val.normalize())
     for m in re.finditer(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*[~–-]\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:㎡|m²|m2|제곱미터)', text):
         for grp in (m.group(1), m.group(2)):
             val = _to_decimal(grp)
@@ -1877,11 +1914,15 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         'months': set(),
         'monthDays': set(),
         'amountsWon': set(),
+        'roundableAmounts': set(),
         'areasM2': set(),
+        'exclusiveAreasM2': set(),
+        'supplyAreasM2': set(),
         'areasPyeong': set(),
         'percents': set(),
         'counts': set(),
         'identifiers': {'O-3', 'S-01', 'S-02'},
+        'modelNos': set(),
         'regionNames': set(),
     }
 
@@ -1900,18 +1941,26 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         if isinstance(value, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}', value):
             grounded['months'].add(value)
 
-    def add_amount(value):
+    def add_amount(value, *, roundable=False):
         dec = _to_decimal(value)
         if dec is not None and dec >= 0:
-            grounded['amountsWon'].add(dec.normalize())
+            norm = dec.normalize()
+            grounded['amountsWon'].add(norm)
+            if roundable and dec > 0:
+                grounded['roundableAmounts'].add(dec)
 
-    def add_area(value, unit='m2'):
+    def add_area(value, unit='m2', *, basis=None):
         dec = _to_decimal(value)
         if dec is not None and dec >= 0:
+            norm = dec.normalize()
             if unit == 'pyeong':
-                grounded['areasPyeong'].add(dec.normalize())
+                grounded['areasPyeong'].add(norm)
             else:
-                grounded['areasM2'].add(dec.normalize())
+                grounded['areasM2'].add(norm)
+                if basis == 'exclusive':
+                    grounded['exclusiveAreasM2'].add(norm)
+                elif basis == 'supply':
+                    grounded['supplyAreasM2'].add(norm)
 
     def add_ident(value):
         if isinstance(value, str) and value.strip():
@@ -1937,11 +1986,11 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
     if sc.get('region_codes'):
         grounded['counts'].add(len(sc['region_codes']))
     add_amount(sc.get('sale_price_budget_max_won'))
-    # 희망 평형(㎡형)의 숫자는 답변에서 '59㎡형'처럼 ㎡ 숫자로 검사된다. 이전 기준 공급면적 저장값도 언급될 수 있다.
-    add_area(sc.get('exclusive_area_class_min'), 'm2')
-    add_area(sc.get('exclusive_area_class_max'), 'm2')
-    add_area(sc.get('supply_area_min_m2'), 'm2')
-    add_area(sc.get('supply_area_max_m2'), 'm2')
+    # 희망 평형(㎡형)의 숫자는 전용면적·평형으로, 이전 기준 공급면적 저장값은 공급면적으로 분리해 검사한다.
+    add_area(sc.get('exclusive_area_class_min'), 'm2', basis='exclusive')
+    add_area(sc.get('exclusive_area_class_max'), 'm2', basis='exclusive')
+    add_area(sc.get('supply_area_min_m2'), 'm2', basis='supply')
+    add_area(sc.get('supply_area_max_m2'), 'm2', basis='supply')
 
     directory = context.get('directoryIndex') if isinstance(context.get('directoryIndex'), dict) else None
     if directory is not None:
@@ -1974,8 +2023,8 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         add_amount(res.get('parsedBudgetMaxWon'))
         pea = res.get('parsedExclusiveArea') if isinstance(res.get('parsedExclusiveArea'), dict) else None
         if pea:
-            add_area(pea.get('min'), 'm2')
-            add_area(pea.get('max'), 'm2')
+            add_area(pea.get('min'), 'm2', basis='exclusive')
+            add_area(pea.get('max'), 'm2', basis='exclusive')
         pmi = res.get('parsedMoveIn') if isinstance(res.get('parsedMoveIn'), dict) else None
         if pmi:
             add_month(pmi.get('start'))
@@ -2019,17 +2068,29 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             if models:
                 grounded['counts'].add(len(models))
             for model in models:
-                add_ident(model.get('modelNo'))
-                add_ident(model.get('houseType'))
+                model_no = model.get('modelNo')
+                if isinstance(model_no, str) and model_no.strip():
+                    clean_model_no = model_no.strip()
+                    if re.fullmatch(r'[0-9]+', clean_model_no):
+                        # 짧은 숫자 modelNo('01', '5')가 '5건'·'5%' 같은 수량으로 잘못 소비되지 않게 분리한다.
+                        grounded['modelNos'].add(clean_model_no)
+                    else:
+                        add_ident(clean_model_no)
                 house_type = model.get('houseType')
-                type_area = re.match(r'\s*([0-9]{1,4}(?:\.[0-9]+)?)', house_type) if isinstance(house_type, str) else None
-                if type_area:
-                    # 주택형 표기의 전용면적과 그 정수부(㎡형). 공급면적과 섞지 않고 각각 따로 근거로 둔다.
-                    exclusive = Decimal(type_area.group(1))
-                    add_area(exclusive)
-                    add_area(int(exclusive))
-                add_area(model.get('supplyAreaM2'))
-                add_amount(model.get('apiTopPriceWon'))
+                if isinstance(house_type, str) and house_type.strip():
+                    clean_ht = house_type.strip()
+                    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', clean_ht):
+                        add_ident(clean_ht)
+                    type_area = re.match(r'\s*([0-9]{1,4}(?:\.[0-9]+)?)', clean_ht)
+                    if type_area:
+                        # 주택형 표기의 전용면적과 그 정수부(㎡형). 공급면적과 섞지 않고 각각 따로 근거로 둔다.
+                        exclusive = Decimal(type_area.group(1))
+                        area_class = int(exclusive)
+                        if 1 <= area_class <= 999:
+                            add_area(exclusive, 'm2', basis='exclusive')
+                            add_area(area_class, 'm2', basis='exclusive')
+                add_area(model.get('supplyAreaM2'), 'm2', basis='supply')
+                add_amount(model.get('apiTopPriceWon'), roundable=True)
 
     # 4) 검증 통과한 제안 객체
     if isinstance(search_proposal, dict):
@@ -2040,8 +2101,8 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         add_amount(search_proposal.get('budgetMaxWon'))
         ea = search_proposal.get('exclusiveArea') if isinstance(search_proposal.get('exclusiveArea'), dict) else None
         if ea:
-            add_area(ea.get('min'), 'm2')
-            add_area(ea.get('max'), 'm2')
+            add_area(ea.get('min'), 'm2', basis='exclusive')
+            add_area(ea.get('max'), 'm2', basis='exclusive')
         mi = search_proposal.get('moveIn') if isinstance(search_proposal.get('moveIn'), dict) else None
         if mi:
             add_month(mi.get('start'))
@@ -2055,8 +2116,8 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             for code in codes:
                 add_region_code(code)
         add_amount(patch.get('sale_price_budget_max_won'))
-        add_area(patch.get('exclusive_area_class_min'), 'm2')
-        add_area(patch.get('exclusive_area_class_max'), 'm2')
+        add_area(patch.get('exclusive_area_class_min'), 'm2', basis='exclusive')
+        add_area(patch.get('exclusive_area_class_max'), 'm2', basis='exclusive')
 
     if isinstance(lookup_query, dict):
         add_ident(lookup_query.get('query'))
@@ -2123,14 +2184,14 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
 
     remaining = re.sub(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일', check_md, remaining)
 
-    # 4) 금액 (원 생략된 '7억', '7억 5천만' 포함). 근거 금액을 답변 자릿수에서 반올림한 표현도 인정한다.
+    # 4) 금액 (원 생략된 '7억', '7억 5천만' 포함). 조회 API 최고 분양가만 반올림 표현을 인정하고 예산 조건은 정확히 대조한다.
     rounding_cache = {}
 
     def verify_amount(won_dec, raw):
         norm = won_dec.normalize()
         checked.append(('amount', raw))
         if norm not in grounded['amountsWon'] and not _rounded_amount_grounded(
-                norm, grounded['amountsWon'], rounding_cache):
+                norm, grounded['roundableAmounts'], rounding_cache):
             ungrounded.append(('amount', raw))
 
     def check_eok_cheonman(match):
@@ -2177,7 +2238,39 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
                 checked.append(('identifier', ident))
                 remaining = ident_pattern.sub(consume, remaining)
 
-    # 6) 면적 (㎡ / 평)
+    # 6) 면적 (공급면적·전용면적(평형)을 섞지 않고 따로 검사한 뒤 무표지 ㎡·평을 검사한다)
+    def check_typed_area(target_key):
+        def _handler(match):
+            groups = [g for g in match.groups() if g]
+            for grp in groups:
+                val = _to_decimal(grp)
+                checked.append(('area', grp))
+                if val is None or val.normalize() not in grounded[target_key]:
+                    ungrounded.append(('area', match.group(0)))
+            return consume(match)
+        return _handler
+
+    remaining = re.sub(
+        r'공급(?:\s*면적)?\s*(?:은|는|이|가|:)?\s*(?:약\s*)?'
+        r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:[~–-]\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*)?(?:㎡|m²|m2|제곱미터)',
+        check_typed_area('supplyAreasM2'),
+        remaining,
+    )
+
+    remaining = re.sub(
+        r'(?:주거\s*)?전용(?:\s*(?:면적|평형))?\s*(?:은|는|이|가|:)?\s*(?:약\s*)?'
+        r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:(?:㎡|m²|m2|제곱미터)\s*형?)?\s*'
+        r'(?:[~–-]\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*)?(?:㎡|m²|m2|제곱미터)\s*형?',
+        check_typed_area('exclusiveAreasM2'),
+        remaining,
+    )
+
+    remaining = re.sub(
+        r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:㎡|m²|m2|제곱미터)\s*형',
+        check_typed_area('exclusiveAreasM2'),
+        remaining,
+    )
+
     def check_area_range(match):
         for grp in (match.group(1), match.group(2)):
             val = _to_decimal(grp)
@@ -2239,6 +2332,16 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
         return consume(match)
 
     remaining = re.sub(r'(\d+)\s*(?:건|개|곳|회차|자리)', check_count, remaining)
+
+    # 8-1) 짧은 숫자 modelNo는 수량·단위 검사를 통과한 뒤 '모델 01'·'주택형 번호 5'처럼 표지가 붙은 경우만 소비한다.
+    for model_no in sorted(grounded['modelNos'], key=len, reverse=True):
+        model_pattern = re.compile(
+            r'(?:(?:모델|주택형)(?:\s*번호)?|modelNo)\s*[:=#]?\s*' + re.escape(model_no) + r'(?![0-9A-Za-z.,])',
+            re.I,
+        )
+        if model_pattern.search(remaining):
+            checked.append(('identifier', model_no))
+            remaining = model_pattern.sub(consume, remaining)
 
     # 9) 소비되지 않은 나머지 단독 숫자
     all_numeric = (
@@ -2310,7 +2413,12 @@ def _keyword_lookup_fallback(message, context):
     matched = counts.get('matched')
     if type(matched) is not int or matched < 1:
         return None
-    answer = (f'"{keywords}"와 공고명이 맞는 게시 공고 {matched}건을 찾았습니다. '
+    coverage = result.get('coverage') if isinstance(result.get('coverage'), dict) else {}
+    coverage_note = (
+        ' 공유 색인의 공고 수집이 완전하지 않아 누락된 회차가 있을 수 있습니다.'
+        if coverage.get('status') != 'complete' else ''
+    )
+    answer = (f'"{keywords}"와 공고명이 맞는 게시 공고 {matched}건을 찾았습니다.{coverage_note} '
               '공고 회차 보기에서 회차별 공고일·접수 일정·주택형을 확인해 주세요. 공식 지역 이름으로 말씀하시면 예산에 맞는 공고도 찾아 드립니다.')
     citations = [{'kind': 'notice', 'reference': 'lookup_notices', 'label': '게시 공고 목록(공고명 키워드)'}]
     return {'query': keywords, 'mode': 'name'}, answer, citations, result
@@ -2448,16 +2556,19 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
 
     recommendation = None
     if intent == 'recommendations':
-        recommendation, recommendation_answer, recommendation_errors = resolve_chat_recommendation_request(
-            raw_recommendation, message, context,
+        recommendation, recommendation_answer, recommendation_errors, recommendation_details = (
+            resolve_chat_recommendation_request(raw_recommendation, message, context, return_details=True)
         )
         reasons.extend(recommendation_errors)
         if recommendation_answer:
             answer_clean = recommendation_answer
         if recommendation is None:
             intent = 'search_clarify'
+            # 동명 공식 지역('ambiguous')이나 지역 과다('too_many')는 확인 질문을 유지하고,
+            # 비공식 단지명·별칭('unknown')이나 지역 미기재('missing')일 때만 공고명 키워드 대체 조회를 시도한다.
+            region_status = recommendation_details.get('regionStatus')
             fallback = (_keyword_lookup_fallback(message, context)
-                        if not recommendation_errors and '희망 지역을' in (recommendation_answer or '') else None)
+                        if not recommendation_errors and region_status in ('unknown', 'missing') else None)
             if fallback is not None:
                 # 공식 행정구역이 아닌 단지명·별칭(예: 송도)은 지역 조건으로 바꾸지 않고 공고명 키워드 조회로 안내한다.
                 intent = 'lookup'
@@ -2484,6 +2595,8 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         cov_status = (directory.get('coverage') or {}).get('status') if isinstance(directory, dict) and isinstance(directory.get('coverage'), dict) else None
         if cov_status and cov_status != 'complete':
             match = _CHAT_FALSE_ZERO_RE.search(answer_clean)
+            if not match and not _CHAT_PARTIAL_CAVEAT_RE.search(answer_clean):
+                match = _CHAT_UNQUALIFIED_ZERO_RE.search(answer_clean)
             if match:
                 reasons.append('status_false_normal_zero')
                 forbidden_matches.append({'code': 'status_false_normal_zero', 'text': match.group(0)})
