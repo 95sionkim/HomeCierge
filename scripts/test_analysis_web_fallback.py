@@ -657,12 +657,24 @@ class AnalysisWebFallbackTests(unittest.TestCase):
     def test_unsafe_or_uncited_statements_are_not_displayed(self):
         result, _ = process(planned('주택 제도'), {'passages': [
             {'text': '이 청약을 강력 추천합니다.', 'citations': [SOURCE]},
+            {'text': '이 청약을 **강력** **추천**합니다.', 'citations': [SOURCE]},
             {'text': '출처를 확인할 수 없는 내용입니다.', 'citations': []},
             {'text': '검증되지 않은 내용입니다.', 'citations': [{'reference': 'javascript:void(0)', 'label': '자료'}]},
         ]})
         self.assertFalse(result['citations'])
         self.assertNotIn('강력 추천', result['answer'])
         self.assertIn('출처를 확인하지 못했습니다', result['answer'])
+
+    def test_web_passages_strip_markdown_emphasis_and_keep_multiline_facts(self):
+        result, _ = process(planned('합성 인근 철도 노선 계획'), {'passages': [
+            {'text': '**합성 A선**은 2028년 개통 예정으로 안내됩니다.', 'citations': [SOURCE]},
+            {'text': '__합성 B선__은 기본계획 검토 단계입니다.', 'citations': [SOURCE]},
+        ]})
+        self.assertEqual(result['status'], 'answered')
+        self.assertNotIn('**', result['answer'])
+        self.assertNotIn('__', result['answer'])
+        self.assertIn('합성 A선은 2028년 개통 예정으로 안내됩니다. [1]', result['answer'])
+        self.assertIn('합성 B선은 기본계획 검토 단계입니다. [1]', result['answer'])
 
 
 if __name__ == '__main__':
