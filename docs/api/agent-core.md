@@ -9,19 +9,27 @@
 | 모듈 | 역할 |
 | --- | --- |
 | [`scripts/agent_llm.py`](../../scripts/agent_llm.py) | 공급자 인터페이스(`LLMProvider`), OpenAI Responses API(`POST https://api.openai.com/v1/responses`) 어댑터(`OpenAIResponsesProvider`), PRD §7.6.1 단가표 기반 비용 추정, 테스트·오프라인 회귀용 합성 대역(`StubProvider`, 비교 대화·채팅 홈 겸용) |
-| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v3`, `AGENT_TURN_OUTPUT_SCHEMA`) 및 채팅 홈용(`chat-agent-v4`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
-| [`scripts/agent_tools.py`](../../scripts/agent_tools.py) | 비교 대화 도구 4종(`read_comparison_summary`, `explain_holds`, `propose_period_change`, `propose_condition_change`)과 출처별 `llm_permission` 필터, 채팅 홈 도구 4종(`lookup_notices`, `extract_search_conditions`, `propose_shared_profile_change`, `describe_service_capabilities`). 제안 도구는 초안만 만들며 검증·실행·저장은 서버와 DB가 수행 |
-| [`scripts/agent_orchestrator.py`](../../scripts/agent_orchestrator.py) | 비교 대화 턴(`run_turn`, `validate_turn_output`) 및 채팅 홈 턴(`run_chat_turn`, `validate_chat_turn_output`). 도구 호출 루프, A-58 근거(숫자·금액·면적·날짜·건수·행정구역명) 일치·금지 표현·제안 형식 검증 |
+| [`scripts/agent_prompts.py`](../../scripts/agent_prompts.py) | 비교 대화용(`agent-core-v4`, `AGENT_TURN_OUTPUT_SCHEMA`, 공고문 원문 확인 도구 `read_notice_document`) 및 채팅 홈용(`chat-agent-v5`, `CHAT_TURN_OUTPUT_SCHEMA`, Q-57의 일회성 공고 추천 조건과 Q-53의 전용 평형) 한국어 시스템 프롬프트와 외부 자료·질문 구분 태그(`<DATA_JSON>`, `<RECENT_MESSAGES>`, `<USER_MESSAGE>`) |
+| [`scripts/agent_tools.py`](../../scripts/agent_tools.py) | 비교 대화 도구 4종(`read_comparison_summary`, `explain_holds`, `propose_period_change`, `propose_condition_change`)과 출처별 `llm_permission` 필터, 채팅 홈 도구 4종(`lookup_notices`, `extract_search_conditions`, `propose_shared_profile_change`, `describe_service_capabilities`). `lookup_notices`는 공고명 키워드를 단어 단위로 대조하고 회차별 접수 일정·입주 예정월·주택형·공급면적·API 최고 분양가를 돌려준다. 제안 도구는 초안만 만들며 검증·실행·저장은 서버와 DB가 수행 |
+| [`scripts/agent_orchestrator.py`](../../scripts/agent_orchestrator.py) | 비교 대화 턴(`run_turn`, `validate_turn_output`, 공고문 원문 확인 `_read_notice_document`) 및 채팅 홈 턴(`run_chat_turn`, `validate_chat_turn_output`, 공고명 키워드 대체 조회 `_keyword_lookup_fallback`). 도구 호출 루프, A-58 근거(숫자·금액·면적·날짜·건수·행정구역명) 일치·금지 표현·제안 형식 검증 |
 | [`scripts/agent_cli.py`](../../scripts/agent_cli.py) | 합성 또는 고정 `comparison/v1` 파일로 한 턴을 실행해 JSON을 출력하는 CLI(`--provider stub|openai`, `--model`). Colab과 평가셋 비교에서 직접 재사용 |
-| [`scripts/agent_worker.py`](../../scripts/agent_worker.py) | DB 대기열에서 비교 대화(`claim_agent_reply`) 및 채팅 홈(`claim_chat_agent_reply`) 에이전트 응답을 임대·실행·검증·저장하는 작업자 모듈(`manage_notice_services.py`의 `agent` 역할이 호출) |
+| [`scripts/agent_worker.py`](../../scripts/agent_worker.py) | DB 대기열에서 비교 대화(`claim_agent_reply`) 및 채팅 홈(`claim_chat_agent_reply`) 에이전트 응답을 임대·실행·검증·저장하는 작업자 모듈(`manage_notice_services.py`의 `agent` 역할이 호출). 공고문 원문 확인 시 `fetch_official_notice_pdfs`로 청약홈 공식 PDF를 다시 받는다(요청 20초, 전체 60초) |
 
 금액·면적·지역·통계·권한·승인 여부는 기존과 동일하게 서버 코드가 판정한다. LLM은 의도 해석, 조건 변경 제안 초안, 구조화 근거를 연결한 한국어 설명만 맡는다.
 
 ## 분석에 없는 공개 정보를 검색한다
 
-분석 대화에서 법령을 물으면 적용 시점에 맞는 공식 원문을 검색해 인용한다. `agent-core-v3`는 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
+분석 대화에서 법령을 물으면 적용 시점에 맞는 공식 원문을 검색해 인용한다. `agent-core-v4`는 구조화 응답에 `externalQuery`를 둔다. 답을 분석 내부에서 확인한 경우 검색을 생략한다. 분석·공고문 자료로 답할 수 없는 부분이 남으면 "확인할 수 없습니다"로 끝내지 않고 `externalQuery`로 공개 정보를 찾는다. 외부 정보가 필요한 경우 서버는 공개 검색어만 같은 모델의 별도 Responses 요청에 보낸다. 검색을 수행한 뒤 필요하면 원문 열기와 문서 내 찾기를 포함해 최대 세 차례 도구를 사용할 수 있다. 웹 요청의 기본 총 시간 한도는 45초다. 비교 원본·사용자 프로필·업로드를 검색 요청에 첨부하지 않는다. 검색 도구가 조회한 출처 중 URL 인용이 연결된 설명만 원문 링크와 함께 답변에 덧붙인다. `external_web` 인용은 저장 및 다시 열기를 지원한다. 검색 실패와 인용 가능한 결과가 없는 경우에는 각각 그 상태를 알려준다. 분석 부분은 기존 검증기로 확인하고 검색 내용은 계산·조건 변경에 사용하지 않는다. [OpenAI 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 같은 채팅에서 지역만 바꾸면 사용자가 해당 발화를 보낸 시점에 이미 받았던 추천 조건을 이어받는다. 워커는 서버가 저장한 조건과 새 발화를 결합한다. 모델에는 이전 추천 결과가 있었다는 표시만 전달한다.
+
+## 분석 자료와 공고문으로 답한다
+
+2026-12-03 사용자 요청(Q-64)에 따라 분석 대화는 분석에 쓴 수집 자료를 직접 읽고 답한다.
+
+- **수집 자료**: 작업자는 `read_agent_reply_context`가 출처 권한(`llmSourcePolicy.allowedSources`)으로 이미 걸러 낸 비교 결과를 그대로 모델에 전달한다. 이전 작업자는 같은 결과를 빈 권한표로 한 번 더 걸러 공고 가격(`noticePrice`)과 비교 단지(`comparables`의 `tradeStats`·`observations`)를 모두 지웠다. 이 때문에 실거래 질문에 답하지 못했다. 작업자 문맥에 `sourcePermissions`가 따로 있으면 이전처럼 그 권한으로 다시 거른다.
+- **공고문 자료(`noticeDocument`)**: `applyhome_notice_pdf` 출처가 LLM 입력 허용이고 분석 자료가 실수집본(`data_origin = 'collected'`)일 때만 `private.analysis_notice_document`가 만든다. 청약홈 공식 문서(`applyhome:` 식별자, `sha256:` 판본), 수락·출처 확인된 근거만 쓴다. 담는 값은 단지 주요정보, 공식 근거로 확인된 호실별 가격 구성(최대 40개), 대상 주택형 최소·최대 총액 호실의 납부 일정이다. 업로드 PDF는 넣지 않는다. 크기는 120,000바이트로 제한한다. 원문을 다시 받는 데 쓰는 `pdf`(문서 식별자·판본·청약홈 공고 URL)는 작업자만 읽고 모델 입력에서 뺀다.
+- **공고문 원문 확인(`read_notice_document`)**: `noticeDocument.pdf`가 있을 때만 모델에 제공한다. 한 턴에 한 번 호출할 수 있다. 작업자가 같은 공고 페이지에서 공식 PDF를 다시 받아 식별자·판본이 일치하는 문서만 남긴다. 판본이 바뀌었으면 `document_version_changed`로 읽지 않는다. 같은 모델의 별도 Responses 요청에 PDF(`input_file`)와 질문만 보낸다. 이 요청은 시간 한도 110초, 재시도 없음, 출력 2,000토큰이다. 돌려받는 값은 원문 발췌 최대 6개와 쪽 번호다. 발췌와 쪽 번호는 근거 대조(A-58)에 추가한다. 질문에 도로명·동호수 주소, 예산·소득 금액, 키·계좌·주민등록번호 같은 개인 정보가 있으면 외부 검색과 같은 기준(`_PRIVATE_QUERY`)으로 `private_document_question`을 돌려주고 읽지 않는다.
 
 ## 2. 검증 규칙과 거절 처리 (A-58)
 
@@ -29,7 +37,7 @@
 
 1. **의도 허용 목록**: `inclusion`, `holds`, `scope`, `price`, `period`, `change_period`, `change_conditions`, `help` 외의 의도를 거부한다.
 2. **제안 형식·경계**: `change_period`·`change_conditions` 외 의도에 제안이 붙으면 거부한다. 2026-11-28 사용자 결정(Q-52)에 따라 `propose_condition_change` 도구와 `AGENT_TURN_OUTPUT_SCHEMA`에서 `areaTolerancePercent`를 제거하고, 면적 허용 범위 제안은 `proposal_area_not_supported`로 거부한다. 기간·거래 종류 부분집합·단지 교체(적격 후보·5쌍 이하·충돌 없음)를 검사한다.
-3. **숫자·날짜·건수·금액·면적 일치(A-58)**: 답변 문장의 모든 날짜, 원/만 원/억 원 금액, 평형(`84㎡형`)·전용면적·참고 공급면적(단일·범위)·기존 ±5% 결과 면적(`㎡`), 퍼센트(`%`), 거리(`m`/`km`), 쪽수(`p.N`/`쪽`), 층·순위, 구분된 건수(단지 수·호실 수·거래 건수)와 단독 숫자가 구조화 결과나 검증된 제안 값에 존재하는지 대조한다. 근거에 없는 값이 하나라도 있으면 거절한다. 이전 ±5% 저장 결과도 읽기·설명 호환을 유지한다.
+3. **숫자·날짜·건수·금액·면적 일치(A-58)**: 답변 문장의 모든 날짜, 원/만 원/억 원 금액, 평형(`84㎡형`)·전용면적·참고 공급면적(단일·범위)·기존 ±5% 결과 면적(`㎡`), 퍼센트(`%`), 거리(`m`/`km`), 쪽수(`p.N`/`쪽`), 층·순위, 구분된 건수(단지 수·호실 수·거래 건수)와 단독 숫자가 구조화 결과나 검증된 제안 값에 존재하는지 대조한다. 근거에 없는 값이 하나라도 있으면 거절한다. 이전 ±5% 저장 결과도 읽기·설명 호환을 유지한다. 2026-12-03(Q-64)부터 다음 값도 근거로 인정한다. 공고 금액과 비교 단지 실거래 금액의 차액, 공고 금액과 통계 금액의 비율, 비교 단지 통계끼리의 차액, 공고문 납부 일정의 단계별 합계와 비율이다. 반올림한 금액은 근거 금액을 같은 자리에서 반올림한 값과 같아야 한다. 이때 유효 숫자 두 자리 이상이 남아야 하고, 한 자리만 남은 금액은 근거와 3% 이내여야 한다.
 4. **금지 표현 차단**: 구매 권유(추천·사세요·싸다·저렴하다), 수익·시세 차익 예측, 개인 청약 자격·대출 승인 판정, 공유 프로필·조건 자동 승인 사칭, 분양가+필수 옵션 소계의 총취득비용 오표기, 작업이 없는데 조회·분석 중이라고 쓰는 표현을 차단한다.
 5. **보류·순위 정합성**: 보류·일부 수집·미확인 행이 남아 있는데 `정상 0건`으로 단정하거나 `rankingComplete = false`인데 `완전한 순위`라고 쓰면 거절한다.
 6. **프롬프트 주입 방어**: 시스템 프롬프트에 결과·문서·사용자 질문 안의 문장이 지시가 아닌 자료임을 명시하고 `<DATA_JSON>`·`<USER_QUESTION>`으로 분리한다. 모델이 주입된 지시에 따르더라도 검증기가 근거 없는 금액·금지 표현·허용 밖 의도를 차단한다.
@@ -42,7 +50,7 @@
 - `private.agent_settings`: 기능 사용 여부(`enabled`, 기본 `false`)와 모델(`model`, 기본 `gpt-6.2-sol` — 2026-11-26 Q-43으로 `gpt-6.1-sol`에서 변경). 꺼져 있으면 기존 규칙 기반 비교 대화와 완전히 동일하게 동작하며 대기열 행을 만들지 않는다.
 - `private.analysis_agent_replies`: `turn_id`(FK `private.analysis_chat_turns(id) on delete cascade`), 상태(`queued`/`leased`/`answered`/`rejected`/`failed`/`expired`), 임대 정보, 검증된 `answer_text`와 `citations`, 사용량·비용·지연, 검증 결과(`validation_status`, `validation_reasons`)만 저장한다. **프롬프트 원문과 비교 결과 전체는 따로 저장하지 않는다.**
 - 작업자 RPC(`configure_agent_settings`, `claim_agent_reply`, `read_agent_reply_context`, `complete_agent_reply`, `fail_agent_reply`, `expire_stale_agent_replies`)는 `service_role` 전용이다.
-- `read_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`인 출처의 값만 문맥에 포함하고, 허용되지 않은 출처의 값은 제외한 뒤 `llmSourcePolicy.restrictedSources`에 표시한다. `naver_news`와 사용자 업로드(`user_upload`)는 항상 LLM 입력에서 제외한다.
+- `read_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`인 출처의 값만 문맥에 포함하고, 허용되지 않은 출처의 값은 제외한 뒤 `llmSourcePolicy.restrictedSources`에 표시한다. [자료 접근 마이그레이션](../../supabase/migrations/20261203090000_agent_data_access.sql)부터 이전 함수는 `private.read_legal_analysis_agent_reply_context`로 옮기고 공개 함수가 그 결과에 `noticeDocument`를 더한다. `naver_news`와 사용자 업로드(`user_upload`)는 항상 LLM 입력에서 제외한다.
 - 임대가 만료된 행은 소유자 조회(`read_analysis_conversation`) 시 즉시 `expired`로 표시하고, 작업자 정리(`expire_stale_agent_replies`·`claim_agent_reply`)로 `expired` 상태로 확정한다.
 - `turn_id`가 `on delete cascade`로 연결돼 있어 기존 개별 턴 삭제(`delete_personal_data('turn', ...)`·`resolve_turn_deletion_scope`)와 계정 삭제 시 에이전트 응답 및 파생 턴의 응답도 함께 삭제되며, 삭제된 턴을 임대하던 작업자의 쓰기는 `PT404`로 차단된다.
 
@@ -51,7 +59,8 @@
 [채팅 에이전트 마이그레이션](../../supabase/migrations/20261126160000_chat_agent_replies.sql)은 같은 `private.agent_settings` 스위치와 모델을 공유하는 비공개 테이블 `private.chat_agent_replies`(RLS 활성, 직접 권한 전부 회수, 프롬프트·색인 원문 비저장)를 추가한다. [채팅 홈·공고 찾기 계약](chat-home.md)
 
 - **대기열·작업자 RPC (`service_role` 전용)**: `claim_chat_agent_reply`, `read_chat_agent_reply_context`, `complete_chat_agent_reply`, `fail_chat_agent_reply`, `expire_stale_chat_agent_replies`. `agent_worker.process_once`는 비교 대화 대기열이 비어 있을 때 `process_chat_once`로 채팅 대기열 한 건을 이어서 처리한다.
-- **출처 권한(Q-42)**: `read_chat_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`이고 표시 권한이 허용된 출처의 지역·공고 목록만 문맥에 포함하며, `naver_news`는 항상 제외한다.
+- **출처 권한(Q-42)**: `read_chat_agent_reply_context`는 `public.source_registry.llm_permission = 'allowed'`이고 표시 권한이 허용된 출처의 지역·공고 목록만 문맥에 포함하며, `naver_news`는 항상 제외한다. 공고에는 입주 예정월(`moveIn`)과 주택형별 공급면적(`supplyAreaM2`)·API 최고 분양가(`apiTopPriceWon`)를 더한다. 목록이 1.5MB를 넘으면 메시지의 공고명 키워드(`private.chat_lookup_keywords`)와 맞는 공고를 먼저 남기고 접수 중·최근 회차 순으로 자른 뒤 `coverage`를 `partial`로 표시한다.
+- **공고명 키워드 조회**: 질의를 단어로 나누고 조사와 요청어(정리해줘·알려줘·청약·공고 등)를 뺀다. 전체 질의가 공고명에 붙어 있거나, 모든 단어가 공고명·지역 이름·주소 지역(`addressRegion`) 중 한 곳에 있으면 일치로 본다. TypeScript(`lookupKeywordTokens`), Python(`lookup_keyword_tokens`), SQL(`private.chat_lookup_keywords`)이 같은 규칙을 쓴다. 단지·브랜드 이름(예: 원펜타스)을 지역 조건으로 바꾸지 않는다. 추천 요청에서 지역을 확인하지 못했는데 키워드와 맞는 공고가 있으면 확인 질문 대신 `lookup` 응답(서버 작성 문구)으로 바꾼다.
 - **도구와 검증기(A-58)**: 채팅 홈 도구(`lookup_notices`, `extract_search_conditions`, `propose_shared_profile_change`, `describe_service_capabilities`)와 `validate_chat_turn_output`은 공식 5자리 지역 코드만 허용(동명·미확인 지역은 코드 생성 대신 확인 질문), 필수 조건(지역·예산) 누락 확인(A-19), 선택 조건(희망 평형·입주월) 비강제(A-18), 희망 면적의 주거전용면적 평형 기준(Q-53: 검색 `exclusiveArea {basis: exclusive_area_class, min, max}`, 프로필 `exclusive_area_class_min/max` 정수 ㎡형, 공급면적·평·소수 면적은 환산 없이 확인 질문, 이전 `supplyArea`·공급면적 새 값은 `legacy_supply_area_basis`로 거부, 이전 공급면적 키는 쌍 해제만 허용), 확인 전 실행 주장·자격 판정·구매 권유·가격 전망 차단, 답변의 모든 숫자·금액·면적·날짜·건수·행정구역명 근거 일치를 검사한다.
 - **확인 후 실행과 O-3 연동**: `complete_chat_agent_reply`는 탐색 조건을 `search_proposal_status = 'pending'`으로만 저장하며, 사용자가 확인 카드를 눌렀을 때만 소유자 RPC(`prepare_chat_search_confirmation` → 기존 맞춤 검색 실행 → `decide_chat_search_proposal`)로 결과를 채팅에 기록한다. 공유 프로필 변경안은 `status = 'pending'`으로만 만들고 승인은 기존 O-3(`decide_search_profile_change`)에서만 처리한다.
 - **삭제 cascade**: `user_message_id -> public.chat_messages(id)`와 `(chat_id, user_id) -> public.chats(id, user_id)`에 `on delete cascade`가 걸려 있어 메시지·채팅·계정 삭제 시 함께 제거되며 진행 중 작업자는 `PT404`로 차단된다.
@@ -61,7 +70,7 @@
 
 OpenAI Responses API 호출은 `store: false`, HTTPS 고정, 리디렉션 차단, 시간 제한(기본 30초), HTTP `429`·`5xx`에 한정한 재시도(기본 최대 2회)를 적용한다. 호출마다 입력·출력·추론 토큰(`usage.output_tokens_details.reasoning_tokens`), 지연(`latencyMs`), 시도 횟수와 함께 PRD §7.6.1 단가표(기준일 `2026-11-12`, Standard·Short 100만 토큰당 USD)로 추정 비용을 기록한다. 웹 검색 요청 비용은 응답의 `web_search.num_requests`를 우선 사용하고, 이 값이 없으면 완료된 검색 횟수로 추정한다. [OpenAI 도구 요금](https://developers.openai.com/api/docs/pricing#tools)
 
-OpenAI의 `output_tokens`에는 `reasoning_tokens`가 이미 포함되므로 중복 합산하지 않는다.
+OpenAI의 `output_tokens`에는 `reasoning_tokens`가 이미 포함되므로 중복 합산하지 않는다. 공고문 원문 확인은 PDF 전체를 입력으로 보내므로 한 번에 공고 PDF 추출 한 번과 비슷한 입력 토큰을 쓴다. 이 사용량도 같은 응답의 비용 기록에 합산한다.
 
 | 모델 ID | 입력 단가 (USD / 1M) | 출력 단가 (USD / 1M) | 비고 |
 | --- | --- | --- | --- |

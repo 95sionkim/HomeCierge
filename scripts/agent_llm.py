@@ -1,5 +1,6 @@
 """LLM 공급자 인터페이스, OpenAI Responses API 어댑터, 단가 추정과 합성 대역."""
 import http.client
+import base64
 import json
 import os
 import stat
@@ -339,6 +340,29 @@ class LLMProvider:
     def search_public_web(self, query):
         raise LLMUnavailableError('공개 웹 검색을 지원하지 않는 공급자입니다.')
 
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name):
+        raise LLMUnavailableError('공고문 원문 확인을 지원하지 않는 공급자입니다.')
+
+
+# 공식 공고문 PDF 한 판본을 질문 하나로 다시 읽는 호출의 상한. 파일 판독 추출(notice_pdf_llm)과 같은 크기 기준이다.
+PDF_READ_FILE_LIMIT_BYTES = 50_000_000
+PDF_READ_TIMEOUT_SECONDS = 110
+PDF_READ_OUTPUT_TOKENS = 2000
+
+
+def _pdf_read_input(pdf_documents, question):
+    if not pdf_documents or len(pdf_documents) > 3 or not all(isinstance(doc, bytes) and doc for doc in pdf_documents):
+        raise LLMBadResponseError('llm_pdf_invalid_input', '공고문 파일을 확인할 수 없습니다.')
+    if sum(len(doc) for doc in pdf_documents) >= PDF_READ_FILE_LIMIT_BYTES:
+        raise LLMBadResponseError('llm_pdf_too_large', '공고문 파일이 너무 큽니다.')
+    content = [
+        {'type': 'input_file', 'filename': f'notice-{index}.pdf',
+         'file_data': 'data:application/pdf;base64,' + base64.b64encode(doc).decode('ascii')}
+        for index, doc in enumerate(pdf_documents, 1)
+    ]
+    content.append({'type': 'input_text', 'text': '<QUESTION>\n' + question + '\n</QUESTION>'})
+    return [{'role': 'user', 'content': content}]
+
 
 def _public_web_instructions(today):
     return (
@@ -465,6 +489,21 @@ class OpenAIResponsesProvider(LLMProvider):
                                  attempts=attempts, web_search_calls=billable_searches)
         usage['webSearchCalls'] = billable_searches
         return {'passages': passages, 'usage': usage}
+
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name):
+        """공식 공고문 PDF를 base64 파일 입력으로 보내 원문 발췌만 받는다. 파일 업로드·공유 URL은 쓰지 않는다."""
+        reader = OpenAIResponsesProvider(
+            model=self.model, api_key=self._api_key, endpoint=self.endpoint,
+            timeout_seconds=PDF_READ_TIMEOUT_SECONDS, max_retries=0,
+            opener=self._opener, sleep=self._sleep, monotonic=self._monotonic,
+        )
+        return reader.generate(
+            instructions=instructions,
+            input_items=_pdf_read_input(pdf_documents, question),
+            response_schema=response_schema,
+            schema_name=schema_name,
+            max_output_tokens=PDF_READ_OUTPUT_TOKENS,
+        )
 
     def _request_response(self, payload, *, web_search=False):
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -972,11 +1011,13 @@ class StubProvider(LLMProvider):
     name = 'stub'
     synthetic = True
 
-    def __init__(self, *, model=DEFAULT_MODEL, scripted=None, web_scripted=None,
+    def __init__(self, *, model=DEFAULT_MODEL, scripted=None, web_scripted=None, pdf_scripted=None,
                  input_tokens=320, output_tokens=140, reasoning_tokens=0):
         super().__init__(model=model)
         self._scripted = list(scripted) if scripted is not None else None
         self._web_scripted = list(web_scripted) if web_scripted is not None else None
+        self._pdf_scripted = list(pdf_scripted) if pdf_scripted is not None else None
+        self.pdf_calls = []
         self._default_in = int(input_tokens)
         self._default_out = int(output_tokens)
         self._default_reason = int(reasoning_tokens)
@@ -995,6 +1036,20 @@ class StubProvider(LLMProvider):
         if isinstance(entry, Exception):
             raise entry
         return {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
+
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name):
+        _pdf_read_input(pdf_documents, question)
+        self.pdf_calls.append({'question': question, 'sizes': [len(doc) for doc in pdf_documents]})
+        usage = build_usage_record(self.name, self.model, input_tokens=self._default_in,
+                                   output_tokens=self._default_out, latency_ms=5, attempts=1, synthetic=True)
+        if self._pdf_scripted is None:
+            return {'parsed': {'found': False, 'passages': []}, 'usage': usage}
+        if not self._pdf_scripted:
+            raise LLMBadResponseError('stub_exhausted', 'StubProvider에 준비된 합성 공고문 응답이 없습니다.')
+        entry = self._pdf_scripted.pop(0)
+        if isinstance(entry, Exception):
+            raise entry
+        return {'parsed': entry, 'usage': usage}
 
     def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200):
         self.calls.append({

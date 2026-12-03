@@ -765,6 +765,52 @@ test('a large historical directory remains complete in the owner API and partial
   assert.ok(context.directoryIndex.notices.some(notice => notice.noticeNo === current.noticeNo));
 });
 
+test('worker context keeps 공고명 keyword matches first when trimming and adds moveIn and model price fields', async () => {
+  const owner = await createOwner();
+  await configureSources();
+  const idx = makeSyntheticDirectory();
+  const current = { ...idx.notices[0], models: [], sourceIds: ['applyhome_apt'] };
+  const closedTitle = '합성 오래된 모집 공고 '.repeat(12).trim();
+  // 합성 자료: 바이트 상한으로 대부분 잘리는 오래된 공고 사이에 키워드가 맞는 과거 공고 한 건을 둔다.
+  const keyword = {
+    ...idx.notices[0], title: '합성 원펜타스 리버뷰', noticeNo: '9900099999', houseManageNo: '9900099999',
+    edition: '2020-01-01', application: { start: '2020-01-02', end: '2020-01-03' },
+    moveIn: { start: '2023-08', end: '2023-08' },
+    models: [{ modelNo: '01', houseType: '059.9314B', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '815000000' }],
+  };
+  idx.publicationScope = 'all_available';
+  idx.publicationWindow.start = '2020-01-01';
+  idx.coverage.sources[1].status = 'empty';
+  idx.notices = [
+    ...Array.from({ length: 3500 }, (_, index) => ({
+      ...current, title: closedTitle, noticeNo: String(9_900_100_000 + index), edition: '2020-01-01',
+      application: { start: '2020-01-02', end: '2020-01-03' },
+    })),
+    keyword,
+    current,
+  ];
+  await as('service_role');
+  await rpc('publish_notice_directory', json(idx),
+    json({ '11200': '서울특별시 성동구', '11215': '서울특별시 광진구' }));
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  await as('authenticated', owner);
+  const chat = (await rpc('create_chat', randomUUID(), '합성 키워드 대화')).chat;
+  const sent = await rpc('post_chat_message', chat.chatId, randomUUID(), '원펜타스를 청약 공고에서 찾아줘', 'help', null, null);
+  await as('service_role');
+  const job = await rpc('claim_chat_agent_reply', 180, sent.agentReply.id);
+  const context = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+  assert.equal(context.directoryIndex.coverage.status, 'partial');
+  const kept = context.directoryIndex.notices.find(notice => notice.noticeNo === keyword.noticeNo);
+  assert.ok(kept, '키워드가 맞는 과거 공고가 문맥에 남아야 한다');
+  assert.deepEqual(kept.moveIn, { start: '2023-08', end: '2023-08' });
+  assert.deepEqual(kept.models, [{ modelNo: '01', houseType: '059.9314B', apiTopPriceWon: '815000000' }]);
+  assert.ok(context.directoryIndex.notices.some(notice => notice.noticeNo === current.noticeNo));
+
+  await db.exec('reset role');
+  assert.deepEqual((await one(`select private.chat_lookup_keywords($1) as words`, ['래미안 원펜타스를 청약 공고에서 찾아줘'])).words,
+    ['래미안', '원펜타스']);
+});
+
 test('소유자만 대기·실행 중 탐색을 중지하며 같은 요청의 재시도와 늦은 답변이 안전하다', async () => {
   const owner = await createOwner(), other = await createOwner();
   await as('service_role');

@@ -8,6 +8,7 @@ import { createBackend } from '../../src/server/supabase.js';
 import {
   classifyChatInput,
   evaluateNoticeLookup,
+  lookupKeywordTokens,
   parseNoticeLookupQuery,
 } from '../../src/server/notice-lookup.js';
 import type { ChatHomeOperation } from '../../src/server/notice-lookup.js';
@@ -231,6 +232,38 @@ test('evaluateNoticeLookup never merges same-name editions, distinguishes metada
   assert.equal(none.counts.matched, 0);
   assert.deepEqual(none.notices, []);
   assert.match(none.outOfScopeNotice, /조회 범위 밖/);
+});
+
+test('evaluateNoticeLookup matches 매물명 keywords word by word against title and region names', () => {
+  assert.deepEqual(lookupKeywordTokens('가람 아파트 청약 공고를 찾아줘'), ['가람']);
+  assert.deepEqual(lookupKeywordTokens('성동구 가람'), ['성동구', '가람']);
+  assert.deepEqual(lookupKeywordTokens('센트럴을 A 보여줘'), ['센트럴']);
+  assert.deepEqual(lookupKeywordTokens('송도 청약 공고 정리해줘'), ['송도']);
+
+  // 요청 표현이 붙은 문장(classifyChatInput 결과)도 공고명 단어로 찾는다.
+  const routed = classifyChatInput('합성 가람 청약 찾아줘');
+  assert.deepEqual(routed && [routed.action, routed.mode], ['lookup', 'name']);
+  const sentence = evaluateNoticeLookup(
+    syntheticIndex(), { raw: routed!.query!, normalized: routed!.query!, mode: 'name' }, asOf,
+  );
+  assert.deepEqual(sentence.notices.map(n => n.houseManageNo), ['9900000101']);
+
+  // 모든 단어가 공고명 또는 공식 지역명에 있어야 한다. 지역명만 맞는 다른 공고는 섞이지 않는다.
+  const withRegion = evaluateNoticeLookup(
+    syntheticIndex(), { raw: '광진구 센트럴', normalized: '광진구 센트럴', mode: 'name' }, asOf,
+  );
+  assert.deepEqual(withRegion.notices.map(n => n.edition), ['2026-10-23', '2026-09-01']);
+  const wrongRegion = evaluateNoticeLookup(
+    syntheticIndex(), { raw: '성동구 센트럴', normalized: '성동구 센트럴', mode: 'name' }, asOf,
+  );
+  assert.equal(wrongRegion.counts.matched, 0);
+
+  // 지원하지 않는 공고 종류는 키워드가 맞아도 제외 건수로만 센다.
+  const unsupported = evaluateNoticeLookup(
+    syntheticIndex(), { raw: '제외 오피스텔', normalized: '제외 오피스텔', mode: 'name' }, asOf,
+  );
+  assert.equal(unsupported.counts.matched, 0);
+  assert.equal(unsupported.counts.excludedUnsupported, 1);
 });
 
 test('lookup and chat HTTP routes enforce authentication, origin, methods, validation, and 404/409/503 semantics', async () => {

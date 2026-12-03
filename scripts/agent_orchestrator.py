@@ -1,4 +1,5 @@
 """에이전트 턴 실행기(run_turn)와 A-58 근거 일치·금지 표현·제안 형식 검증기."""
+import copy
 import json
 import re
 from datetime import date
@@ -17,6 +18,9 @@ if __package__:
         CHAT_SYSTEM_PROMPT,
         CHAT_TURN_OUTPUT_SCHEMA,
         CITATION_KINDS,
+        NOTICE_DOCUMENT_READ_INSTRUCTIONS,
+        NOTICE_DOCUMENT_READ_SCHEMA,
+        NOTICE_DOCUMENT_TOOL_SCHEMA,
         PROMPT_VERSION,
         SYSTEM_PROMPT,
         build_chat_user_input,
@@ -28,6 +32,7 @@ if __package__:
         filter_comparison_for_llm,
         get_chat_tool_schemas,
         get_tool_schemas,
+        lookup_keyword_tokens,
         normalize_area_tolerance,
         normalize_chat_profile_proposal,
         normalize_chat_search_proposal,
@@ -49,6 +54,9 @@ else:
         CHAT_SYSTEM_PROMPT,
         CHAT_TURN_OUTPUT_SCHEMA,
         CITATION_KINDS,
+        NOTICE_DOCUMENT_READ_INSTRUCTIONS,
+        NOTICE_DOCUMENT_READ_SCHEMA,
+        NOTICE_DOCUMENT_TOOL_SCHEMA,
         PROMPT_VERSION,
         SYSTEM_PROMPT,
         build_chat_user_input,
@@ -60,6 +68,7 @@ else:
         filter_comparison_for_llm,
         get_chat_tool_schemas,
         get_tool_schemas,
+        lookup_keyword_tokens,
         normalize_area_tolerance,
         normalize_chat_profile_proposal,
         normalize_chat_search_proposal,
@@ -147,6 +156,125 @@ def _to_decimal(text):
         return Decimal(str(text).replace(',', ''))
     except (InvalidOperation, ValueError, TypeError):
         return None
+
+
+_TEXT_FULL_DATE = re.compile(
+    r'(?<!\d)(\d{4})(?:-(\d{1,2})-(\d{1,2})|\.\s*(\d{1,2})\.\s*(\d{1,2})\.?|년\s*(\d{1,2})월\s*(\d{1,2})일)(?!\d)')
+_TEXT_YEAR_MONTH = re.compile(r'(?<!\d)(\d{4})(?:-(\d{1,2})|\.\s*(\d{1,2})|년\s*(\d{1,2})월)(?!\d)')
+_TEXT_MONTH_DAY = re.compile(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일')
+_TEXT_AMOUNTS = (
+    (re.compile(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만\s*원?'), _HUNDRED_MILLION, _TEN_MILLION),
+    (re.compile(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원?'), _HUNDRED_MILLION, _TEN_THOUSAND),
+    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억\s*원?'), _HUNDRED_MILLION, None),
+    (re.compile(r'(\d+(?:,\d{3})*)\s*천\s*만\s*원?'), _TEN_MILLION, None),
+    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원?'), _TEN_THOUSAND, None),
+    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원'), Decimal('1'), None),
+)
+_TEXT_PERCENT = re.compile(r'(\d+(?:\.\d+)?)\s*(?:%|퍼센트)')
+_TEXT_AREA = re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:㎡|m²|m2|제곱미터)')
+_TEXT_PAGE = re.compile(r'(?:p\.?\s*(\d+)|(\d+)\s*(?:쪽|페이지))', re.I)
+_TEXT_FLOOR = re.compile(r'(\d+)\s*층')
+_TEXT_NUMBER = re.compile(r'(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)(?![A-Za-z0-9_])')
+_TEXT_DURATION = re.compile(r'(\d+)\s*(개월|달|일|년)')
+_ISO_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+# 공고문 발췌 안의 짧은 표기(전화번호·호수·기간)는 답변에서 그대로 인용할 수 있게 식별자로 둔다.
+_MAX_DOCUMENT_IDENT_CHARS = 60
+# 문서 식별자·판본 해시·원문 주소는 근거 숫자로 쓰지 않는다.
+_DOCUMENT_SKIP_KEYS = frozenset(('pdf', 'document', 'documents', 'version', 'id', 'evidenceIndex', 'key', 'stage',
+                                 'trigger', 'dateStatus', 'status', 'kind', 'basis'))
+# 파생 비율은 공고 대표 금액과 비교 단지 통계 사이에서만 만든다. 개별 거래까지 넓히면 거의 모든 정수 비율이 근거가 된다.
+_MAX_DERIVED_PAIRS = 20000
+
+
+def _text_values(text):
+    """공고문에서 확인한 문장의 날짜·금액·비율·면적·쪽·층·숫자를 근거 값으로 꺼낸다."""
+    found = {'dates': set(), 'months': set(), 'monthDays': set(), 'amounts': set(), 'percents': set(),
+             'areas': set(), 'pages': set(), 'floors': set(), 'numbers': set(), 'durations': set()}
+    if not isinstance(text, str) or not text:
+        return found
+    for m in _TEXT_FULL_DATE.finditer(text):
+        try:
+            found['dates'].add(date(int(m.group(1)), int(m.group(2) or m.group(4) or m.group(6)),
+                                    int(m.group(3) or m.group(5) or m.group(7))).isoformat())
+        except ValueError:
+            pass
+    for m in _TEXT_YEAR_MONTH.finditer(text):
+        month = int(m.group(2) or m.group(3) or m.group(4))
+        if 1 <= month <= 12:
+            found['months'].add(f'{int(m.group(1)):04d}-{month:02d}')
+    for m in _TEXT_MONTH_DAY.finditer(text):
+        found['monthDays'].add((int(m.group(1)), int(m.group(2))))
+    rest = text
+    for pattern, unit, sub_unit in _TEXT_AMOUNTS:
+        for m in pattern.finditer(rest):
+            main = _to_decimal(m.group(1))
+            sub = _to_decimal(m.group(2)) if sub_unit is not None else Decimal('0')
+            if main is not None and sub is not None:
+                found['amounts'].add((main * unit + sub * (sub_unit or 0)).normalize())
+        rest = pattern.sub(' ', rest)
+    for m in _TEXT_PERCENT.finditer(text):
+        found['percents'].add(Decimal(m.group(1)).normalize())
+    for m in _TEXT_AREA.finditer(text):
+        value = _to_decimal(m.group(1))
+        if value is not None:
+            found['areas'].add(value.normalize())
+    for m in _TEXT_PAGE.finditer(text):
+        found['pages'].add(int(m.group(1) or m.group(2)))
+    for m in _TEXT_FLOOR.finditer(text):
+        found['floors'].add(int(m.group(1)))
+    for m in _TEXT_DURATION.finditer(text):
+        found['durations'].add(('개월' if m.group(2) == '달' else m.group(2), int(m.group(1))))
+    for m in _TEXT_NUMBER.finditer(text):
+        value = _to_decimal(m.group(1))
+        if value is not None:
+            found['numbers'].add(value.normalize())
+    for iso in found['dates']:
+        found['months'].add(iso[:7])
+        found['monthDays'].add((int(iso[5:7]), int(iso[8:10])))
+    return found
+
+
+def _walk_values(value, key=None, skip=()):
+    """중첩 JSON의 (키, 값) 쌍을 순회한다. 근거 수집에만 쓴다. skip의 키 아래는 건너뛴다."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k not in skip:
+                yield from _walk_values(v, k, skip)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_values(item, key, skip)
+    else:
+        yield key, value
+
+
+def _rounded_amount_grounded(value, amounts, cache):
+    """근거 금액을 답변에 쓴 자릿수에서 반올림한 표현('약 1억 9,500만 원')을 인정한다.
+
+    유효 숫자 2자리 이상이면 반올림 일치만 확인하고, 1자리(예: 약 2억 원)는 오차 3% 이내만 인정한다.
+    만 원 미만 자릿수의 금액은 정확히 일치해야 한다.
+    """
+    if value <= 0 or value != value.to_integral_value():
+        return False
+    whole = int(value)
+    step = 1
+    while step < 10 ** 12 and whole % (step * 10) == 0:
+        step *= 10
+    if step < 10_000:
+        return False
+    if step not in cache:
+        rounded = {}
+        unit = Decimal(step)
+        for amount in amounts:
+            if amount > 0:
+                key = int((amount / unit).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) * step
+                rounded.setdefault(key, []).append(amount)
+        cache[step] = rounded
+    candidates = cache[step].get(whole)
+    if not candidates:
+        return False
+    if whole // step >= 10:
+        return True
+    return any(abs(amount - value) <= amount * Decimal('0.03') for amount in candidates)
 
 
 def _valid_message(message):
@@ -319,6 +447,13 @@ def _collect_grounding_sets(context, proposal):
     durations_months = set()
     durations_days = set()
     durations_years = set()
+    # 반올림 표현('약 1억 9,500만 원')을 허용할 기준 금액. 개별 거래끼리의 차액은 넣지 않는다.
+    roundable_amounts = set()
+    extra_numbers = set()
+    notice_amounts = set()
+    notice_room_amounts = set()
+    stat_amounts = set()
+    observation_amounts = set()
 
     def add_date(value):
         d = parse_iso_date(value)
@@ -343,10 +478,13 @@ def _collect_grounding_sets(context, proposal):
                 if m % 12 == 0:
                     durations_years.add(m // 12)
 
-    def add_amount(value):
+    def add_amount(value, bucket=None):
         dec = _to_decimal(value)
         if dec is not None and dec >= 0:
             amounts_won.add(dec.normalize())
+            roundable_amounts.add(dec)
+            if bucket is not None and dec > 0:
+                bucket.add(dec)
 
     def add_area(value):
         dec = _to_decimal(value)
@@ -397,7 +535,7 @@ def _collect_grounding_sets(context, proposal):
     np = comp.get('noticePrice') if isinstance(comp.get('noticePrice'), dict) else {}
     add_ident(np.get('room'))
     for k in ('won', 'minWon', 'maxWon'):
-        add_amount(np.get(k))
+        add_amount(np.get(k), notice_amounts)
     confirmed_rooms = np.get('confirmedRooms') if isinstance(np.get('confirmedRooms'), list) else []
     held_rooms = np.get('heldRooms') if isinstance(np.get('heldRooms'), list) else []
     if np.get('status') == 'confirmed':
@@ -409,7 +547,7 @@ def _collect_grounding_sets(context, proposal):
             continue
         add_ident(room.get('room'))
         for k in ('salePriceWon', 'requiredOptionsWon', 'subtotalWon'):
-            add_amount(room.get(k))
+            add_amount(room.get(k), notice_room_amounts)
         ev_map = room.get('evidence') if isinstance(room.get('evidence'), dict) else {}
         for ev_list in ev_map.values():
             if isinstance(ev_list, list):
@@ -488,12 +626,12 @@ def _collect_grounding_sets(context, proposal):
                     if group is comparables:
                         totals_by_kind[kind] = totals_by_kind.get(kind, 0) + st['count']
                 for k in ('minWon', 'maxWon', 'medianWon'):
-                    add_amount(st.get(k))
+                    add_amount(st.get(k), stat_amounts)
                 for obs in st.get('observations') or []:
                     if not isinstance(obs, dict):
                         continue
                     add_date(obs.get('contractDate'))
-                    add_amount(obs.get('won'))
+                    add_amount(obs.get('won'), observation_amounts)
                     add_area(obs.get('exclusiveAreaM2'))
                     if type(obs.get('page')) is int:
                         pages.add(obs['page'])
@@ -510,6 +648,33 @@ def _collect_grounding_sets(context, proposal):
         trade_item_counts.add(subtotal)
     if totals_by_kind:
         trade_item_counts.add(sum(totals_by_kind.values()))
+
+    # 4-1) 공고 금액과 실거래 금액의 차액·비율(A-58 파생값). 저장된 두 값에서 바로 계산되는 값만 인정한다.
+    def add_ratio(part, base):
+        if base > 0:
+            ratio = part / base * Decimal('100')
+            for step in (Decimal('1'), Decimal('0.1')):
+                percents.add(ratio.quantize(step, rounding=ROUND_HALF_UP).normalize())
+
+    priced = notice_amounts | notice_room_amounts
+    traded = stat_amounts | observation_amounts
+    if len(priced) * len(traded) <= _MAX_DERIVED_PAIRS:
+        for a in priced:
+            for b in traded:
+                if a == b:
+                    continue
+                diff = abs(a - b)
+                amounts_won.add(diff.normalize())
+                if a in notice_amounts and b in stat_amounts:
+                    roundable_amounts.add(diff)
+                    add_ratio(diff, b)
+                    add_ratio(diff, a)
+                    add_ratio(a, b)
+    ordered_stats = sorted(stat_amounts)
+    for i, low in enumerate(ordered_stats):
+        for high in ordered_stats[i + 1:]:
+            amounts_won.add((high - low).normalize())
+            roundable_amounts.add(high - low)
 
     # 5) holds, exclusions, collections, candidatePool
     holds = comp.get('holds') if isinstance(comp.get('holds'), list) else []
@@ -595,6 +760,75 @@ def _collect_grounding_sets(context, proposal):
     add_proposal_values(existing)
     add_proposal_values(proposal)
 
+    # 7) 공고문에서 확인한 단지 정보·가격 구성·납부 일정(noticeDocument)과 이번 턴의 공고문 확인 결과(documentReads)
+    duration_sets = {'개월': durations_months, '일': durations_days, '년': durations_years}
+
+    def add_document_values(value):
+        for key, leaf in _walk_values(value, skip=_DOCUMENT_SKIP_KEYS):
+            if leaf is None or isinstance(leaf, bool):
+                continue
+            if isinstance(leaf, int):
+                if key == 'page':
+                    pages.add(leaf)
+                else:
+                    extra_numbers.add(Decimal(leaf))
+                continue
+            if not isinstance(leaf, str) or not leaf.strip():
+                continue
+            if isinstance(key, str) and (key == 'won' or key.endswith('Won')):
+                add_amount(leaf)
+                continue
+            if isinstance(key, str) and key.endswith('M2'):
+                add_area(leaf)
+                continue
+            if _ISO_DATE.fullmatch(leaf):
+                add_date(leaf)
+                continue
+            found = _text_values(leaf)
+            for iso in found['dates']:
+                add_date(iso)
+            months.update(found['months'])
+            month_days.update(found['monthDays'])
+            for amount in found['amounts']:
+                add_amount(amount)
+            percents.update(found['percents'])
+            areas_m2.update(found['areas'])
+            pages.update(found['pages'])
+            floors.update(found['floors'])
+            extra_numbers.update(found['numbers'])
+            for unit, n in found['durations']:
+                duration_sets[unit].add(n)
+            text = leaf.strip()
+            if len(text) <= _MAX_DOCUMENT_IDENT_CHARS and re.search(r'\d', text):
+                identifiers.add(text)
+
+    notice_document = context.get('noticeDocument')
+    if isinstance(notice_document, dict):
+        add_document_values(notice_document)
+        for schedule in notice_document.get('paymentSchedules') or []:
+            if not isinstance(schedule, dict):
+                continue
+            total = _to_decimal(schedule.get('totalWon'))
+            stage_sums = {}
+            stage_counts = {}
+            for inst in schedule.get('installments') or []:
+                won = _to_decimal(inst.get('won')) if isinstance(inst, dict) else None
+                if won is None or won < 0:
+                    continue
+                stage = inst.get('stage')
+                stage_sums[stage] = stage_sums.get(stage, Decimal('0')) + won
+                stage_counts[stage] = stage_counts.get(stage, 0) + 1
+                if total is not None:
+                    add_ratio(won, total)
+            for stage, amount in stage_sums.items():
+                add_amount(amount)
+                extra_numbers.add(Decimal(stage_counts[stage]))
+                if total is not None:
+                    add_ratio(amount, total)
+    for read in context.get('documentReads') or []:
+        if isinstance(read, dict):
+            add_document_values(read.get('passages'))
+
     return {
         'dates': dates,
         'months': months,
@@ -616,6 +850,8 @@ def _collect_grounding_sets(context, proposal):
         'durationsDays': durations_days,
         'durationsYears': durations_years,
         'hasSmallSample': has_small_sample,
+        'roundableAmounts': roundable_amounts,
+        'extraNumbers': extra_numbers,
     }
 
 
@@ -679,10 +915,13 @@ def _check_answer_grounding(answer, grounded):
     remaining = re.sub(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일', check_md, remaining)
 
     # 4) 금액: X억 Y천만 원 / X억 Y만 원 / X억 원 / Y천만 원 / Y만 원 / Z원
+    rounding_cache = {}
+
     def verify_amount(won_dec, raw):
         norm = won_dec.normalize()
         checked.append(('amount', raw))
-        if norm not in grounded['amountsWon']:
+        if norm not in grounded['amountsWon'] and not _rounded_amount_grounded(
+                norm, grounded.get('roundableAmounts') or (), rounding_cache):
             ungrounded.append(('amount', raw))
 
     def check_eok_cheonman(match):
@@ -911,6 +1150,7 @@ def _check_answer_grounding(answer, grounded):
         | grounded['percents']
         | grounded['areasM2']
         | grounded['amountsWon']
+        | {n.normalize() for n in grounded.get('extraNumbers') or ()}
     )
     for match in re.finditer(r'(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)(?![A-Za-z0-9_])', remaining):
         raw = match.group(1)
@@ -1052,17 +1292,26 @@ def _prepare_context(context):
         raise ValueError('context는 딕셔너리여야 합니다.')
     raw_comparison = context.get('comparison') if isinstance(context.get('comparison'), dict) else {}
     # 이미 DB가 필터링해 llmSourcePolicy를 넣은 경우에도 방어적으로 뉴스·미허용 출처를 다시 점검한다.
+    # 이때 DB가 허용으로 확인한 출처 목록을 권한 맵으로 쓴다. 빈 맵으로 다시 거르면 수집 자료의
+    # 공고 가격·비교 단지 실거래가 모두 미허용으로 지워진다(2026-12-03 운영 대화에서 확인).
     source_permissions = context.get('sourcePermissions')
-    if source_permissions is not None or 'llmSourcePolicy' not in context:
+    db_policy = context.get('llmSourcePolicy')
+    if source_permissions is not None or not isinstance(db_policy, dict):
         filtered_comparison, policy = filter_comparison_for_llm(raw_comparison, source_permissions)
     else:
-        filtered_comparison, _ = filter_comparison_for_llm(raw_comparison, None)
-        policy = context['llmSourcePolicy']
+        allowed = db_policy.get('allowedSources') if isinstance(db_policy.get('allowedSources'), list) else []
+        db_permissions = {source: 'allowed' for source in allowed if isinstance(source, str) and source}
+        filtered_comparison, _ = filter_comparison_for_llm(raw_comparison, db_permissions or None)
+        policy = db_policy
 
     prepared = {
         'comparison': filtered_comparison,
         'llmSourcePolicy': policy,
     }
+    # DB가 공식 공고문 출처를 허용한 경우에만 공고문 구조화 자료를 넣는다. 원문 주소와 판본은 모델에 보내지 않는다.
+    notice_document = context.get('noticeDocument')
+    if isinstance(notice_document, dict):
+        prepared['noticeDocument'] = {key: value for key, value in notice_document.items() if key != 'pdf'}
     if isinstance(context.get('conditionBounds'), dict):
         prepared['conditionBounds'] = context['conditionBounds']
     if isinstance(context.get('existingProposal'), dict):
@@ -1150,18 +1399,95 @@ def _answer_with_web(internal, internal_citations, passages, fallback):
     return '\n\n'.join(filter(None, (internal, supplement))), (internal_citations[:20-len(citations)] if internal else []) + citations
 
 
-def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens=1200):
-    """한 대화 턴을 실행하고 검증 결과와 사용량을 포함한 구조화 딕셔너리를 반환한다."""
+_MAX_DOCUMENT_QUESTION_CHARS = 200
+_MAX_DOCUMENT_PASSAGES = 6
+_MAX_DOCUMENT_PASSAGE_CHARS = 400
+_MAX_DOCUMENT_PAGE = 2000
+_NOTICE_TARGET_KEYS = ('houseManageNo', 'noticeNo', 'edition')
+
+
+def _notice_pdf_meta(context):
+    """DB가 넣은 공식 공고문 위치·판본. 이 판본과 같은 파일만 다시 읽는다."""
+    document = context.get('noticeDocument') if isinstance(context, dict) else None
+    pdf = document.get('pdf') if isinstance(document, dict) else None
+    if not isinstance(pdf, dict):
+        return None
+    target = pdf.get('target') if isinstance(pdf.get('target'), dict) else {}
+    url = pdf.get('url')
+    if not all(isinstance(target.get(key), str) and target[key] for key in _NOTICE_TARGET_KEYS):
+        return None
+    if not isinstance(url, str) or not url.startswith('https://') or len(url) > 2048:
+        return None
+    versions = [
+        (item['id'], item['version']) for item in pdf.get('documents') or []
+        if isinstance(item, dict) and isinstance(item.get('id'), str) and isinstance(item.get('version'), str)
+    ]
+    if not versions:
+        return None
+    return {'target': {key: target[key] for key in _NOTICE_TARGET_KEYS}, 'url': url, 'documents': versions}
+
+
+def _read_notice_document(arguments, pdf_meta, fetcher, provider, prepared_context, usages):
+    """분석과 같은 판본의 공식 공고문만 다시 받아 질문 관련 원문 발췌와 쪽 번호를 돌려준다."""
+    question = arguments.get('question') if isinstance(arguments, dict) else None
+    if (not isinstance(question, str) or not 1 <= len(question.strip()) <= _MAX_DOCUMENT_QUESTION_CHARS
+            or re.search(r'[\x00-\x1f\x7f]', question)):
+        return {'ok': False, 'error': 'invalid_document_question'}
+    if _PRIVATE_QUERY.search(question):
+        return {'ok': False, 'error': 'private_document_question'}
+    if prepared_context.get('documentReads'):
+        return {'ok': False, 'error': 'document_read_limit'}
+    try:
+        fetched = fetcher(pdf_meta)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return {'ok': False, 'error': 'document_unavailable'}
+    accepted = set(pdf_meta['documents'])
+    contents = [
+        item['content'] for item in fetched or []
+        if isinstance(item, dict) and (item.get('id'), item.get('version')) in accepted and isinstance(item.get('content'), bytes)
+    ]
+    if not contents:
+        # 공고문이 다시 게시돼 판본이 바뀌면 분석 근거와 다른 파일을 읽지 않는다.
+        return {'ok': False, 'error': 'document_version_changed' if fetched else 'document_unavailable'}
+    try:
+        response = provider.read_pdf_documents(
+            contents[:3], instructions=NOTICE_DOCUMENT_READ_INSTRUCTIONS, question=question.strip(),
+            response_schema=NOTICE_DOCUMENT_READ_SCHEMA, schema_name='homecierge_notice_document_read',
+        )
+    except AgentLLMError:
+        return {'ok': False, 'error': 'document_read_failed'}
+    usages.append(response['usage'])
+    parsed = response.get('parsed') if isinstance(response.get('parsed'), dict) else {}
+    passages = []
+    for item in parsed.get('passages') or []:
+        if not isinstance(item, dict) or type(item.get('page')) is not int or not isinstance(item.get('text'), str):
+            continue
+        text = re.sub(r'\s+', ' ', item['text']).strip()
+        if (1 <= len(text) <= _MAX_DOCUMENT_PASSAGE_CHARS and 1 <= item['page'] <= _MAX_DOCUMENT_PAGE
+                and not re.search(r'[\x00-\x1f\x7f]', text)):
+            passages.append({'text': text, 'page': item['page']})
+        if len(passages) == _MAX_DOCUMENT_PASSAGES:
+            break
+    prepared_context['documentReads'] = [{'passages': passages}]
+    return {'ok': True, 'found': bool(passages), 'passages': passages}
+
+
+def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens=1200, notice_pdf_fetcher=None):
+    """한 대화 턴을 실행하고 검증 결과와 사용량을 포함한 구조화 딕셔너리를 반환한다.
+
+    notice_pdf_fetcher: 공식 공고문 위치·판본을 받아 [{'id', 'version', 'content'}]를 돌려주는 함수. 없으면 원문 확인 도구를 주지 않는다.
+    """
     if not _valid_message(message):
         raise ValueError('질문 메시지는 1~800자의 유효한 문자열이어야 합니다.')
     if type(max_tool_rounds) is not int or not 0 <= max_tool_rounds <= 6:
         raise ValueError('max_tool_rounds는 0~6 범위여야 합니다.')
 
     prepared_context = _prepare_context(context)
+    pdf_meta = _notice_pdf_meta(context) if notice_pdf_fetcher is not None else None
     legal_request = classify_official_law(message)
     instructions = SYSTEM_PROMPT + (_LEGAL_PLANNER_INSTRUCTION if legal_request else '')
     input_items = build_user_input(message, prepared_context)
-    tools = get_tool_schemas()
+    tools = get_tool_schemas() + ([copy.deepcopy(NOTICE_DOCUMENT_TOOL_SCHEMA)] if pdf_meta else [])
     usages = []
     tool_trace = []
     raw_parsed = None
@@ -1180,7 +1506,11 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
         if tool_calls and round_idx < max_tool_rounds:
             input_items = list(input_items) + list(response.get('outputItems') or [])
             for call in tool_calls:
-                result = execute_tool(call['name'], call['arguments'], prepared_context)
+                if call['name'] == NOTICE_DOCUMENT_TOOL_SCHEMA['name'] and pdf_meta:
+                    result = _read_notice_document(call['arguments'], pdf_meta, notice_pdf_fetcher, provider,
+                                                   prepared_context, usages)
+                else:
+                    result = execute_tool(call['name'], call['arguments'], prepared_context)
                 tool_trace.append({'name': call['name'], 'ok': bool(result.get('ok'))})
                 input_items.append({
                     'type': 'function_call_output',
@@ -1534,13 +1864,38 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             add_date(n.get('edition'))
             add_region_code(n.get('regionCode'))
             _register_region_name(n.get('regionName'), grounded['regionNames'])
+            _register_region_name(n.get('addressRegion'), grounded['regionNames'])
             app = n.get('application') if isinstance(n.get('application'), dict) else None
             if app:
                 add_date(app.get('start'))
                 add_date(app.get('end'))
+            for seg in n.get('applicationSegments') or []:
+                if isinstance(seg, dict):
+                    add_date(seg.get('start'))
+                    add_date(seg.get('end'))
+            move_in = n.get('moveIn') if isinstance(n.get('moveIn'), dict) else None
+            if move_in:
+                for key in ('start', 'end'):
+                    add_month(move_in.get(key))
+                    add_date(move_in.get(key))
             for ck in ('modelCount', 'sameTitleCount'):
                 if type(n.get(ck)) is int:
                     grounded['counts'].add(n[ck])
+            models = [m for m in n.get('models') or [] if isinstance(m, dict)]
+            if models:
+                grounded['counts'].add(len(models))
+            for model in models:
+                add_ident(model.get('modelNo'))
+                add_ident(model.get('houseType'))
+                house_type = model.get('houseType')
+                type_area = re.match(r'\s*([0-9]{1,4}(?:\.[0-9]+)?)', house_type) if isinstance(house_type, str) else None
+                if type_area:
+                    # 주택형 표기의 전용면적과 그 정수부(㎡형). 공급면적과 섞지 않고 각각 따로 근거로 둔다.
+                    exclusive = Decimal(type_area.group(1))
+                    add_area(exclusive)
+                    add_area(int(exclusive))
+                add_area(model.get('supplyAreaM2'))
+                add_amount(model.get('apiTopPriceWon'))
 
     # 4) 검증 통과한 제안 객체
     if isinstance(search_proposal, dict):
@@ -1634,11 +1989,14 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
 
     remaining = re.sub(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일', check_md, remaining)
 
-    # 4) 금액 (원 생략된 '7억', '7억 5천만' 포함)
+    # 4) 금액 (원 생략된 '7억', '7억 5천만' 포함). 근거 금액을 답변 자릿수에서 반올림한 표현도 인정한다.
+    rounding_cache = {}
+
     def verify_amount(won_dec, raw):
         norm = won_dec.normalize()
         checked.append(('amount', raw))
-        if norm not in grounded['amountsWon']:
+        if norm not in grounded['amountsWon'] and not _rounded_amount_grounded(
+                norm, grounded['amountsWon'], rounding_cache):
             ungrounded.append(('amount', raw))
 
     def check_eok_cheonman(match):
@@ -1808,6 +2166,22 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
     return checked, ungrounded
 
 
+def _keyword_lookup_fallback(message, context):
+    """추천 지역을 확인하지 못한 발화의 단어가 게시 공고명과 맞으면 공고명 조회 안내를 만든다."""
+    keywords = ' '.join(lookup_keyword_tokens(message))
+    if not keywords or len(keywords) > 120:
+        return None
+    result = execute_chat_tool('lookup_notices', {'query': keywords, 'mode': 'name'}, context)
+    counts = result.get('counts') if result.get('ok') and isinstance(result.get('counts'), dict) else {}
+    matched = counts.get('matched')
+    if type(matched) is not int or matched < 1:
+        return None
+    answer = (f'"{keywords}"와 공고명이 맞는 게시 공고 {matched}건을 찾았습니다. '
+              '공고 회차 보기에서 회차별 공고일·접수 일정·주택형을 확인해 주세요. 공식 지역 이름으로 말씀하시면 예산에 맞는 공고도 찾아 드립니다.')
+    citations = [{'kind': 'notice', 'reference': 'lookup_notices', 'label': '게시 공고 목록(공고명 키워드)'}]
+    return {'query': keywords, 'mode': 'name'}, answer, citations, result
+
+
 def _validate_chat_lookup_query(raw_lookup):
     if not isinstance(raw_lookup, dict) or set(raw_lookup.keys()) != {'query', 'mode'}:
         return None, ['invalid_lookup_query']
@@ -1948,6 +2322,13 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
             answer_clean = recommendation_answer
         if recommendation is None:
             intent = 'search_clarify'
+            fallback = (_keyword_lookup_fallback(message, context)
+                        if not recommendation_errors and '희망 지역을' in (recommendation_answer or '') else None)
+            if fallback is not None:
+                # 공식 행정구역이 아닌 단지명·별칭(예: 송도)은 지역 조건으로 바꾸지 않고 공고명 키워드 조회로 안내한다.
+                intent = 'lookup'
+                norm_lookup, answer_clean, citations, lookup_result = fallback
+                tool_results = list(tool_results or []) + [{'name': 'lookup_notices', 'result': lookup_result}]
     elif raw_recommendation is not None:
         reasons.append('unexpected_recommendation_request')
 

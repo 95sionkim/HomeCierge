@@ -842,6 +842,102 @@ test('read_agent_reply_context enforces source_registry.llm_permission = allowed
   assert.equal(ctx2.comparison.collections[0].source, 'apt_trade');
 });
 
+test('noticeDocument carries only official accepted notice PDF data when applyhome_notice_pdf is LLM-allowed', async () => {
+  // 합성 자료: 공식 첨부 1건(accepted)과 업로드 보완 1건이 섞인 공고문 구조화 결과
+  const officialId = 'applyhome:9900000001:9900000001:1:1';
+  const officialVersion = 'sha256:' + 'a'.repeat(64);
+  const uploadId = 'upload:synthetic-1';
+  const catalog = {
+    target: { houseManageNo: '9900000001', noticeNo: '9900000001', edition: '2026-10-05' },
+    notice: { link: { kind: 'notice_page', status: 'reported',
+      value: 'https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do?houseManageNo=9900000001' } },
+    complexInfo: {
+      status: 'confirmed',
+      evidence: { document: officialId, version: officialVersion, page: 2 },
+      fields: [{ key: 'resale_restriction', label: '전매제한', value: '합성 3년' }],
+      schedule: [{ key: 'contract', label: '계약체결', value: '2026. 11. 10.', date: '2026-11-10' }],
+      inquiry: { label: '분양문의', value: '000-0000-0000' },
+    },
+    documents: [
+      { id: officialId, version: officialVersion, source: 'official', status: 'accepted', originCheck: 'confirmed',
+        houseManageNo: '9900000001', noticeNo: '9900000001', edition: '2026-10-05', reasons: [] },
+      { id: uploadId, version: 'sha256:' + 'b'.repeat(64), source: 'upload', status: 'accepted', originCheck: 'confirmed',
+        houseManageNo: '9900000001', noticeNo: '9900000001', edition: '2026-10-05', reasons: [] },
+    ],
+    rooms: [
+      { room: '합성 101호', modelNo: '01', houseType: '084.0000A', status: 'confirmed',
+        salePrice: { won: '700000000', components: { items: [{ key: 'land', won: '300000000' }, { key: 'building', won: '400000000' }] },
+          evidence: [{ document: officialId, version: officialVersion, page: 5 }] },
+        requiredOptions: { won: '10000000', components: { items: [{ key: 'balcony_extension', label: '발코니확장비', won: '10000000' }] } },
+        subtotal: { won: '710000000' } },
+      { room: '합성 102호', modelNo: '01', houseType: '084.0000A', status: 'confirmed',
+        salePrice: { won: '720000000', evidence: [{ document: uploadId, version: 'sha256:' + 'b'.repeat(64), page: 1 }] },
+        subtotal: { won: '730000000' } },
+    ],
+  };
+  const schedule = (room, totalWon, deposit) => ({
+    room, modelNo: '01', houseType: '084.0000A', item: 'sale_price', status: 'confirmed', totalWon, reasons: [],
+    evidence: [{ document: officialId, version: officialVersion, page: 7 }],
+    installments: [
+      { stage: 'deposit', won: deposit, timing: { date: null, dateStatus: 'relative', trigger: 'contract_signing', evidence: [] } },
+      { stage: 'balance', won: String(Number(totalWon) - Number(deposit)),
+        timing: { date: '2029-01-31', dateStatus: 'exact', trigger: 'calendar_date', evidence: [] } },
+    ],
+  });
+
+  async function contextFor(allowed) {
+    const owner = await createOwner();
+    const { runId, snapshotId } = await finishCollectedRun(owner, allowed);
+    await db.exec('reset role');
+    await db.query(`insert into private.comparison_evidence_projections(run_id, snapshot_id, format_version, source_ids, projection)
+      values ($1, $2, 1, array['applyhome_notice_pdf'], jsonb_build_object('catalog', $3::jsonb, 'tradeBatches', '[]'::jsonb))
+      on conflict (run_id) do update set projection = excluded.projection`, [runId, snapshotId, json(catalog)]);
+    await db.query(`insert into private.analysis_funding_schedule_snapshots(snapshot_id, schedules) values ($1, $2::jsonb)
+      on conflict (snapshot_id) do update set schedules = excluded.schedules`,
+    [snapshotId, json([schedule('합성 101호', '700000000', '70000000'), schedule('합성 103호', '690000000', '69000000'),
+      schedule('합성 104호', '750000000', '75000000'), { ...schedule('합성 105호', '800000000', '80000000'), modelNo: '02' }])]);
+    await as('service_role');
+    await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+    await as('authenticated', owner.userId);
+    await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), '중도금 일정 알려줘', 'price');
+    await as('service_role');
+    const job = await rpc('claim_agent_reply', 60);
+    const context = await rpc('read_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+    await rpc('complete_agent_reply', job.replyId, job.generation, job.leaseToken, 'rejected',
+      null, null, json([]), null, json({}), json({ status: 'rejected', reasons: ['synthetic'] }), 'agent-core-v4');
+    return context;
+  }
+
+  const withoutPdf = await contextFor(['applyhome_apt', 'apt_trade']);
+  assert.equal(Object.hasOwn(withoutPdf, 'noticeDocument'), false);
+
+  const allowed = await contextFor([...collectedCaptureSources, ...supplementalSources]);
+  const doc = allowed.noticeDocument;
+  assert.deepEqual(doc.complexInfo, {
+    status: 'confirmed', page: 2,
+    fields: [{ label: '전매제한', value: '합성 3년' }],
+    schedule: [{ label: '계약체결', value: '2026. 11. 10.', date: '2026-11-10' }],
+    inquiry: { label: '분양문의', value: '000-0000-0000' },
+  });
+  // 업로드 근거 호실은 빠지고 공식 근거 호실만 가격 구성과 함께 들어간다.
+  assert.deepEqual(doc.rooms.map(room => [room.room, room.salePriceWon, room.subtotalWon, room.page]),
+    [['합성 101호', '700000000', '710000000', 5]]);
+  assert.deepEqual(doc.rooms[0].salePriceItems, [{ key: 'land', won: '300000000' }, { key: 'building', won: '400000000' }]);
+  assert.deepEqual(doc.rooms[0].requiredOptionItems, [{ key: 'balcony_extension', label: '발코니확장비', won: '10000000' }]);
+  // 선택 주택형(01)의 합계 최소·최대 호실 일정만 넣는다.
+  assert.equal(doc.paymentScheduleScope, 'min_and_max_total_rooms');
+  assert.deepEqual(doc.paymentSchedules.map(item => [item.room, item.totalWon]),
+    [['합성 103호', '690000000'], ['합성 104호', '750000000']]);
+  assert.deepEqual(doc.paymentSchedules[0].installments[1], {
+    stage: 'balance', won: '621000000', date: '2029-01-31', trigger: 'calendar_date', dateStatus: 'exact',
+  });
+  // 원문 재확인에는 공식 판본만 쓴다.
+  assert.deepEqual(doc.pdf, {
+    target: catalog.target, url: catalog.notice.link.value,
+    documents: [{ id: officialId, version: officialVersion }],
+  });
+});
+
 test('LLM condition proposal uses shared server validation, attaches strictly as pending, and invalid proposals are rejected', async () => {
   const owner = await createOwner();
   const { runId } = await finishSyntheticRun(owner);

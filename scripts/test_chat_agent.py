@@ -566,6 +566,83 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out['status'], 'rejected')
         self.assertIn('status_false_normal_zero', out['validation']['reasons'])
 
+    def test_lookup_tool_matches_keywords_and_returns_schedule_area_and_price(self):
+        # 합성 자료: 입주 예정월·공급면적·API 최고 분양가가 있는 게시 공고
+        notices = make_synthetic_chat_context()['directoryIndex']['notices']
+        notices[2] = {**notices[2], 'moveIn': {'start': '2029-03', 'end': '2029-03'},
+                      'models': [{'modelNo': '01', 'houseType': '084.0000A', 'supplyAreaM2': '112.40',
+                                  'apiTopPriceWon': '815000000'}]}
+        ctx = make_synthetic_chat_context(notices=notices)
+        for query in ('가람 아파트 청약 공고를 찾아줘', '성동구 가람', '합성 가람 아파트'):
+            with self.subTest(query=query):
+                found = agent_tools.execute_chat_tool('lookup_notices', {'query': query, 'mode': 'name'}, ctx)
+                self.assertEqual([n['houseManageNo'] for n in found['notices']], ['9900000101'])
+        self.assertEqual(agent_tools.execute_chat_tool(
+            'lookup_notices', {'query': '광진구 가람', 'mode': 'name'}, ctx)['counts']['matched'], 0)
+        found = agent_tools.execute_chat_tool('lookup_notices', {'query': '가람', 'mode': 'name'}, ctx)
+        notice = found['notices'][0]
+        self.assertEqual(notice['moveIn'], {'start': '2029-03', 'end': '2029-03'})
+        self.assertEqual(notice['models'], [{'modelNo': '01', 'houseType': '084.0000A', 'supplyAreaM2': '112.40',
+                                             'apiTopPriceWon': '815000000'}])
+
+        stub = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lookup', 'lookup_notices', {'query': '가람', 'mode': 'name'}),
+            {
+                'intent': 'lookup',
+                'answer': ('합성 가람 아파트(공고일 2026-11-10)는 2026-11-20부터 2026-11-26까지 접수하며 입주 예정은 2029-03입니다. '
+                           '84㎡형(공급 112.40㎡)의 API 최고 분양가는 약 8억 1,500만 원입니다.'),
+                'citations': [{'kind': 'notice', 'reference': '9900000101', 'label': '합성 가람 아파트'}],
+                'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+                'lookupQuery': {'query': '가람', 'mode': 'name'},
+            },
+        ])
+        out = agent_orchestrator.run_chat_turn('가람 분양가랑 입주 언제야?', ctx, stub)
+        self.assertEqual(out['status'], 'answered', out['validation'])
+        self.assertEqual(out['lookupQuery'], {'query': '가람', 'mode': 'name'})
+
+        invented = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lookup', 'lookup_notices', {'query': '가람', 'mode': 'name'}),
+            {
+                'intent': 'lookup', 'answer': '합성 가람 아파트의 API 최고 분양가는 9억 2,000만 원입니다.',
+                'citations': [], 'searchProposal': None, 'profileProposal': None, 'recommendationRequest': None,
+                'lookupQuery': {'query': '가람', 'mode': 'name'},
+            },
+        ])
+        rejected = agent_orchestrator.run_chat_turn('가람 분양가 알려줘', ctx, invented)
+        self.assertEqual(rejected['status'], 'rejected')
+        self.assertIn('ungrounded_amount', rejected['validation']['reasons'])
+
+    def test_unofficial_place_name_in_recommendation_falls_back_to_title_keyword_lookup(self):
+        notices = make_synthetic_chat_context()['directoryIndex']['notices'] + [{
+            'houseManageNo': '9900000555', 'noticeNo': '9900000555', 'edition': '2026-11-12',
+            'title': '합성 송도 리버뷰', 'kind': 'new_sale', 'regionCode': None, 'regionName': None,
+            'application': {'start': '2026-11-28', 'end': '2026-11-30'}, 'applicationSegments': None,
+            'models': [], 'reasonCodes': ['region_unverified'],
+        }]
+        ctx = make_synthetic_chat_context(notices=notices, profile_conditions={'sale_price_budget_max_won': '750000000'})
+        ctx['recommendationRegions'] = [{'code': '11', 'name': '서울특별시'}, {'code': '28', 'name': '인천광역시'}]
+        request = {'regionQueries': ['송도'], 'budgetMaxWon': None, 'exclusiveArea': None, 'applicationStatuses': None,
+                   'budgetEvidence': None, 'areaEvidence': None, 'statusEvidence': None}
+        stub = agent_llm.StubProvider(scripted=[{
+            'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': request,
+        }])
+        out = agent_orchestrator.run_chat_turn('송도 청약 공고 정리해줘', ctx, stub)
+        self.assertEqual(out['status'], 'answered', out['validation'])
+        self.assertEqual(out['intent'], 'lookup')
+        self.assertEqual(out['lookupQuery'], {'query': '송도', 'mode': 'name'})
+        self.assertIn('1건', out['answer'])
+        self.assertIsNone(out['recommendationConditions'])
+
+        # 공고명에도 없는 이름이면 기존처럼 공식 지역을 다시 묻는다.
+        stub = agent_llm.StubProvider(scripted=[{
+            'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+            'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': {**request, 'regionQueries': ['없는동네']},
+        }])
+        out = agent_orchestrator.run_chat_turn('없는동네 청약 공고 정리해줘', ctx, stub)
+        self.assertEqual(out['intent'], 'search_clarify')
+        self.assertIn('희망 지역을', out['answer'])
+
     def test_agent_worker_processes_chat_queue_via_fallback_and_handles_failures(self):
         reply_id, msg_id, chat_id, token = (str(uuid4()) for _ in range(4))
         job = {

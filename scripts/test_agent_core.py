@@ -599,6 +599,140 @@ class AgentOrchestratorAndValidationTests(unittest.TestCase):
         self.assertIn('forbidden_purchase_recommendation', blocked_out['validation']['reasons'])
 
 
+class AgentDataAccessTests(unittest.TestCase):
+    """2026-12-03: 분석 대화가 수집 자료·공고문을 읽고 파생값을 근거로 쓰는지 합성 자료로 검사한다."""
+
+    def collected_context(self, **extra):
+        comparison = make_pool_comparison()
+        comparison['dataOrigin'] = 'collected'
+        allowed = sorted(agent_tools._collect_sources_from_comparison(comparison))
+        return {
+            'comparison': comparison,
+            'llmSourcePolicy': {'allowedSources': allowed, 'restrictedSources': [], 'hasRestrictedSources': False,
+                                'newsExcluded': True},
+            **extra,
+        }
+
+    def answer(self, text, context, message='공고가와 실거래 차이 알려줘', **kwargs):
+        provider = agent_llm.StubProvider(scripted=[{'intent': 'price', 'proposal': None, 'answer': text, 'citations': []}])
+        return agent_orchestrator.run_turn(message, context, provider, **kwargs), provider
+
+    def test_db_filtered_context_keeps_allowed_notice_price_and_trades(self):
+        # DB가 이미 거른 문맥(llmSourcePolicy만 있음)을 다시 빈 권한 맵으로 거르면 수집 값이 모두 지워졌다.
+        result, provider = self.answer('공고 소계는 7억 1,000만 원입니다.', self.collected_context())
+        sent = json.dumps(provider.calls[0]['input'], ensure_ascii=False)
+        self.assertIn('710000000', sent)
+        self.assertIn('515000000', sent)
+        self.assertEqual(result['status'], 'answered', result['validation'])
+
+    def test_derived_gap_ratio_and_rounding_are_grounded_but_invented_values_are_not(self):
+        context = self.collected_context()
+        ok, _ = self.answer(
+            '공고 소계 7억 1,000만 원은 합성 비교 A 매매 중위가 5억 1,500만 원보다 1억 9,500만 원 높고, '
+            '비율로는 약 37.9% 높습니다. 입주권 중위가와의 차이는 약 2억 2천만 원입니다.', context)
+        self.assertEqual(ok['status'], 'answered', ok['validation'])
+        for bad, reason in (('공고 소계는 매매 중위가보다 1억 7,000만 원 높습니다.', 'ungrounded_amount'),
+                            ('공고 소계는 매매 중위가보다 52% 높습니다.', 'ungrounded_percent'),
+                            ('합성 비교 A의 매매가는 5억 5,000만 원입니다.', 'ungrounded_amount')):
+            with self.subTest(bad=bad):
+                res, _ = self.answer(bad, context)
+                self.assertEqual(res['status'], 'rejected')
+                self.assertIn(reason, res['validation']['reasons'])
+
+    def notice_document(self):
+        # 합성 자료: 공식 공고문 구조화 결과(DB의 noticeDocument 형식)
+        return {
+            'complexInfo': {
+                'status': 'confirmed', 'page': 2,
+                'fields': [{'label': '전매제한', 'value': '합성 3년'}],
+                'schedule': [{'label': '계약체결', 'value': '2026. 11. 10.', 'date': '2026-11-10'}],
+                'inquiry': {'label': '분양문의', 'value': '000-0000-0000'},
+            },
+            'paymentSchedules': [{
+                'room': '101동 101호', 'item': 'sale_price', 'totalWon': '700000000', 'page': 7,
+                'installments': [
+                    {'stage': 'deposit', 'won': '70000000', 'trigger': 'contract_signing', 'dateStatus': 'relative'},
+                    {'stage': 'balance', 'won': '630000000', 'date': '2029-01-31', 'trigger': 'calendar_date',
+                     'dateStatus': 'exact'},
+                ],
+            }],
+            'paymentScheduleScope': 'min_and_max_total_rooms',
+            'pdf': {
+                'target': {'houseManageNo': '9900000001', 'noticeNo': '9900000001', 'edition': '2026-10-05'},
+                'url': 'https://www.applyhome.co.kr/ai/aia/synthetic.do?houseManageNo=9900000001',
+                'documents': [{'id': 'applyhome:9900000001:9900000001:1:1', 'version': 'sha256:' + 'a' * 64}],
+            },
+        }
+
+    def test_notice_document_values_are_grounded_and_pdf_location_is_not_sent(self):
+        context = self.collected_context(noticeDocument=self.notice_document())
+        res, provider = self.answer(
+            '공고문 2쪽 기준 전매제한은 합성 3년이고 계약체결일은 2026년 11월 10일입니다. '
+            '101동 101호의 계약금은 7,000만 원으로 분양가의 10%이며 잔금 6억 3,000만 원은 2029-01-31에 냅니다. '
+            '분양문의는 000-0000-0000입니다.', context, message='계약금과 전매제한 알려줘')
+        self.assertEqual(res['status'], 'answered', res['validation'])
+        sent = json.dumps(provider.calls[0]['input'], ensure_ascii=False)
+        self.assertIn('전매제한', sent)
+        self.assertNotIn('applyhome.co.kr', sent)
+        self.assertNotIn('sha256:', sent)
+        self.assertNotIn('read_notice_document', json.dumps(provider.calls[0]['tools'], ensure_ascii=False))
+        bad, _ = self.answer('계약금은 분양가의 20%입니다.', context, message='계약금 비율 알려줘')
+        self.assertIn('ungrounded_percent', bad['validation']['reasons'])
+
+    def test_read_notice_document_reads_only_the_analysed_version_and_grounds_its_passages(self):
+        doc = self.notice_document()
+        official = doc['pdf']['documents'][0]
+        tool_turn = {
+            'status': 'completed',
+            'output': [{'type': 'function_call', 'call_id': 'call_pdf_1', 'name': 'read_notice_document',
+                        'arguments': json.dumps({'question': '주차 대수'}, ensure_ascii=False)}],
+            'usage': {'input_tokens': 200, 'output_tokens': 30, 'output_tokens_details': {'reasoning_tokens': 0}},
+        }
+        final = {'intent': 'help', 'proposal': None, 'answer': '공고문 12쪽에 따르면 주차대수는 세대당 1.2대입니다.',
+                 'citations': [{'kind': 'document', 'reference': 'p.12', 'label': '공고문 12쪽'}]}
+        fetched = []
+
+        def fetcher(meta):
+            fetched.append(meta)
+            return [{'id': official['id'], 'version': official['version'], 'content': b'%PDF-1.7 synthetic'},
+                    {'id': 'upload:synthetic', 'version': 'sha256:' + 'b' * 64, 'content': b'%PDF-1.7 other'}]
+
+        provider = agent_llm.StubProvider(
+            scripted=[tool_turn, final],
+            pdf_scripted=[{'found': True, 'passages': [{'text': '주차대수: 세대당 1.2대', 'page': 12}]}])
+        context = self.collected_context(noticeDocument=doc)
+        res = agent_orchestrator.run_turn('주차 몇 대야?', context, provider, notice_pdf_fetcher=fetcher)
+        self.assertEqual(res['status'], 'answered', res['validation'])
+        self.assertEqual(res['toolCalls'], [{'name': 'read_notice_document', 'ok': True}])
+        self.assertEqual(fetched[0]['documents'], [(official['id'], official['version'])])
+        self.assertEqual(provider.pdf_calls, [{'question': '주차 대수', 'sizes': [len(b'%PDF-1.7 synthetic')]}])
+        self.assertIn('read_notice_document', json.dumps(provider.calls[0]['tools'], ensure_ascii=False))
+
+        # 공고문이 다시 게시돼 판본이 바뀌면 원문을 읽지 않고, 그 값을 쓴 답변은 근거 불일치로 거절된다.
+        changed = agent_llm.StubProvider(scripted=[tool_turn, final], pdf_scripted=[])
+        res = agent_orchestrator.run_turn(
+            '주차 몇 대야?', self.collected_context(noticeDocument=doc), changed,
+            notice_pdf_fetcher=lambda meta: [{'id': official['id'], 'version': 'sha256:' + 'c' * 64, 'content': b'%PDF'}])
+        self.assertEqual(res['toolCalls'], [{'name': 'read_notice_document', 'ok': False}])
+        self.assertEqual(changed.pdf_calls, [])
+        self.assertEqual(res['status'], 'rejected')
+        self.assertIn('ungrounded_number', res['validation']['reasons'])
+
+    def test_official_pdf_fetcher_keeps_only_confirmed_official_documents(self):
+        acquired = {'documents': [
+            {'id': 'a', 'version': 'v1', 'source': 'official', 'originCheck': 'confirmed', 'content': b'%PDF-a'},
+            {'id': 'b', 'version': 'v2', 'source': 'official', 'originCheck': 'conflict', 'content': b'%PDF-b'},
+            {'id': 'c', 'version': 'v3', 'source': 'upload', 'originCheck': 'confirmed', 'content': b'%PDF-c'},
+            {'id': 'd', 'version': None, 'source': 'official', 'originCheck': 'confirmed', 'content': None},
+        ]}
+        meta = {'target': {'houseManageNo': '1', 'noticeNo': '1', 'edition': '2026-10-05'},
+                'url': 'https://www.applyhome.co.kr/synthetic'}
+        with mock.patch.object(agent_worker, 'acquire_notice_pdf', return_value=acquired) as acquire:
+            docs = agent_worker.fetch_official_notice_pdfs(meta, fetch=lambda *a, **k: None)
+        self.assertEqual(docs, [{'id': 'a', 'version': 'v1', 'content': b'%PDF-a'}])
+        self.assertEqual(acquire.call_args.kwargs['limits'], agent_worker.NOTICE_PDF_FETCH_LIMITS)
+
+
 class AgentCliAndWorkerTests(unittest.TestCase):
     def test_cli_stub_outputs_structured_json_and_openai_without_key_fails(self):
         buf = io.StringIO()
