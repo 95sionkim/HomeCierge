@@ -878,16 +878,12 @@ test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격�
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
 
     const marketToggle = page.locator('details.market-row-toggle').first();
-    const scopeMethod = page.locator('details.keypage-scope-method');
-    const scopeBreakdown = page.locator('details.scope-breakdown');
+    // 정상 결과에서는 비교 대상 판정 근거 펼침과 보류·제외 집계를 두지 않는다(2026-12 시안).
+    assert.equal(await page.locator('details.keypage-scope-method, details.scope-breakdown').count(), 0);
     const collectionDisclosure = page.locator('details.collection-disclosure');
     await marketToggle.locator('> summary').click();
-    await scopeMethod.locator('> summary').click();
-    await scopeBreakdown.locator('> summary').click();
     await collectionDisclosure.locator('> summary').click();
     assert.equal(await marketToggle.evaluate(node => node.open), true);
-    assert.equal(await scopeMethod.evaluate(node => node.open), true);
-    assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
     assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
 
     await prices.getByRole('button', { name: '다음' }).click();
@@ -899,8 +895,6 @@ test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격�
     evidence.resolve();
     await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
     assert.equal(await marketToggle.evaluate(node => node.open), true);
-    assert.equal(await scopeMethod.evaluate(node => node.open), true);
-    assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
     assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-price-expand')), '101동 206호');
 
@@ -909,8 +903,6 @@ test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격�
     await page.getByRole('link', { name: '가격 비교', exact: true }).click();
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
     assert.equal(await marketToggle.evaluate(node => node.open), false);
-    assert.equal(await scopeMethod.evaluate(node => node.open), false);
-    assert.equal(await scopeBreakdown.evaluate(node => node.open), false);
     assert.equal(await collectionDisclosure.evaluate(node => node.open), false);
   } finally {
     evidence.resolve();
@@ -2174,9 +2166,9 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     assert.equal(await dialog.locator('[data-action="start"]').isDisabled(), false);
     await page.keyboard.press('Escape');
 
-    // 2) 비교 결과 화면: "비교 기준: 84㎡형(전용면적 정수부)" 표시, ±5% 문구 제거, 참고 공급면적(단일·범위) 표시
+    // 2) 비교 결과 화면: "비교 기준: 84㎡형" 짧은 표시, ±5% 문구 제거, 참고 공급면적(단일·범위) 표시
     await page.goto(origin + '/#sample/saved');
-    await page.locator('[data-comparison-criterion]').getByText('비교 기준: 84㎡형(전용면적 정수부)', { exact: true }).waitFor();
+    await page.locator('[data-comparison-criterion]').getByText('비교 기준: 84㎡형', { exact: true }).waitFor();
     await page.locator('.comparison-table').getByText('참고 공급 112.50㎡').waitFor();
     await page.getByRole('button', { name: '분양권', exact: true }).click();
     await page.locator('.comparison-table').getByText('참고 공급 109.63–111.20㎡').waitFor();
