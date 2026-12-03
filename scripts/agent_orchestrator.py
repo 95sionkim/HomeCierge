@@ -166,14 +166,80 @@ _TEXT_FULL_DATE = re.compile(
     r'(?<!\d)(\d{4})(?:-(\d{1,2})-(\d{1,2})|\.\s*(\d{1,2})\.\s*(\d{1,2})\.?|년\s*(\d{1,2})월\s*(\d{1,2})일)(?!\d)')
 _TEXT_YEAR_MONTH = re.compile(r'(?<!\d)(\d{4})(?:-(\d{1,2})|\.\s*(\d{1,2})|년\s*(\d{1,2})월)(?!\d)')
 _TEXT_MONTH_DAY = re.compile(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일')
-_TEXT_AMOUNTS = (
-    (re.compile(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만\s*원'), _HUNDRED_MILLION, _TEN_MILLION),
-    (re.compile(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원'), _HUNDRED_MILLION, _TEN_THOUSAND),
-    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억\s*원'), _HUNDRED_MILLION, None),
-    (re.compile(r'(\d+(?:,\d{3})*)\s*천\s*만\s*원'), _TEN_MILLION, None),
-    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원'), _TEN_THOUSAND, None),
-    (re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원'), Decimal('1'), None),
+# 한글 금액 한 덩어리: [X억] [Y천만|Y만] [Z원]. "8억 4,138만 975원"·"3,861만 9,025원"처럼 원 단위 끝수가 붙은
+# 복합 표기와 "6억 5,500만~6억 7,000만 원"처럼 범위 앞쪽에서 '원'을 생략한 억·만 표기를 한 금액으로 읽는다.
+# 억·만 뒤의 단어가 금액이 아닌 말(만약·만큼·만기 등)이거나 다른 단위(명·세대·건 등)이면 금액으로 읽지 않는다.
+_KOREAN_AMOUNT = re.compile(
+    r'(?<![\d.,])(?=\d)'
+    r'(?:(?P<eok>\d+(?:,\d{3})*(?:\.\d+)?)\s*억(?!(?!원)[가-힣])\s*)?'
+    r'(?:(?P<man>\d+(?:,\d{3})*(?:\.\d+)?)\s*(?P<cheon>천\s*)?만(?![약큼기료족점나들든세])\s*)?'
+    r'(?:(?P<won>\d+(?:,\d{3})*(?:\.\d+)?)\s*)?'
+    r'(?P<unit>원)?'
 )
+_AMOUNT_NON_MONEY_UNIT = re.compile(r'\s*(?:명|세대|가구|호|건|개|곳|단지|층|평|회|배|번|㎡|m²|m2|제곱미터|km|미터)')
+# '억'은 바로 뒤에 한글이 오면 위 정규식에서 막히므로, 조사·서술어가 붙은 "6억입니다"·"6억이"는 따로 허용한다.
+_KOREAN_EOK_PARTICLE = re.compile(r'(?<![\d.,])(?P<eok>\d+(?:,\d{3})*(?:\.\d+)?)\s*억(?=[이은을의과와에으보대가쯤정수선]|입|$)')
+
+
+def _scan_korean_amounts(text):
+    """문장에서 한글·숫자 금액을 찾아 (시작, 끝, 원 단위 Decimal, 원문)을 차례로 돌려준다."""
+    found = []
+    for m in _KOREAN_AMOUNT.finditer(text):
+        eok, man, won, unit = m.group('eok'), m.group('man'), m.group('won'), m.group('unit')
+        end = m.end()
+        if won is not None and unit is None:
+            # 뒤의 숫자는 금액 끝수가 아니다(예: "6억 5,500만 9건"). 억·만 부분만 금액으로 읽는다.
+            end = m.start('won')
+            won = None
+        if eok is None and man is None and (won is None or unit is None):
+            continue
+        if unit is None and _AMOUNT_NON_MONEY_UNIT.match(text, end):
+            continue
+        parts = [_to_decimal(v) for v in (eok, man, won)]
+        if any(v is None for v, raw in zip(parts, (eok, man, won)) if raw is not None):
+            continue
+        value = Decimal('0')
+        if eok is not None:
+            value += parts[0] * _HUNDRED_MILLION
+        if man is not None:
+            value += parts[1] * (_TEN_MILLION if m.group('cheon') else _TEN_THOUSAND)
+        if won is not None:
+            value += parts[2]
+        found.append((m.start(), end, value, text[m.start():end].rstrip()))
+    taken = [(s, e) for s, e, _, _ in found]
+    for m in _KOREAN_EOK_PARTICLE.finditer(text):
+        if any(s <= m.start() < e for s, e in taken):
+            continue
+        value = _to_decimal(m.group('eok'))
+        if value is not None:
+            found.append((m.start(), m.end(), value * _HUNDRED_MILLION, m.group(0)))
+    return sorted(found)
+
+
+# 강조 표시(**굵게**, __굵게__)만 벗긴다. 영문·숫자·밑줄·별표에 붙은 기호(sale__price__won, 2**3)와
+# 안쪽 양 끝이 공백인 쌍(a ** b ** c), 내용이 없는 기호(****)는 강조가 아니므로 그대로 둔다.
+_MARKDOWN_EMPHASIS = re.compile(
+    r'(?<![A-Za-z0-9_*])(\*\*|__)(?=[^\s*_])(.+?)(?<=[^\s*_])\1(?![A-Za-z0-9_*])'
+)
+
+
+def strip_markdown_emphasis(text):
+    """화면이 일반 텍스트로 보여 주는 답변에서 마크다운 굵게 표시만 제거한다. 숫자·문장 내용은 바꾸지 않는다."""
+    if not isinstance(text, str) or ('**' not in text and '__' not in text):
+        return text
+    previous = None
+    while previous != text:
+        previous = text
+        text = _MARKDOWN_EMPHASIS.sub(r'\2', text)
+    return text
+
+
+def _blank_spans(text, spans):
+    """지정한 구간을 같은 길이의 공백으로 바꿔 다음 검사에서 다시 읽지 않게 한다."""
+    chars = list(text)
+    for start, end in spans:
+        chars[start:end] = ' ' * (end - start)
+    return ''.join(chars)
 _TEXT_PERCENT = re.compile(r'(\d+(?:\.\d+)?)\s*(?:%|퍼센트)')
 _TEXT_AREA = re.compile(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:㎡|m²|m2|제곱미터)')
 _TEXT_PAGE = re.compile(r'(?:p\.?\s*(\d+)|(\d+)\s*(?:쪽|페이지))', re.I)
@@ -217,13 +283,10 @@ def _text_values(text):
     for m in _TEXT_MONTH_DAY.finditer(rest):
         found['monthDays'].add((int(m.group(1)), int(m.group(2))))
     rest = _TEXT_MONTH_DAY.sub(' ', rest)
-    for pattern, unit, sub_unit in _TEXT_AMOUNTS:
-        for m in pattern.finditer(rest):
-            main = _to_decimal(m.group(1))
-            sub = _to_decimal(m.group(2)) if sub_unit is not None else Decimal('0')
-            if main is not None and sub is not None:
-                found['amounts'].add((main * unit + sub * (sub_unit or 0)).normalize())
-        rest = pattern.sub(' ', rest)
+    amount_spans = _scan_korean_amounts(rest)
+    for _, _, value, _ in amount_spans:
+        found['amounts'].add(value.normalize())
+    rest = _blank_spans(rest, [(s, e) for s, e, _, _ in amount_spans])
     for m in _TEXT_PERCENT.finditer(rest):
         found['percents'].add(Decimal(m.group(1)).normalize())
     rest = _TEXT_PERCENT.sub(' ', rest)
@@ -560,6 +623,9 @@ def _collect_grounding_sets(context, proposal):
         if not isinstance(room, dict):
             continue
         add_ident(room.get('room'))
+        unit = room.get('unit') if isinstance(room.get('unit'), dict) else {}
+        for building in unit.get('buildings') or []:
+            add_ident(building)
         for k in ('salePriceWon', 'requiredOptionsWon', 'subtotalWon'):
             add_amount(room.get(k))
         ev_map = room.get('evidence') if isinstance(room.get('evidence'), dict) else {}
@@ -571,6 +637,16 @@ def _collect_grounding_sets(context, proposal):
     for room in held_rooms:
         if isinstance(room, dict):
             add_ident(room.get('room'))
+    # 공고 대표 분양가: 확인 호실 분양가(필수 옵션 제외)의 최소·최대만 대표값으로 쓴다. 중간 호실은 대표값이 아니다.
+    notice_sale_amounts = set()
+    if np.get('status') == 'confirmed':
+        sale_values = [
+            dec for dec in (_to_decimal(room.get('salePriceWon')) for room in confirmed_rooms if isinstance(room, dict))
+            if dec is not None and dec > 0
+        ]
+        if sale_values:
+            notice_sale_amounts = {min(sale_values), max(sale_values)}
+            roundable_amounts.update(notice_sale_amounts)
 
     # 3) regionDecision
     rd = comp.get('regionDecision') if isinstance(comp.get('regionDecision'), dict) else {}
@@ -688,6 +764,16 @@ def _collect_grounding_sets(context, proposal):
                 roundable_amounts.add(diff)
                 add_ratio(diff, b)
                 add_ratio(diff, a)
+    # 대표 분양가(필수 옵션 제외)는 비교 단지 매매 중위가와의 차액(원·만 원 반올림)과 중위가 대비 비율만 만든다.
+    # 최저·최고 실거래, 분양권·입주권 통계와의 쌍과 10만 원 이상 큰 자리 반올림은 허위 통과를 키우므로 만들지 않는다.
+    for a in notice_sale_amounts - notice_amounts:
+        for b in medians_by_kind.get('sale', ()):
+            if a == b:
+                continue
+            diff = abs(a - b)
+            amounts_won.add(diff.normalize())
+            fine_roundable_amounts.add(diff)
+            add_ratio(diff, b)
     for diff in within_comp_range_diffs:
         amounts_won.add(diff.normalize())
         fine_roundable_amounts.add(diff)
@@ -966,57 +1052,11 @@ def _check_answer_grounding(answer, grounded):
                 fine_amounts=grounded.get('fineRoundableAmounts')):
             ungrounded.append(('amount', raw))
 
-    def check_eok_cheonman(match):
-        eok = _to_decimal(match.group(1))
-        cm = _to_decimal(match.group(2))
-        verify_amount(eok * _HUNDRED_MILLION + cm * _TEN_MILLION, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(
-        r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만\s*원',
-        check_eok_cheonman,
-        remaining,
-    )
-
-    def check_eok_man(match):
-        eok = _to_decimal(match.group(1))
-        man = _to_decimal(match.group(2))
-        verify_amount(eok * _HUNDRED_MILLION + man * _TEN_THOUSAND, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(
-        r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원',
-        check_eok_man,
-        remaining,
-    )
-
-    def check_eok(match):
-        eok = _to_decimal(match.group(1))
-        verify_amount(eok * _HUNDRED_MILLION, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억\s*원', check_eok, remaining)
-
-    def check_cheonman(match):
-        cm = _to_decimal(match.group(1))
-        verify_amount(cm * _TEN_MILLION, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*)\s*천\s*만\s*원', check_cheonman, remaining)
-
-    def check_man(match):
-        man = _to_decimal(match.group(1))
-        verify_amount(man * _TEN_THOUSAND, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원', check_man, remaining)
-
-    def check_won(match):
-        val = _to_decimal(match.group(1))
-        verify_amount(val, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원', check_won, remaining)
+    # 억·만·원이 섞인 한 금액("8억 4,138만 975원")은 끝수 원만 따로 떼지 않고 한 값으로 대조한다.
+    amount_spans = _scan_korean_amounts(remaining)
+    for _, _, won_value, raw in amount_spans:
+        verify_amount(won_value, raw)
+    remaining = _blank_spans(remaining, [(s, e) for s, e, _, _ in amount_spans])
 
     # 5) 문맥의 식별자(호실명, 주택형 코드, 공고번호 등)를 경계 일치로 소비한다.
     for ident in sorted(grounded['identifiers'], key=len, reverse=True):
@@ -1257,11 +1297,13 @@ def validate_turn_output(raw_output, context, *, allow_external_only=False):
         answer_clean = ''
     elif (not isinstance(answer, str) or not answer.strip()
             or len(answer.strip()) > MAX_ANSWER_CHARS
-            or re.search(r'[\x00-\x09\x0b-\x1f\x7f]', answer)):
+            or re.search(r'[\x00-\x09\x0b-\x1f\x7f]', answer)
+            or not re.search(r'[0-9A-Za-z가-힣]', answer)):
         reasons.append('invalid_answer_text')
         answer_clean = ''
     else:
-        answer_clean = answer.strip()
+        # 화면은 일반 텍스트로 보여 주므로 남은 굵게 표시를 먼저 벗기고, 벗긴 문장으로 금지 표현·근거 대조를 검사한다.
+        answer_clean = strip_markdown_emphasis(answer.strip()).strip()
 
     # 3) 인용(citations) 형식 검증
     raw_citations = raw_output.get('citations')
@@ -1436,7 +1478,7 @@ def _answer_with_web(internal, internal_citations, passages, fallback):
     source_numbers = {}
     lines = []
     for passage in passages:
-        snippet = passage.get('text') if isinstance(passage, dict) else None
+        snippet = strip_markdown_emphasis(passage.get('text')) if isinstance(passage, dict) else None
         if (not isinstance(snippet, str) or not 1 <= len(snippet.strip()) <= 400
                 or re.search(r'[\x00-\x1f\x7f]|\[\d+\]|https?://', snippet, re.I)
                 or any(rule.search(snippet) for _, rule in FORBIDDEN_RULES)):
