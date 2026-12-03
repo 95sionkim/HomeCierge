@@ -836,6 +836,7 @@ function focusedControl(node) {
     'data-price-expand',
     'data-fund-scenario',
     'data-trade-kind',
+    'data-trade-evidence-toggle',
     'data-open-complex',
     'data-open-evidence',
     'data-date',
@@ -930,6 +931,20 @@ function renderWorkspace(html, conversation, analysisViewKey = null) {
       for (const node of next.content.querySelectorAll('.analysis-results details[data-preserve-disclosure]')) {
         const key = node.dataset.preserveDisclosure;
         if (disclosures.has(key)) node.open = disclosures.get(key);
+      }
+      const tradeDisclosures = new Set(
+        Array.from(
+          root.querySelectorAll('.analysis-results button[data-trade-evidence-toggle][data-preserve-disclosure]'),
+          node => (node.getAttribute('aria-expanded') === 'true' ? node.dataset.preserveDisclosure : null),
+        ).filter(Boolean),
+      );
+      for (const button of next.content.querySelectorAll('.analysis-results button[data-trade-evidence-toggle][data-preserve-disclosure]')) {
+        if (!tradeDisclosures.has(button.dataset.preserveDisclosure)) continue;
+        const targetId = button.dataset.tradeEvidenceToggle;
+        const detailRow = targetId ? next.content.getElementById(targetId) : null;
+        if (!detailRow) continue;
+        button.setAttribute('aria-expanded', 'true');
+        detailRow.hidden = false;
       }
     }
     root.firstElementChild.className = next.content.firstElementChild.className;
@@ -1492,6 +1507,15 @@ root.addEventListener('click', (event) => {
     dialogNotice = entry;
     dialogChatId = null;
     openDialog(noticeDialog(entry, state.directory.dataOrigin === 'synthetic'));
+    return;
+  }
+  if (control.dataset.tradeEvidenceToggle) {
+    const targetId = control.dataset.tradeEvidenceToggle;
+    const detailRow = root.querySelector(`#${CSS.escape(targetId)}`);
+    if (!detailRow) return;
+    const expanded = control.getAttribute('aria-expanded') !== 'true';
+    control.setAttribute('aria-expanded', String(expanded));
+    detailRow.hidden = !expanded;
     return;
   }
   if (control.dataset.tradeKind && Object.hasOwn(tradeNames, control.dataset.tradeKind)) {

@@ -7,6 +7,13 @@ import { chromium } from 'playwright-core';
 import { createDevServer } from '../../dev/server.ts';
 import { serveWorkspace } from '../../dev/static.ts';
 
+// 동 필터 칩 중 눌린 값('' = 전체). 칩이 하나뿐이어야 한다.
+async function pressedBuilding(prices) {
+  const pressed = prices.locator('[data-price-filter][aria-pressed="true"]');
+  assert.equal(await pressed.count(), 1);
+  return pressed.getAttribute('data-price-filter');
+}
+
 let server, browser, origin;
 before(async () => {
   const config = { supabaseUrl: 'https://synthetic.invalid', publishableKey: 'sb_publishable_TEST_ONLY' };
@@ -153,7 +160,7 @@ for (const [width, pageSize] of [[1920, 5], [390, 3]]) {
       await panel.getByRole('button', { name: '다음', exact: true }).click();
       await panel.locator('[data-price-page-status]').getByText(`${pageSize + 1}–${Math.min(8, pageSize * 2)} / 8개`, { exact: true }).waitFor();
       assert.equal(await panel.locator('.notice-price-detail:visible').count(), 0);
-      await panel.locator('[data-price-filter]').selectOption('102');
+      await panel.locator('[data-price-filter="102"]').click();
       await panel.locator('[data-price-summary]').getByText(/가격이 확인된 대상 5개/).waitFor();
       assert.match(await panel.locator('[data-price-row]:visible').first().innerText(), /101동·102동/);
       await panel.locator('[data-price-sort]').click();
@@ -407,9 +414,9 @@ for (const [width, size] of [[1920, 5], [390, 3]]) {
       page.setDefaultTimeout(6500);
       await page.goto(origin + '/' + retryRunHash);
       const prices = page.locator('hc-notice-prices');
-      const filter = prices.locator('[data-price-filter]'), sort = prices.getByRole('button', { name: '합계 정렬' });
+      const sort = prices.getByRole('button', { name: '합계 정렬' });
       await prices.locator('[data-price-page-status]').getByText(`1–${size} / 9개`).waitFor();
-      await filter.selectOption('101');
+      await prices.locator('[data-price-filter="101"]').click();
       await sort.click();
       await prices.getByRole('button', { name: '다음' }).click();
       const row = prices.locator('[data-price-row]:visible').first();
@@ -417,7 +424,7 @@ for (const [width, size] of [[1920, 5], [390, 3]]) {
       const expectedRoom = rooms[7 - size].room;
       const assertChoices = async () => {
         assert.equal(await sort.innerText(), '합계 높은 순');
-        assert.equal(await filter.inputValue(), '101');
+        assert.equal(await pressedBuilding(prices), '101');
         assert.equal(await prices.locator('[data-price-page-status]').innerText(), `${size + 1}–${Math.min(8, size * 2)} / 8개`);
         assert.equal(await row.getByRole('rowheader').innerText(), expectedRoom);
         assert.equal(await row.getByRole('button').getAttribute('aria-expanded'), 'true');
@@ -470,10 +477,10 @@ test('price choices reset when leaving the comparison tab, run, analysis or acco
     const page = await context.newPage();
     page.setDefaultTimeout(6500);
     await page.goto(origin + '/' + retryRunHash);
-    const prices = page.locator('hc-notice-prices'), filter = prices.locator('[data-price-filter]');
+    const prices = page.locator('hc-notice-prices');
     const sort = prices.getByRole('button', { name: '합계 정렬' });
     const choose = async () => {
-      await filter.selectOption('101');
+      await prices.locator('[data-price-filter="101"]').click();
       await sort.click();
       await prices.getByRole('button', { name: '다음' }).click();
       await prices.locator('[data-price-expand]:visible').first().click();
@@ -481,7 +488,7 @@ test('price choices reset when leaving the comparison tab, run, analysis or acco
     const expectDefaults = async () => {
       await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
       assert.equal(await sort.innerText(), '합계 낮은 순');
-      assert.equal(await filter.inputValue(), '');
+      assert.equal(await pressedBuilding(prices), '');
       assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
     };
     // 다른 검토 탭(내 자금·출퇴근·보고서)을 다녀오면 가격표 선택이 초기화된다.
@@ -568,16 +575,15 @@ test('게스트 예시 화면에서도 같은 화면 재렌더는 표 선택을 
     page.setDefaultTimeout(6500);
     await page.goto(origin + '/#sample/saved');
     const prices = page.locator('hc-notice-prices');
-    const filter = prices.locator('[data-price-filter]');
     const sort = prices.getByRole('button', { name: '합계 정렬' });
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
-    await filter.selectOption('101');
+    await prices.locator('[data-price-filter="101"]').click();
     await sort.click();
     await prices.getByRole('button', { name: '다음' }).click();
     await prices.locator('[data-price-expand]:visible').first().click();
     // 같은 예시 화면에서 분석 조건을 펼쳐 재렌더해도 선택이 유지된다.
     await page.locator('[data-action="toggle-condition-details"]').click();
-    assert.equal(await filter.inputValue(), '101');
+    assert.equal(await pressedBuilding(prices), '101');
     assert.equal(await sort.innerText(), '합계 높은 순');
     assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–8 / 8개');
     assert.equal(await prices.locator('.notice-price-detail:visible').count(), 1);
@@ -586,16 +592,16 @@ test('게스트 예시 화면에서도 같은 화면 재렌더는 표 선택을 
     await prices.waitFor({ state: 'detached' });
     await page.getByRole('link', { name: '가격 비교', exact: true }).click();
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
-    assert.equal(await filter.inputValue(), '');
+    assert.equal(await pressedBuilding(prices), '');
     assert.equal(await sort.innerText(), '합계 낮은 순');
     assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
     // 다른 합성 예시(#sample/expanded)로 이동했다가 돌아와도 초기화된다.
-    await filter.selectOption('101');
+    await prices.locator('[data-price-filter="101"]').click();
     await sort.click();
     await page.getByRole('link', { name: '구 자동 확대', exact: true }).click();
     await page.getByRole('link', { name: '같은 동 비교', exact: true }).click();
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
-    assert.equal(await filter.inputValue(), '');
+    assert.equal(await pressedBuilding(prices), '');
     assert.equal(await sort.innerText(), '합계 낮은 순');
   } finally {
     await context.close();
@@ -625,34 +631,33 @@ test('새 응답에서 이전 동 필터가 사라지거나 비어 있으면 전
     const filter = prices.locator('[data-price-filter]');
     const sort = prices.getByRole('button', { name: '합계 정렬' });
     await prices.locator('[data-price-page-status]').getByText('1–5 / 10개').waitFor();
-    await filter.selectOption('102');
+    await prices.locator('[data-price-filter="102"]').click();
     await sort.click();
     await prices.getByRole('button', { name: '다음' }).click();
     await prices.locator('[data-price-expand]:visible').first().click();
     assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–6 / 6개');
 
-    // 1) 선택했던 102동이 새 응답에서 사라지면 전체("")로 복원되고 selectedIndex >= 0, page = 0, 펼침 해제.
+    // 1) 선택했던 102동이 새 응답에서 사라지면 전체 칩("")이 눌린 상태로 복원되고 page = 0, 펼침 해제.
     const nextState = await remountNoticePrices(page, without102);
     assert.equal(nextState.building, '');
     assert.equal(nextState.page, 0);
     assert.equal(nextState.descending, true);
     assert.equal(nextState.expandedRoom, null);
-    assert.equal(await filter.evaluate(el => el.selectedIndex), 0);
-    assert.equal(await filter.inputValue(), '');
+    assert.equal(await pressedBuilding(prices), '');
     assert.equal(await sort.innerText(), '합계 높은 순');
     assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 8개');
     assert.match(await prices.locator('[data-price-summary]').innerText(), /^가격이 확인된 대상 8개/);
     assert.equal(await prices.locator('.notice-price-detail:visible').count(), 0);
     assert.equal(await prices.locator('[data-price-row]:visible').first().getByRole('rowheader').innerText(), '103동 404호');
 
-    // 2) previousView.building이 undefined여도 빈 선택(selectedIndex = -1)이 되지 않는다.
+    // 2) previousView.building이 undefined여도 눌린 칩이 없는 상태가 되지 않는다.
     const undefState = await remountNoticePrices(page, without102, 'undefinedBuilding');
     assert.equal(undefState.building, '');
-    assert.equal(await filter.evaluate(el => el.selectedIndex), 0);
+    assert.equal(await pressedBuilding(prices), '');
     assert.equal(await prices.locator('[data-price-page-status]').innerText(), '1–5 / 8개');
 
-    // 3) 동 필터를 고른 상태에서 새 응답에 1개 동만 남아 select가 사라져도 1페이지로 안전하게 복원된다.
-    await filter.selectOption('103');
+    // 3) 동 필터를 고른 상태에서 새 응답에 1개 동만 남아 동 필터 칩이 사라져도 1페이지로 안전하게 복원된다.
+    await prices.locator('[data-price-filter="103"]').click();
     const singleState = await remountNoticePrices(page, singleBuilding, {
       page: 1, descending: false, size: 5, building: '103', expandedRoom: '103동 404호',
     });
@@ -873,18 +878,17 @@ test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격�
     const prices = page.locator('hc-notice-prices');
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
 
-    const marketToggle = page.locator('details.market-row-toggle').first();
+    const marketToggle = page.locator('button.trade-evidence-toggle').first();
     const scopeMethod = page.locator('details.keypage-scope-method');
     const scopeBreakdown = page.locator('details.scope-breakdown');
-    const collectionDisclosure = page.locator('details.collection-disclosure');
-    await marketToggle.locator('> summary').click();
+    await marketToggle.click();
     await scopeMethod.locator('> summary').click();
     await scopeBreakdown.locator('> summary').click();
-    await collectionDisclosure.locator('> summary').click();
-    assert.equal(await marketToggle.evaluate(node => node.open), true);
+    assert.equal(await marketToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('.trade-evidence-row:not([hidden])').count(), 1);
     assert.equal(await scopeMethod.evaluate(node => node.open), true);
     assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
-    assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
+    assert.equal(await page.locator('.result-evidence, details.collection-disclosure').count(), 0);
 
     await prices.getByRole('button', { name: '다음' }).click();
     await prices.locator('[data-price-page-status]').getByText('6–9 / 9개').waitFor();
@@ -894,20 +898,20 @@ test('늦은 근거 응답 도착 시 비교 화면의 펼침 상태와 가격�
 
     evidence.resolve();
     await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
-    assert.equal(await marketToggle.evaluate(node => node.open), true);
+    assert.equal(await marketToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('.trade-evidence-row:not([hidden])').count(), 1);
     assert.equal(await scopeMethod.evaluate(node => node.open), true);
     assert.equal(await scopeBreakdown.evaluate(node => node.open), true);
-    assert.equal(await collectionDisclosure.evaluate(node => node.open), true);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-price-expand')), '101동 206호');
 
     await page.getByRole('link', { name: '내 자금', exact: true }).click();
     await prices.waitFor({ state: 'detached' });
     await page.getByRole('link', { name: '가격 비교', exact: true }).click();
     await prices.locator('[data-price-page-status]').getByText('1–5 / 9개').waitFor();
-    assert.equal(await marketToggle.evaluate(node => node.open), false);
+    assert.equal(await marketToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('.trade-evidence-row:not([hidden])').count(), 0);
     assert.equal(await scopeMethod.evaluate(node => node.open), false);
     assert.equal(await scopeBreakdown.evaluate(node => node.open), false);
-    assert.equal(await collectionDisclosure.evaluate(node => node.open), false);
   } finally {
     evidence.resolve();
     await context.close();
@@ -1586,13 +1590,19 @@ for (const width of [1440, 390]) {
       assert.equal(await p.locator('.notice-series strong').innerText(), '7억 1,000만 원');
       assert.equal(await p.locator('.chart-series').count(), 2);
       await p.locator('[data-price-expand]').first().click();
-      await p.getByLabel('101동 101호 필수 옵션 근거 · 공고문 8쪽', { exact: true }).click();
-      await p.locator('.price-panel details[open]').getByText('synthetic-v1', { exact: true }).waitFor();
+      await p.locator('.price-row-detail-content .notice-price-components').getByText('분양가 구성', { exact: true }).waitFor();
+      assert.equal(await p.locator('.price-panel .evidence-disclosure, .price-panel .notice-price-detail button[data-open-evidence], .price-panel .price-crosscheck').count(), 0);
+      await p.locator('.price-panel .price-source-button').click();
+      const sheet = p.locator('#evidence-sheet[open]');
+      await sheet.locator('[data-evidence-item="room:0:requiredOptions"]').click();
+      await sheet.getByText('synthetic-v1', { exact: true }).waitFor();
+      await sheet.getByText('8쪽', { exact: true }).waitFor();
+      await p.keyboard.press('Escape');
       await p.getByRole('button', { name: '아파트 매매' }).press('ArrowRight');
       await p.getByRole('region', { name: '분양권 단지별 통계' }).waitFor();
       assert.equal(await p.locator('.chart-series').last().locator('strong').innerText(), '4억 500만 원');
       assert.equal(await p.locator('[data-trade-kind=presale_right]').evaluate(e => e === document.activeElement), true);
-      assert.equal(await p.locator('.price-panel .evidence-disclosure[open]').count(), 1);
+      assert.equal(await p.locator('.price-panel .notice-price-detail:visible').count(), 1);
       await p.getByRole('link', {name: '가격 비교', exact:true}).press('ArrowRight');
       await p.locator('.fund-total').waitFor();
       assert.equal(await p.locator('.analysis-tabs a[aria-current]').evaluate(e => e === document.activeElement), true);
@@ -2170,12 +2180,14 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     assert.equal(await dialog.locator('[data-action="start"]').isDisabled(), false);
     await page.keyboard.press('Escape');
 
-    // 2) 비교 결과 화면: "비교 기준: 84㎡형(전용면적 정수부)" 표시, ±5% 문구 제거, 참고 공급면적(단일·범위) 표시
+    // 2) 비교 결과 화면: "비교 기준: 84㎡형(전용면적 정수부)" 표시, ±5% 문구 제거, 참고 공급면적(단일·범위)은 비교 단지 카드에 표시
     await page.goto(origin + '/#sample/saved');
     await page.locator('[data-comparison-criterion]').getByText('비교 기준: 84㎡형(전용면적 정수부)', { exact: true }).waitFor();
-    await page.locator('.comparison-table').getByText('참고 공급 112.50㎡').waitFor();
+    await page.locator('.scope-panel').getByText('참고 공급 112.50㎡').waitFor();
+    await page.locator('.scope-panel').getByText('참고 공급 109.63–111.20㎡').waitFor();
+    assert.equal(await page.locator('.comparison-table').getByText(/참고 공급/).count(), 0);
     await page.getByRole('button', { name: '분양권', exact: true }).click();
-    await page.locator('.comparison-table').getByText('참고 공급 109.63–111.20㎡').waitFor();
+    await page.getByRole('region', { name: '분양권 단지별 통계' }).getByText('40,500').first().waitFor();
     assert.equal(await page.locator('.scope-panel').getByText('±5%').count(), 0);
 
     // 3) 이전 ±5% 저장 결과도 화면에서 깨짐 없이 계속 읽힌다(읽기 호환).
@@ -2322,6 +2334,488 @@ for (const width of [1440, 390]) {
       assert.equal(comparisonReads, 0);
       assert.equal(newsReads, 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`주변 실거래 비교표 개편(선택기 숨김·6열 정렬 불변·실거래 근거 펼침·상태 유지)을 ${width}x${height}에서 검증한다 (합성 자료)`, async () => {
+    const context = await browser.newContext({ viewport: { width, height } });
+    const singleSale = (await retryComparison()).json.result;
+    singleSale.conditions.tradeKinds = ['sale'];
+    singleSale.tradeKinds = { sale: singleSale.tradeKinds.sale };
+    singleSale.comparables[0].supplyAreaReference = { status: 'missing', m2: null, minM2: null, maxM2: null, evidence: null };
+    singleSale.comparables[0].distance = {
+      ...singleSale.comparables[0].distance,
+      targetAddressBasis: 'parcel_address',
+      candidateAddressBasis: 'road_address',
+    };
+    singleSale.comparables[0].tradeStats.sale = {
+      status: 'confirmed',
+      priceMeaning: 'sale_transaction_amount',
+      count: 3,
+      minWon: '840000000',
+      medianWon: '890000000',
+      maxWon: '1045000000',
+      smallSample: false,
+      observations: [
+        { recordId: 'col-apt_trade-99999-202610', source: 'apt_trade', page: 1, position: 1, contractDate: '2026-10-20', exclusiveAreaM2: '84.00', floor: '7', buildYear: null, collectedAt: '2026-11-10T01:00:02Z', won: '840000000' },
+        { recordId: 'col-apt_trade-99999-202610', source: 'apt_trade', page: 1, position: 2, contractDate: '2026-10-15', exclusiveAreaM2: '84.00', floor: '11', buildYear: null, collectedAt: '2026-11-10T01:00:02Z', won: '890000000' },
+        { recordId: 'col-apt_trade-99999-202610', source: 'apt_trade', page: 1, position: 3, contractDate: '2026-10-08', exclusiveAreaM2: '84.00', floor: null, buildYear: null, collectedAt: '2026-11-10T01:00:02Z', won: '1045000000' },
+      ],
+    };
+    singleSale.comparables[1].selectionReason = 'manual_replacement';
+    singleSale.comparables[1].tradeStats = {
+      sale: {
+        status: 'provisional',
+        priceMeaning: 'sale_transaction_amount',
+        count: 1,
+        minWon: '720000000',
+        medianWon: '720000000',
+        maxWon: '720000000',
+        smallSample: true,
+        observations: [
+          { recordId: 'col-apt_trade-99999-202610', source: 'apt_trade', page: 1, position: 4, contractDate: '2026-10-03', exclusiveAreaM2: '84.50', floor: '5', buildYear: null, collectedAt: '2026-11-10T01:00:02Z', won: '720000000' },
+        ],
+      },
+    };
+    singleSale.comparables.push({
+      ...structuredClone(singleSale.comparables[1]),
+      complexId: 'comparison-c',
+      name: '합성 비교 C',
+      rank: 3,
+      selectionReason: 'straight_line_distance',
+      tradeStats: {},
+    });
+    singleSale.targetReferences = [
+      {
+        ...structuredClone(singleSale.comparables[0]),
+        complexId: 'target',
+        name: '합성 가람 아파트',
+        rank: null,
+        selectionReason: 'target_complex',
+      },
+    ];
+
+    const multiKinds = structuredClone(singleSale);
+    multiKinds.conditions.tradeKinds = ['sale', 'presale_right', 'occupancy_right'];
+    multiKinds.tradeKinds = {
+      sale: singleSale.tradeKinds.sale,
+      presale_right: { conclusion: 'candidates_found', confirmedCandidateCount: 1, unresolvedRows: 0, collectionStatus: 'complete', recordIds: [], displayedCandidateCount: 1 },
+      occupancy_right: { conclusion: 'normal_zero', confirmedCandidateCount: 0, unresolvedRows: 0, collectionStatus: 'complete', recordIds: [], displayedCandidateCount: 0 },
+    };
+    multiKinds.comparables[0].tradeStats.presale_right = {
+      status: 'confirmed',
+      priceMeaning: 'reported_rights_transaction_amount',
+      count: 1,
+      minWon: '610000000',
+      medianWon: '610000000',
+      maxWon: '610000000',
+      smallSample: true,
+      observations: [
+        { recordId: 'col-apt_rights-99999-202610', source: 'apt_rights', page: 1, position: 1, contractDate: '2026-10-12', exclusiveAreaM2: '84.00', floor: '9', buildYear: null, collectedAt: '2026-11-10T01:00:01Z', won: '610000000' },
+      ],
+    };
+
+    let currentSample = singleSale;
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/app/assets/comparison-example.json') return route.fulfill({ json: currentSample });
+      return route.continue();
+    });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(7000);
+      await page.goto(origin + '/#sample/saved');
+
+      const market = page.locator('.market-panel');
+      await market.waitFor();
+      // 1) 매매 단일 유형에서는 거래 유형 선택기 미노출
+      assert.equal(await market.locator('.trade-selector').count(), 0);
+
+      // 2) 6열 머리글, 공고 소계 차트 유지·표 제거, 단지명 일반 텍스트, 불필요 요소 제거
+      const statsRegion = market.getByRole('region', { name: '아파트 매매 단지별 통계' });
+      const statsTable = statsRegion.locator('table.comparison-table');
+      assert.deepEqual(
+        await statsTable.locator('> thead > tr > th').allTextContents(),
+        ['단지', '거래 근거', '건수', '최저', '중위', '최고'],
+      );
+      assert.equal(await market.locator('.market-chart .notice-series').count(), 1);
+      assert.equal(await statsTable.locator('.notice-price-row').count(), 0);
+      assert.equal(await statsTable.locator('.complex-row-trigger, .complex-row-hint, [data-open-complex]').count(), 0);
+      assert.equal(await statsTable.locator('.trade-complex-name').count(), 3);
+      assert.equal(await statsTable.locator('.manual-replace-tag').textContent(), '직접 교체');
+      assert.equal(await market.locator('.trade-note, .market-row-toggle, .trade-source').count(), 0);
+      const marketText = await market.innerText();
+      assert.doesNotMatch(marketText, /참고 공급 없음|공고 지번 기준 직선거리|거래 내역/);
+      assert.equal(await statsTable.getByText('확정', { exact: true }).count(), 0);
+      assert.equal((await market.locator('.table-heading span').first().innerText()).trim(), '단위 만 원');
+
+      // 5-a) 소표본·잠정·미확인 유지 및 대상 단지 자체 거래 표 확인
+      const rowA = statsTable.locator('> tbody > tr.trade-data-row').nth(0);
+      const rowB = statsTable.locator('> tbody > tr.trade-data-row').nth(1);
+      const rowC = statsTable.locator('> tbody > tr.trade-data-row').nth(2);
+      assert.equal(await rowA.locator('button.trade-evidence-toggle').count(), 1);
+      assert.equal(await rowB.locator('button.trade-evidence-toggle').count(), 1);
+      await rowB.getByText('잠정', { exact: true }).waitFor();
+      await rowB.getByText('소표본', { exact: true }).waitFor();
+      await rowC.getByText('미확인', { exact: true }).waitFor();
+      assert.equal(await rowC.locator('button.trade-evidence-toggle').count(), 0);
+
+      // 대상 단지 자체 거래 표와 ID 중복 없음 확인
+      const allToggleTargets = await market.locator('button.trade-evidence-toggle').evaluateAll(
+        nodes => nodes.map(node => node.getAttribute('data-trade-evidence-toggle')),
+      );
+      assert.equal(new Set(allToggleTargets).size, allToggleTargets.length);
+
+      // 3~4) 펼치기 전후 열 width·숫자 셀 right 좌표 차이 <= 1px, colspan="6" 전체 너비, 제목 없음, 3열, 클릭·Enter·Space 토글
+      const measureRow = () => statsTable.evaluate(table => {
+        const row = table.querySelector('tbody > tr.trade-data-row');
+        const cells = [...row.children].map(cell => {
+          const rect = cell.getBoundingClientRect();
+          return { width: rect.width, right: rect.right };
+        });
+        return { tableWidth: table.getBoundingClientRect().width, cells };
+      });
+      const before = await measureRow();
+      const toggleA = rowA.locator('button.trade-evidence-toggle');
+      assert.equal(await toggleA.getAttribute('aria-expanded'), 'false');
+
+      // 클릭으로 펼침
+      await toggleA.click();
+      assert.equal(await toggleA.getAttribute('aria-expanded'), 'true');
+      const detailRowA = statsTable.locator(`#${await toggleA.getAttribute('aria-controls')}`);
+      assert.equal(await detailRowA.evaluate(node => node.hidden), false);
+      assert.equal(await detailRowA.locator('> td').getAttribute('colspan'), '6');
+      assert.equal(await detailRowA.locator('h1, h2, h3, h4, h5, h6').count(), 0);
+      const innerTable = detailRowA.locator('table.trade-transactions-table');
+      assert.deepEqual(await innerTable.locator('thead th').allTextContents(), ['계약일', '층', '금액']);
+      assert.deepEqual(
+        await innerTable.locator('tbody tr').first().locator('td').allTextContents(),
+        ['2026.10.20', '7층', '84,000'],
+      );
+      assert.deepEqual(
+        await innerTable.locator('tbody tr').nth(2).locator('td').allTextContents(),
+        ['2026.10.08', '—', '104,500'],
+      );
+
+      const after = await measureRow();
+      const detailCellWidth = await detailRowA.locator('> td').evaluate(td => td.getBoundingClientRect().width);
+      assert.ok(Math.abs(detailCellWidth - after.tableWidth) <= 1, `colspan width mismatch: ${detailCellWidth} vs ${after.tableWidth}`);
+      for (let i = 0; i < before.cells.length; i++) {
+        assert.ok(
+          Math.abs(after.cells[i].width - before.cells[i].width) <= 1,
+          `col ${i} width shifted at ${width}px: ${before.cells[i].width} -> ${after.cells[i].width}`,
+        );
+      }
+      for (let i = 2; i < before.cells.length; i++) {
+        assert.ok(
+          Math.abs(after.cells[i].right - before.cells[i].right) <= 1,
+          `numeric col ${i} right shifted at ${width}px: ${before.cells[i].right} -> ${after.cells[i].right}`,
+        );
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+      // 키보드 Enter / Space로 닫고 다시 열기
+      await toggleA.focus();
+      await page.keyboard.press('Enter');
+      assert.equal(await toggleA.getAttribute('aria-expanded'), 'false');
+      assert.equal(await detailRowA.evaluate(node => node.hidden), true);
+      await page.keyboard.press('Space');
+      assert.equal(await toggleA.getAttribute('aria-expanded'), 'true');
+      assert.equal(await detailRowA.evaluate(node => node.hidden), false);
+      await toggleA.click();
+      assert.equal(await toggleA.getAttribute('aria-expanded'), 'false');
+
+      // 여러 거래 유형에서는 선택기 노출·전환 및 정상 0건 배지 유지
+      currentSample = multiKinds;
+      await page.reload();
+      await market.locator('.trade-selector').waitFor();
+      assert.deepEqual(
+        await market.locator('.trade-selector button').allTextContents(),
+        ['아파트 매매', '분양권', '입주권'],
+      );
+      await market.locator('.trade-summary').getByText('입주권 · 해당 범위 0건', { exact: true }).waitFor();
+      await market.locator('.trade-selector button', { hasText: '분양권' }).click();
+      assert.equal(await market.locator('.trade-selector button[data-trade-kind="presale_right"]').getAttribute('aria-pressed'), 'true');
+      await market.getByRole('region', { name: '분양권 단지별 통계' }).getByText('61,000').first().waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('지연된 /evidence 재렌더 시 실거래 근거 펼침과 버튼 포커스를 유지하고 탭 이동 시 초기화한다 (합성 자료)', async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const comparison = await comparisonWithPriceRows();
+  const rooms = comparison.json.result.noticePrice.confirmedRooms;
+  const evidence = Promise.withResolvers();
+  try {
+    await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : comparison);
+    await context.route('**' + retryRunPath + '/evidence', async route => {
+      await evidence.promise;
+      await route.fulfill({
+        json: {
+          ...retryRun,
+          contractVersion: 'comparison-evidence-detail/v1',
+          priceBreakdowns: rooms.map(room => ({ room: room.room, salePrice: { won: room.salePriceWon, items: [] } })),
+        },
+      });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(origin + '/' + retryRunHash);
+
+    const toggle = page.locator('button.trade-evidence-toggle').first();
+    await toggle.waitFor();
+    const toggleId = await toggle.getAttribute('data-trade-evidence-toggle');
+    await toggle.click();
+    await toggle.focus();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator(`#${toggleId}`).evaluate(node => node.hidden), false);
+
+    evidence.resolve();
+    await page.locator('hc-notice-prices .notice-price-components').first().waitFor({ state: 'attached' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator(`#${toggleId}`).evaluate(node => node.hidden), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-trade-evidence-toggle')), toggleId);
+
+    await page.getByRole('link', { name: '내 자금', exact: true }).click();
+    await page.locator('hc-notice-prices').waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: '가격 비교', exact: true }).click();
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator(`#${toggleId}`).evaluate(node => node.hidden), true);
+  } finally {
+    evidence.resolve();
+    await context.close();
+  }
+});
+
+for (const { width, height, pageSize } of [
+  { width: 1440, height: 900, pageSize: 5 },
+  { width: 390, height: 844, pageSize: 3 },
+]) {
+  test(`호실·구간 공고 가격 목록, 단일 공고 원문 버튼, 단지 주요정보, 1열 유지 및 보고서 근거를 검증한다 (${width}x${height}, 합성 자료)`, async () => {
+    const baseComparison = JSON.parse(
+      await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url), 'utf8'),
+    );
+    const baseEvidence = JSON.parse(
+      await readFile(new URL('../../public/app/assets/comparison-evidence-example.json', import.meta.url), 'utf8'),
+    );
+    const bandSpecs = [
+      { room: '101동 6호 라인 · 11~15층', buildings: ['101동'], sale: '833830975', options: '17550000', subtotal: '851380975' },
+      { room: '101동 6호 라인 · 16~20층', buildings: ['101동'], sale: '850000000', options: '0', subtotal: '850000000' },
+      { room: '101동 6호 라인 · 6~10층', buildings: ['101동'], sale: '820000000', options: '10000000', subtotal: '830000000' },
+      { room: '102동 1호 라인 · 1~5층', buildings: ['102동'], sale: '810000000', options: '12000000', subtotal: '822000000' },
+      { room: '102동 1호 라인 · 6~10층', buildings: ['102동'], sale: '840000000', options: '15000000', subtotal: '855000000' },
+      { room: '102동 1호 라인 · 11~15층', buildings: ['102동'], sale: '860000000', options: '15000000', subtotal: '875000000' },
+    ];
+    let scenario = 'band-multi';
+    const makeScenarioComparison = () => {
+      const data = structuredClone(baseComparison);
+      if (scenario === 'band-multi') {
+        const refSale = data.noticePrice.confirmedRooms[0].evidence.salePrice;
+        const refOpt = data.noticePrice.confirmedRooms[0].evidence.requiredOptions;
+        data.noticePrice = {
+          status: 'confirmed',
+          scope: 'confirmed_rooms',
+          basis: 'sale_price_plus_required_options',
+          room: null,
+          won: null,
+          minWon: '822000000',
+          maxWon: '875000000',
+          confirmedRooms: bandSpecs.map((item) => ({
+            room: item.room,
+            unit: { kind: 'band', buildings: item.buildings },
+            salePriceWon: item.sale,
+            requiredOptionsWon: item.options,
+            subtotalWon: item.subtotal,
+            evidence: { salePrice: refSale, requiredOptions: refOpt },
+          })),
+          heldRooms: [{ room: '102동 2호 라인 · 16~20층', unit: { kind: 'band', buildings: ['102동'] }, reasons: ['required_options_unverified'] }],
+          reasons: [],
+        };
+      } else if (scenario === 'single-not-found') {
+        data.noticePrice = {
+          ...data.noticePrice,
+          minWon: '710000000',
+          maxWon: '710000000',
+          confirmedRooms: [data.noticePrice.confirmedRooms[0]],
+          heldRooms: [],
+        };
+      } else if (scenario === 'unverified-partial') {
+        data.noticePrice = {
+          status: 'held',
+          scope: 'confirmed_rooms',
+          basis: 'sale_price_plus_required_options',
+          room: null,
+          won: null,
+          minWon: null,
+          maxWon: null,
+          confirmedRooms: [],
+          heldRooms: [],
+          reasons: ['no_confirmed_room_subtotal'],
+        };
+      }
+      return data;
+    };
+    const makeScenarioEvidence = () => {
+      const bundle = structuredClone(baseEvidence);
+      const saved = bundle.savedEvidence;
+      const sampleBreakdown = saved.priceBreakdowns?.[0];
+      if (scenario === 'band-multi' && sampleBreakdown) {
+        saved.priceBreakdowns = bandSpecs.map((item) => ({
+          ...structuredClone(sampleBreakdown),
+          room: item.room,
+          salePrice: { ...structuredClone(sampleBreakdown.salePrice), won: item.sale },
+          requiredOptions: { ...structuredClone(sampleBreakdown.requiredOptions), won: item.options },
+          subtotalCrosscheck: { kind: 'notice_grand_total', evidence: sampleBreakdown.salePrice.evidence },
+        }));
+      } else if (scenario === 'single-not-found') {
+        saved.complexInfo = { status: 'not_found', evidence: null, fields: [], schedule: [], inquiry: null };
+      } else if (scenario === 'unverified-partial') {
+        saved.complexInfo = { ...saved.complexInfo, status: 'partial' };
+      }
+      return bundle;
+    };
+
+    const ctx = await browser.newContext({ viewport: { width, height } });
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname.endsWith('/comparison-example.json')) return route.fulfill({ json: makeScenarioComparison() });
+      if (url.pathname.endsWith('/comparison-evidence-example.json')) return route.fulfill({ json: makeScenarioEvidence() });
+      return route.continue();
+    });
+
+    try {
+      const page = await ctx.newPage();
+      const errors = [];
+      page.setDefaultTimeout(7000);
+      page.on('pageerror', (err) => errors.push(err.message));
+
+      // 1) 구간형 공고 가격 목록 + 동 필터 + 합계 정렬 + 페이지 번호(1 / 2) + 구성 펼침 + 정확한 원 단위
+      await page.goto(origin + '/#sample/saved');
+      const pricePanel = page.locator('.price-panel');
+      await pricePanel.getByRole('heading', { name: '가격 구간별 공고 가격' }).waitFor();
+      assert.equal(await page.locator('.result-evidence').count(), 0);
+      assert.equal(await pricePanel.locator('.price-list-summary small').innerText(), '분양가 + 필수 옵션 · 세금·등기 비용 별도');
+      await pricePanel.locator('[data-price-summary]').getByText('가격이 확인된 대상 6개 · 8억 2,200만 원 – 8억 7,500만 원', { exact: true }).waitFor();
+      assert.equal(await pricePanel.locator('[data-price-page-number]').innerText(), '1 / 2');
+
+      // 101동 필터 + 정확한 한국어 원 단위(8억 3,383만 975원, 1,755만 원, 0원) 및 title 원 단위 확인
+      await pricePanel.locator('[data-price-filter="101"]').click();
+      const lineRow = pricePanel.locator('[data-price-row][data-room-key="101동 6호 라인 · 11~15층"]');
+      await lineRow.waitFor();
+      assert.equal(await lineRow.locator('td[data-price-value="분양가"]').innerText(), '8억 3,383만 975원');
+      assert.equal(await lineRow.locator('td[data-price-value="분양가"]').getAttribute('title'), '833,830,975원');
+      assert.equal(await lineRow.locator('td[data-price-value="필수 옵션"]').innerText(), '1,755만 원');
+      assert.equal(await lineRow.locator('td[data-price-value="합계"]').innerText(), '8억 5,138만 975원');
+      const zeroOptRow = pricePanel.locator('[data-price-row][data-room-key="101동 6호 라인 · 16~20층"]');
+      assert.equal(await zeroOptRow.locator('td[data-price-value="필수 옵션"]').innerText(), '0원');
+
+      // 정렬 전환 및 전체 복원 후 페이지 이동(1 / 2 -> 2 / 2) 확인
+      await pricePanel.getByRole('button', { name: '합계 정렬' }).click();
+      assert.equal(await pricePanel.locator('[data-price-row]:visible').first().getByRole('rowheader').innerText(), '101동 6호 라인 · 11~15층');
+      await pricePanel.locator('[data-price-filter=""]').click();
+      assert.equal(await pricePanel.locator('[data-price-page-status]').innerText(), `1–${pageSize} / 6개`);
+      assert.equal(await pricePanel.locator('[data-price-page-number]').innerText(), '1 / 2');
+      await pricePanel.getByRole('button', { name: '다음' }).click();
+      assert.equal(await pricePanel.locator('[data-price-page-number]').innerText(), '2 / 2');
+      await pricePanel.getByRole('button', { name: '이전' }).click();
+
+      // 구성 펼침 시 금액 구성만 표시되고 반복 근거 버튼·evidence-disclosure·.price-crosscheck 없음 확인
+      const expandBtn = pricePanel.locator('[data-price-expand]:visible').first();
+      await expandBtn.click();
+      assert.equal(await expandBtn.getAttribute('aria-expanded'), 'true');
+      const expandedDetail = pricePanel.locator(`#${await expandBtn.getAttribute('aria-controls')}`);
+      await expandedDetail.locator('.price-row-detail-content .notice-price-components').getByText('분양가 구성', { exact: true }).waitFor();
+      assert.equal(await pricePanel.locator('.notice-price-detail button[data-open-evidence], .notice-price-detail .evidence-disclosure, .price-crosscheck').count(), 0);
+      // 보류 구간 안내 유지 확인
+      await pricePanel.locator('.held-room').getByText('102동 2호 라인 · 16~20층 · 소계 보류', { exact: true }).waitFor();
+
+      // 2) 공고 가격·단지 주요정보의 단일 '공고 원문' 버튼 스타일·우측 정렬 통일 및 O-5 시트 확인
+      const complexCard = page.locator('.complex-info-panel');
+      assert.equal(await complexCard.getByText('공고 원문 대조').count(), 0);
+      const priceOrigin = pricePanel.locator('.price-source-button');
+      const complexOrigin = complexCard.locator('.price-source-button');
+      const btnMetrics = await page.evaluate(() => {
+        const a = document.querySelector('.price-panel .price-source-button');
+        const b = document.querySelector('.complex-info-panel .price-source-button');
+        const sa = getComputedStyle(a);
+        const sb = getComputedStyle(b);
+        return {
+          rightDiff: Math.abs(a.getBoundingClientRect().right - b.getBoundingClientRect().right),
+          sameFont: sa.fontSize === sb.fontSize,
+          sameBorder: sa.borderTopColor === sb.borderTopColor && sa.borderRadius === sb.borderRadius,
+          sameHeight: Math.abs(a.getBoundingClientRect().height - b.getBoundingClientRect().height) <= 1,
+        };
+      });
+      assert.ok(btnMetrics.rightDiff <= 1, `origin buttons should align on the right edge (${btnMetrics.rightDiff})`);
+      assert.equal(btnMetrics.sameFont, true);
+      assert.equal(btnMetrics.sameBorder, true);
+      assert.equal(btnMetrics.sameHeight, true);
+
+      await priceOrigin.click();
+      const sheet = page.locator('#evidence-sheet[open]');
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 공고 가격').waitFor();
+      await sheet.getByText('7쪽, 8쪽', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+
+      await complexOrigin.click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 단지 주요정보').waitFor();
+      await sheet.getByText('1쪽', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+
+      // 3) 1열 유지(위아래 배치·동일 너비) 확인 + 데스크톱 사이드바 접힘(1440px, 1920px) 확인
+      const assertSingleColumn = async (label) => {
+        const rects = await page.evaluate(() => {
+          const price = document.querySelector('.price-panel').getBoundingClientRect();
+          const complex = document.querySelector('.complex-info-panel').getBoundingClientRect();
+          const market = document.querySelector('#market-view').getBoundingClientRect();
+          return { price, complex, market };
+        });
+        assert.ok(rects.market.bottom <= rects.price.top + 1, `${label}: market should sit above price`);
+        assert.ok(rects.price.bottom <= rects.complex.top + 1, `${label}: price should sit above complex info`);
+        assert.ok(Math.abs(rects.price.width - rects.complex.width) <= 1, `${label}: price and complex info widths should match`);
+        assert.ok(Math.abs(rects.market.width - rects.price.width) <= 1, `${label}: market and price widths should match`);
+      };
+      await assertSingleColumn(`${width}px default`);
+      if (width === 1440) {
+        await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+        await page.locator('.analysis-shell.rail-compact').waitFor();
+        await assertSingleColumn('1440px rail-compact');
+        await page.setViewportSize({ width: 1920, height: 900 });
+        await assertSingleColumn('1920px rail-compact');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+      // 4) 단일 호실 시 빈 컨트롤 숨김 + 단지 주요정보 not_found 안내 유지
+      scenario = 'single-not-found';
+      await page.reload();
+      await pricePanel.getByRole('heading', { name: '호실별 공고 가격' }).waitFor();
+      assert.equal(await pricePanel.locator('.notice-price-controls').isHidden(), true);
+      await complexCard.getByText('공고문 첫머리에서 단지 주요정보 표를 찾지 못했습니다. 청약홈 공고 원문에서 확인하세요.', { exact: true }).waitFor();
+
+      // 5) 가격 미확인 안내 + 단지 주요정보 partial 상태 배지·안내 유지
+      scenario = 'unverified-partial';
+      await page.reload();
+      await pricePanel.locator('.narrative').getByText('분양가와 필수 옵션을 함께 확인한 호실이 없습니다.', { exact: true }).waitFor();
+      await complexCard.getByText('일부 항목만 확인', { exact: true }).waitFor();
+      await complexCard.getByText('표의 일부 칸을 셀 위치로 짝지을 수 없어 확인한 항목만 보여 줍니다. 나머지는 공고 원문에서 확인하세요.', { exact: true }).waitFor();
+
+      // 6) 보고서 화면(#sample/saved/report)의 근거 섹션 유지 확인
+      await page.goto(origin + '/#sample/saved/report');
+      await page.locator('.report-document[data-sample="true"]').waitFor();
+      await page.locator('#report-page-slot').getByRole('heading', { name: '자료 출처와 확인할 항목' }).waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await ctx.close();
