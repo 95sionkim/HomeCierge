@@ -1181,3 +1181,229 @@ async function verifyCitedConversation(width) {
 for (const width of [1440, 390]) {
   test(`comparison conversation preserves web citations, scopes links and retains old replies at ${width}px`, () => verifyCitedConversation(width));
 }
+
+// 합성 자료로 분석 대화의 한글 IME 조합 중 2.5초 폴링 보호(연속 음절 포함)와 빈 상태 예시 질문·아바타 정렬을 검증한다.
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`analysis conversation protects Korean IME composition during 2.5s polling at ${width}x${height}`, async () => {
+    const aid = 'f2000000-0000-4000-8000-000000000001';
+    const rid = 'f2000000-0000-4000-8000-000000000002';
+    const snap = 'f2000000-0000-4000-8000-000000000003';
+    const owner = { id: 'f2000000-0000-4000-8000-000000000004', email: 'ime-conv@example.invalid' };
+    const ctx = await browser.newContext({ viewport: { width, height } });
+    await installMockAuth(ctx, owner, [
+      { id: aid, latest_run_id: rid, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-11-10T01:00:00Z' },
+    ]);
+
+    let pollCount = 0;
+    let resolvePoll2;
+    const poll2Completed = new Promise((resolve) => { resolvePoll2 = resolve; });
+    await ctx.route('**/*', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      const p = url.pathname;
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, status: 'finished', input: { kind: 'snapshot' } } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/result`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, result: comparisonFixture } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation` && req.method() === 'GET') {
+        pollCount += 1;
+        const reply = pollCount === 1
+          ? { status: 'queued', model: 'gpt-6.2-sol', answer: null, citations: [], completedAt: null }
+          : {
+              status: 'answered',
+              model: 'gpt-6.2-sol',
+              answer: '합성 2.5초 폴링 AI 답변입니다.',
+              citations: [{ kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' }],
+              completedAt: '2026-11-10T01:02:00Z',
+            };
+        await route.fulfill({
+          json: {
+            contractVersion: 'analysis-conversation/v1',
+            analysisId: aid,
+            runId: rid,
+            hasEarlier: false,
+            turns: [
+              {
+                id: 'f2000000-0000-4000-8000-000000000010',
+                runId: rid,
+                message: '합성 주변 시세 질문',
+                intent: 'inclusion',
+                createdAt: '2026-11-10T01:01:00Z',
+                answer: '규칙 기반 합성 답변입니다.',
+                proposal: null,
+                agentReply: reply,
+              },
+            ],
+          },
+        });
+        if (pollCount === 2) resolvePoll2();
+        return;
+      }
+      return route.continue();
+    });
+
+    try {
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(9000);
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+
+      await page.goto(`${origin}/#run/${aid}/${rid}`);
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
+      await page.locator('.conv-ai-pending').getByText('AI 설명 작성 중').waitFor();
+
+      const input = page.locator('#conversation-input');
+      await input.focus();
+      await input.evaluate((el) => {
+        window.__convInputNode = el;
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '분' }));
+        el.value = '분';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      // 2.5초 폴링이 answered를 수신해도 IME 조합 중에는 입력 DOM 노드를 교체하지 않는다.
+      await poll2Completed;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.evaluate(() => document.querySelector('#conversation-input') === window.__convInputNode), true);
+      assert.equal(await page.evaluate(() => document.activeElement === window.__convInputNode), true);
+      assert.equal(await page.getByText('합성 2.5초 폴링 AI 답변입니다.').count(), 0);
+
+      // 연속 한글 음절(compositionend 직후 같은 틱에 다음 compositionstart)에서도 조합을 끊지 않고 유예한다.
+      await input.evaluate((el) => {
+        el.value = '분양';
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '분' }));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '가' }));
+      });
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 25)));
+      assert.equal(await page.evaluate(() => document.querySelector('#conversation-input') === window.__convInputNode), true);
+      assert.equal(await page.getByText('합성 2.5초 폴링 AI 답변입니다.').count(), 0);
+
+      // 최종 음절 조합이 끝나면 도착한 AI 답변을 표시하고 작성 중인 초안·포커스를 유지한다.
+      await input.evaluate((el) => {
+        el.value = '분양가';
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '가' }));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await page.locator('.conv-msg-ai').getByText('합성 2.5초 폴링 AI 답변입니다.').waitFor();
+      assert.equal(await input.inputValue(), '분양가');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'conversation-input');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test(`analysis conversation hides empty examples on input, never restores them after first turn, and aligns mascot avatar at ${width}x${height}`, async () => {
+    const aid = 'f3000000-0000-4000-8000-000000000001';
+    const rid = 'f3000000-0000-4000-8000-000000000002';
+    const snap = 'f3000000-0000-4000-8000-000000000003';
+    const owner = { id: 'f3000000-0000-4000-8000-000000000004', email: 'examples-conv@example.invalid' };
+    const ctx = await browser.newContext({ viewport: { width, height } });
+    await installMockAuth(ctx, owner, [
+      { id: aid, latest_run_id: rid, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-11-10T01:00:00Z' },
+    ]);
+
+    const turns = [];
+    await ctx.route('**/*', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      const p = url.pathname;
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, status: 'finished', input: { kind: 'snapshot' } } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/result`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, result: comparisonFixture } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation`) {
+        if (req.method() === 'POST') {
+          const body = req.postDataJSON();
+          turns.push({
+            id: 'f3000000-0000-4000-8000-000000000010',
+            runId: rid,
+            message: body.message,
+            intent: 'inclusion',
+            createdAt: '2026-11-10T01:05:00Z',
+            answer: '합성 대화 첫 응답입니다. 주변 비교 근거를 확인해 보세요.',
+            proposal: null,
+          });
+        }
+        return route.fulfill({
+          json: {
+            contractVersion: 'analysis-conversation/v1',
+            analysisId: aid,
+            runId: rid,
+            hasEarlier: false,
+            turns,
+          },
+        });
+      }
+      return route.continue();
+    });
+
+    try {
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(7000);
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+
+      await page.goto(`${origin}/#run/${aid}/${rid}`);
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
+
+      const examples = page.locator('#conversation-examples');
+      await examples.waitFor();
+      assert.equal(await examples.isVisible(), true);
+      assert.equal(await examples.locator('.conv-example').count(), 3);
+      assert.equal(await examples.locator('.conv-example .conv-example-arrow').count(), 3);
+
+      // 입력값이 생기면 예시 질문을 숨기고, 입력값을 비우면 빈 대화에서 다시 보인다.
+      const input = page.locator('#conversation-input');
+      await input.fill('합성 질문 입력 중');
+      assert.equal(await examples.isVisible(), false);
+      await input.fill('');
+      assert.equal(await examples.isVisible(), true);
+
+      // 첫 메시지 전송 후 대화가 시작되면 입력창이 비워져도 예시 질문이 다시 덮이지 않는다.
+      await input.fill('합성 첫 질문');
+      await input.press('Enter');
+      await page.locator('.conv-msg-agent').getByText('합성 대화 첫 응답입니다. 주변 비교 근거를 확인해 보세요.').waitFor();
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await page.locator('#conversation-examples').count(), 0);
+
+      // 공통 아바타(.conv-mascot.hc-assistant-avatar)가 컨테이너 안에 정렬되어 본문과 겹치지 않는다.
+      const avatarLayout = await page.locator('.conv-msg-agent').first().evaluate((article) => {
+        const avatar = article.querySelector('.conv-mascot.hc-assistant-avatar');
+        const img = avatar?.querySelector('img');
+        const body = article.querySelector('.conv-msg-body');
+        if (!avatar || !img || !body) return null;
+        const avStyle = getComputedStyle(avatar);
+        const imgStyle = getComputedStyle(img);
+        const avRect = avatar.getBoundingClientRect();
+        const bodyRect = body.getBoundingClientRect();
+        return {
+          position: avStyle.position,
+          overflow: avStyle.overflow,
+          imgPosition: imgStyle.position,
+          noOverlap: avRect.right <= bodyRect.left + 1,
+          width: avRect.width,
+          height: avRect.height,
+        };
+      });
+      assert.ok(avatarLayout, 'expected .conv-mascot.hc-assistant-avatar in analysis conversation');
+      assert.equal(avatarLayout.position, 'relative');
+      assert.equal(avatarLayout.overflow, 'hidden');
+      assert.equal(avatarLayout.imgPosition, 'absolute');
+      assert.equal(avatarLayout.noOverlap, true);
+      assert.ok(avatarLayout.width > 0 && avatarLayout.height > 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+}

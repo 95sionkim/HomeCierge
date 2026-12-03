@@ -133,7 +133,7 @@ export function createNamedProfilePage({
     }).join('');
     return `<details class="profile-history" data-preserve-profile-details><summary><span>변경 이력</span>${icon('chevron-down')}</summary>
       ${historyRows ? `<ol class="profile-history-list">${historyRows}</ol>` : ''}
-      ${legacyHistory}
+      ${legacyHistory || '<p class="profile-history-footnote">프로필을 수정해도 기존 분석과 보고서의 조건은 유지돼요.</p>'}
     </details>`;
   }
 

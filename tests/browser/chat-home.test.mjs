@@ -1250,3 +1250,89 @@ test('an open home tab reads the changed account profile and ignores a previous 
     await context.close();
   }
 });
+
+// 합성 자료로 전체 대화(#chat/{id})의 2.5초 폴링 중 한글 IME 연속 음절 조합 보호를 검증한다.
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`full chat preserves Korean IME continuous syllable composition during 2.5s polling at ${width}x${height}`, async () => {
+    const context = await browser.newContext({ viewport: { width, height } });
+    let chatId = null;
+    let watchNextDetail = false;
+    let resolveSettledPoll;
+    const settledPollDone = new Promise((resolve) => { resolveSettledPoll = resolve; });
+    try {
+      await attachAuthAdapter(context, OWNER_A);
+      await context.route('**/*', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (url.origin !== origin) return route.abort();
+        if (watchNextDetail && chatId && req.method() === 'GET' && url.pathname === '/api/v1/chats/' + chatId) {
+          watchNextDetail = false;
+          const response = await route.fetch();
+          await route.fulfill({ response });
+          resolveSettledPoll();
+          return;
+        }
+        return route.continue();
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+
+      await page.goto(origin + '/#home');
+      const homeInput = page.locator('#chat-home-input');
+      await homeInput.fill(RECOMMEND_QUERY);
+      await homeInput.press('Enter');
+      await page.waitForFunction(() => location.hash.startsWith('#chat/'));
+      chatId = await page.evaluate(() => location.hash.slice('#chat/'.length));
+      await page.getByText('청약이가 응답을 준비하고 있어요.').waitFor();
+
+      const input = page.locator('#chat-message-input');
+      await input.focus();
+      await input.evaluate((el) => {
+        window.__chatInputNode = el;
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '성' }));
+        el.value = '성';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        // 조합 중 isComposing 플래그가 없는 Enter도 composing 상태로 차단한다.
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      assert.equal(await input.inputValue(), '성');
+
+      // 2.5초 폴링이 answered 추천 응답을 수신해도 IME 조합 중에는 입력 DOM 노드를 교체하지 않는다.
+      watchNextDetail = true;
+      store.settleRecommendations(chatId);
+      await settledPollDone;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.evaluate(() => document.querySelector('#chat-message-input') === window.__chatInputNode), true);
+      assert.equal(await page.evaluate(() => document.activeElement === window.__chatInputNode), true);
+      assert.equal(await page.locator('.chat-recommendations').count(), 0);
+
+      // 연속 음절: 첫 음절 compositionend 직후 같은 틱에 다음 음절 compositionstart가 와도 렌더가 유실되지 않고 재유예된다.
+      await input.evaluate((el) => {
+        el.value = '성동';
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '성' }));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '구' }));
+      });
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 25)));
+      assert.equal(await page.evaluate(() => document.querySelector('#chat-message-input') === window.__chatInputNode), true);
+      assert.equal(await page.locator('.chat-recommendations').count(), 0);
+
+      // 두 번째 음절 조합 종료 후 유예됐던 추천 응답이 정상 반영되고 초안·포커스가 유지된다.
+      await input.evaluate((el) => {
+        el.value = '성동구';
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '구' }));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await page.getByRole('region', { name: '추천 청약' }).getByRole('article', { name: '합성 가람 아파트' }).waitFor();
+      assert.equal(await input.inputValue(), '성동구');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-message-input');
+      assert.equal(await page.locator('.hc-conversation-head button').count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}

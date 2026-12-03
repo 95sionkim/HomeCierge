@@ -400,37 +400,6 @@
   padding-left: 0;
 }
 
-.chat-title-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.chat-title-bar h1 {
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-
-.chat-rename-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.chat-rename-form input {
-  flex: 1 1 260px;
-  min-width: 0;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--input);
-  background: var(--surface);
-  color: var(--foreground);
-}
-
 .chat-header-meta {
   display: flex;
   flex-wrap: wrap;
@@ -497,19 +466,6 @@
   }
   .chat-detail-header {
     padding-bottom: 10px;
-  }
-  .chat-title-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
-  }
-  .chat-title-bar h1 {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    font-size: clamp(18px, 5vw, 22px);
-    line-height: 1.35;
   }
   .chat-thread-panel textarea {
     font-size: 16px;
@@ -1311,7 +1267,7 @@
   }
 }
 
-/* 시안 v1.0 채팅 홈: 안내 칩 → 캐릭터 → 두 줄 제목 → 짧은 설명 → 큰 입력창 → 예시 질문 → 흐름 줄. */
+/* 시안 v1.0 채팅 홈: 캐릭터 → 두 줄 제목 → 짧은 설명 → 큰 입력창 → 하단 탐색 섹션. */
 .aurora-home {
   max-width: 960px;
   gap: 28px;
@@ -1337,24 +1293,6 @@
     radial-gradient(ellipse 300px 220px at 72% 32%, #f2e2fa7a, transparent 70%),
     radial-gradient(ellipse 300px 200px at 28% 52%, #e1eeff80, transparent 80%);
   pointer-events: none;
-}
-.home-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
-  border: 1px solid #e2dcf3;
-  border-radius: 999px;
-  background: linear-gradient(115deg, #ffffffc4, #f9f4ffc4);
-  font-size: 12px;
-  font-weight: 600;
-  color: #6c5a99;
-}
-.home-chip i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ai-gradient);
 }
 .home-visual {
   position: relative;
