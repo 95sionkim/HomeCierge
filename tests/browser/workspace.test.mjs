@@ -1655,7 +1655,7 @@ test('a mobile guest can inspect the fixed commute example without sending an ad
     assert.match(await page.locator('.commute-mode').first().innerText(),/시간 미제공/);
     assert.equal(await page.locator('.commute-time b').first().innerText(),'38');
     assert.ok(await page.locator('#commute-destination').getAttribute('readonly')!==null);
-    assert.equal(await page.getByRole('button',{name:'공유 목적지로 저장'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'청약 프로필에 저장'}).count(),0);
     assert.equal(await page.getByRole('button',{name:'출발지와 목적지 바꾸기'}).count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
     await page.getByRole('link',{name:'지역 뉴스',exact:true}).click();
@@ -1733,7 +1733,7 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     const submit=p.getByRole('button',{name:'경로 조회',exact:true});
     assert.equal(await submit.isDisabled(), true);
 
-    const input=p.getByLabel('목적지 주소');
+    const input=p.getByLabel('목적지', { exact: true });
     const destination='서울특별시 중구 세종대로 110';
     const committed=await input.evaluate((field, value)=>{
       field.focus();
@@ -1754,14 +1754,16 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     await submit.click();
     await p.getByText('제공자가 이 환경의 요청을 승인하지 않았습니다.').waitFor();
     assert.equal(await p.locator('.commute-time b').innerText(),'10');
-    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 광진구 가람로 999[\s\S]*청약홈 공고 공급위치 기준/);
+    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 광진구 가람로 999/);
+    assert.match(await p.locator('.route-result-meta').innerText(), /청약홈 공고 공급위치 기준[\s\S]*powered by www\.ODsay\.com/);
+    assert.equal(await p.locator('.commute-mode a').count(), 0);
     assert.deepEqual(postedBodies[0], {destination});
     assert.equal(await p.evaluate(()=>window.confirmations.length),0);
 
-    await p.getByRole('button',{name:'공유 목적지로 저장'}).click(); await p.getByRole('button',{name:'취소',exact:true}).click();
+    await p.getByRole('button',{name:'청약 프로필에 저장'}).click(); await p.getByRole('button',{name:'취소',exact:true}).click();
     assert.equal(await p.evaluate(()=>window.confirmations.length),0);
-    await p.getByRole('button',{name:'공유 목적지로 저장'}).click(); await p.getByRole('button',{name:'확인하고 반영'}).click();
-    await p.getByText('공유 목적지를 저장했습니다.').waitFor();
+    await p.getByRole('button',{name:'청약 프로필에 저장'}).click(); await p.getByRole('button',{name:'확인하고 반영'}).click();
+    await p.getByText('청약 프로필에 목적지를 저장했습니다.').waitFor();
     assert.deepEqual(await p.evaluate(()=>window.confirmations),[{name:'confirm_commute_destination',
       args:{p_user_id:owner,p_base_revision:0,p_destination:destination}}]);
 
@@ -1779,7 +1781,7 @@ test('commute lookup shows auto notice origin instead of notice number, supports
     assert.equal(await originInput.inputValue(),manualOrigin);
     assert.equal(await submit.isDisabled(),false);
     await submit.click();
-    await p.locator('.commute-result-origin').getByText('직접 입력한 출발지 기준').waitFor();
+    await p.locator('.route-result-meta').getByText('직접 입력한 출발지 기준').waitFor();
     assert.deepEqual(postedBodies[1], {destination,origin:manualOrigin});
 
     await input.fill('변경로 10'); assert.equal(await p.locator('.commute-mode').count(),0);
@@ -1886,7 +1888,8 @@ test('commute ambiguous area shows raw address, reason, suggestion input and sub
 
     await p.getByRole('region',{name:'수단별 경로 결과'}).waitFor();
     assert.deepEqual(posted, [{destination:'서울특별시 중구 합성대로 110',origin:'서울특별시 종로구 합성동 28'}]);
-    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 종로구 합성동 28[\s\S]*직접 입력한 출발지 기준/);
+    assert.match(await p.locator('.commute-result-origin').innerText(), /서울특별시 종로구 합성동 28/);
+    assert.match(await p.locator('.route-result-meta').innerText(), /직접 입력한 출발지 기준/);
 
     // 결과가 있는 상태에서 한글 첫 글자를 조합하는 동안 입력칸을 다시 만들지 않는다('월' → 'ㅇㅝㄹ' 방지).
     const composed = await p.evaluate(async () => {
@@ -2032,7 +2035,8 @@ test('browser queries ODsay directly with URI key, strict fetch options, handles
     await submit.click();
     await p.locator('.commute-mode').first().getByText('대중교통 경로를 조회 중입니다.').waitFor();
     assert.equal(await p.locator('.commute-mode').nth(1).locator('.commute-time b').innerText(), '10');
-    assert.match(await p.locator('.commute-mode').first().innerText(), /powered by www\.ODsay\.com/);
+    assert.match(await p.locator('.route-result-meta').innerText(), /powered by www\.ODsay\.com/);
+    assert.equal(await p.locator('.commute-mode a').count(), 0);
     releasePendingOdsay();
     await p.locator('.commute-mode').first().locator('.commute-time b').waitFor();
     assert.equal(await p.locator('.commute-mode').first().locator('.commute-time b').innerText(), '31');

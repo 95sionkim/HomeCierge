@@ -4,7 +4,6 @@
 .ref-intro,
 .ref-section-line,
 .ref-links,
-.ref-query,
 .ref-item-meta {
   display: flex;
   align-items: center;
@@ -51,8 +50,7 @@
   gap: 12px;
   margin: 0 0 14px;
 }
-.ref-dates dt,
-.ref-query dt {
+.ref-dates dt {
   color: var(--muted);
   font-size: 13px;
 }
@@ -142,23 +140,11 @@
   flex-shrink: 0;
   color: var(--muted);
 }
-.ref-query {
-  background: var(--soft);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 15px 20px;
-  margin-bottom: 14px;
-}
-.ref-query dl,
 .ref-item-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px 24px;
-}
-.ref-query dd {
-  font-size: 14px;
-  font-weight: 600;
 }
 .ref-news {
   overflow-wrap: anywhere;
@@ -242,58 +228,65 @@
   .ref-intro {
     align-items: flex-start;
   }
-  .ref-version,
-  .ref-query {
+  .ref-version {
     padding: 16px;
   }
   .ref-section-line {
     gap: 6px;
   }
-  .ref-query dl {
-    gap: 10px 20px;
-  }
 }
 
-/* 공고에 고정한 출발지와 사용자가 바꾸는 목적지를 한 경로로 읽는다. */
-.commute-form, .commute-confirm { margin-top: 18px; padding: clamp(18px, 3vw, 30px); }
-.commute-point { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 16px; position: relative; }
-.commute-point + .commute-point { margin-top: 18px; }
-.commute-point:first-child::before { content: ''; position: absolute; left: 6px; top: 16px; bottom: -24px; border-left: 2px dotted var(--border); }
-.route-dot { width: 14px; height: 14px; margin-top: 5px; background: var(--surface); border: 3px solid var(--primary); border-radius: 50%; }
-.route-dot.end { background: var(--primary); }
-.commute-point label, .commute-label { display:block; color: var(--muted); font-weight: 650; font-size: 13px; margin-bottom: 4px; }
-.commute-point strong { font-size: 18px; overflow-wrap: anywhere; }
-.commute-point small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
-.commute-point input { width: 100%; max-width: 620px; min-height: 44px; padding: 9px 12px; background: var(--surface); border: 1px solid var(--input); border-radius: 8px; font: inherit; color: var(--foreground); }
+/* 공고 기준 출발지와 목적지를 간결한 입력칸과 수단별 결과 카드로 정리한다. */
+.commute-form, .commute-confirm { margin-top: 16px; padding: 18px; }
+.commute-form { margin-top: 0; }
+.commute-point { display: block; min-width: 0; }
+.commute-point + .commute-point { margin-top: 12px; }
+.route-field-label { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; color: var(--foreground); font-weight: 600; font-size: 12px; }
+.route-field-dot { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--primary); flex: none; box-sizing: border-box; }
+.route-field-dot.end { background: var(--primary); }
+.route-origin-context { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: -3px; }
+.route-origin-value { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; background: #fafaff; border: 1px solid #d9ddeb; border-radius: 10px; box-sizing: border-box; }
+.route-origin-value strong { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--foreground); overflow-wrap: anywhere; }
+.route-origin-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 5px; }
+.route-origin-meta small { margin-top: 0; }
+.commute-point small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.commute-point input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; background: #fafaff; border: 1px solid #d9ddeb; border-radius: 10px; font: inherit; font-size: 13px; color: var(--foreground); box-sizing: border-box; }
+.commute-point input:focus { border-color: var(--primary); outline: 2px solid #6655ce18; outline-offset: 0; }
 .commute-point input[readonly] { background: var(--soft); }
-.commute-notice-raw { margin: 2px 0 8px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.commute-notice-raw { margin: 4px 0 6px; color: var(--muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
 .commute-raw-label { font-weight: 600; color: var(--foreground); margin-right: 4px; }
-.commute-origin-reason { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.commute-origin-reason { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .commute-origin-reason .icon { width: 15px; height: 15px; flex: none; margin-top: 2px; }
 .commute-suggestion-note { color: var(--foreground); font-weight: 500; }
-.commute-inline-action { margin-top: 8px; padding-left: 0; }
-.commute-origin-loading { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-.commute-actions { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; margin: 18px 0 0 32px; }
-.commute-confirm h2, .commute-mode h3 { margin: 0; font-size: 19px; }
-.commute-confirm p, .commute-feedback, .commute-mode footer { color: var(--muted); }
-.commute-confirm .commute-actions { margin-left: 0; }
+.commute-inline-action { margin-top: 0; padding: 0; font-size: 11px; min-height: 28px; color: var(--primary); }
+.commute-origin-loading { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.commute-actions { display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; margin: 16px 0 0; }
+.commute-confirm h2 { margin: 0 0 6px; font-size: 16px; }
+.commute-confirm p, .commute-feedback { color: var(--muted); font-size: 13px; }
+.commute-confirm .commute-facts { margin-top: 12px; }
+.commute-feedback { margin-top: 10px; }
 .commute-feedback:empty { margin: 0; }
-.commute-results-wrap { margin-top: 20px; }
-.commute-result-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 14px; padding: 12px 16px; background: var(--soft); border: 1px solid var(--line); border-radius: 12px; }
-.commute-result-origin .commute-label { margin-bottom: 0; }
-.commute-result-origin strong { font-size: 15px; overflow-wrap: anywhere; }
-.commute-results { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
-.commute-mode { min-width: 0; display: flex; flex-direction: column; padding: clamp(16px, 2.5vw, 24px); }
-.commute-mode header, .commute-facts > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-.commute-time { margin: 12px 0; color: var(--primary); font-size: 16px; }
-.commute-time b { font: 500 clamp(30px, 4vw, 42px)/1.2 var(--mono); }
-.commute-facts { display: grid; gap: 6px; margin: 10px 0 16px; }
-.commute-facts dt, .commute-mode footer { color: var(--muted); font-size: 13px; }
+.commute-results-wrap { margin-top: 18px; container-type: inline-size; container-name: commute-view; }
+.commute-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.commute-mode { min-width: 0; display: flex; flex-direction: column; padding: 16px; border-radius: 14px; }
+.commute-mode header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
+.route-result-kind { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.route-result-kind h3 { margin: 0; font-size: 13px; line-height: 1.5; font-weight: 600; }
+.commute-time { display: flex; align-items: baseline; gap: 3px; margin: 3px 0 0; color: var(--primary); line-height: 1.4; }
+.commute-time b { font-size: 22px; font-weight: 650; line-height: 1.4; letter-spacing: -0.6px; font-variant-numeric: tabular-nums; }
+.commute-time span { font-size: 12px; font-weight: 500; }
+.commute-facts { display: grid; gap: 9px; margin: 0 0 14px; }
+.commute-facts > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; font-size: 12px; line-height: 1.7; }
+.commute-facts dt { color: var(--muted); }
 .commute-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
-.commute-mode footer { margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; }
-.commute-hold { display: flex; gap: 8px; align-items: flex-start; padding-block: 12px; }
-.commute-hold .icon { flex: none; }
-@media(max-width: 650px) {
-  .commute-results { grid-template-columns: minmax(0,1fr); }
-  .commute-actions { margin-left: 0; }
+.commute-hold { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 14px; padding-block: 6px; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.commute-hold .icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
+.route-result-condition { margin: auto 0 0; padding-top: 10px; border-top: 1px solid #f0f0f6; font-size: 11px; line-height: 1.8; font-weight: 400; color: #858b99; }
+.route-result-meta { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; font-size: 11px; line-height: 1.7; color: var(--muted); }
+@container commute-view (max-width: 620px) {
+  .commute-results { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .commute-form, .commute-confirm { padding: 16px; }
+  .commute-mode { padding: 14px; }
 }

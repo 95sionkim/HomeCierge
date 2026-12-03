@@ -257,12 +257,68 @@ hc-notice-prices {
   .notice-price-components { grid-template-columns: minmax(0, 1fr); }
 }
 
+.keypage-funding-heading {
+  margin: 0 0 16px;
+}
+.keypage-funding-heading h1 {
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+.keypage-funding-heading p {
+  font-size: 12px;
+  line-height: 1.7;
+  margin-top: 5px;
+  color: var(--muted);
+}
+.keypage-funding-heading .keypage-analysis-actions [data-fund-jump] {
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.funding-compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 1px solid #d7d2ec;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.funding-compare-toggle:hover,
+.funding-compare-toggle[aria-pressed='true'] {
+  background: var(--primary-soft);
+  border-color: #b9b1e4;
+}
+.funding-compare-toggle > [aria-hidden] {
+  font-size: 17px;
+  line-height: 1;
+}
+.funding-same-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 11px 14px;
+  border-radius: 9px;
+  margin: 0 0 13px;
+}
 .fund-layout.keypage-fund-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 13px;
+  align-items: start;
+  gap: 16px;
 }
-.keypage-fund-layout.is-comparing {
+.fund-layout.keypage-fund-layout.is-comparing {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .keypage-funding-card {
@@ -271,9 +327,91 @@ hc-notice-prices {
   min-width: 0;
   border: 1px solid var(--line);
   background: var(--surface);
-  padding: clamp(12px, 1.2vw, 18px);
+  padding: clamp(14px, 1.4vw, 18px);
+}
+.funding-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.funding-card-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+.funding-slot-badge {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.funding-select-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.funding-select-wrap {
+  position: relative;
+  border: 1px solid #d9ddeb;
+  border-radius: 11px;
+  background: #fafaff;
+  margin-bottom: 14px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.funding-select-wrap:hover {
+  border-color: #a49ade;
+}
+.funding-select-wrap:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px #6555ce17;
+}
+.funding-select-wrap select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 11px 36px 11px 13px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  appearance: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--foreground);
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.funding-select-wrap select:focus-visible {
+  outline: 0;
+}
+.funding-select-wrap > .icon {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  color: #807899;
+  pointer-events: none;
 }
 .keypage-funding-card .fund-total {
+  background: linear-gradient(120deg, #eef0ff, #f5effc);
+  border: 1px solid #e0def7;
   padding: 16px;
   border-radius: 12px;
 }
@@ -296,36 +434,82 @@ hc-notice-prices {
   .keypage-funding-card .checkpoints { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 860px) {
-  .keypage-fund-layout.is-comparing { grid-template-columns: minmax(0, 1fr); }
+  .fund-layout.keypage-fund-layout.is-comparing { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .keypage-funding-heading h1 { font-size: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .funding-select-wrap { transition: none; }
 }
 
+.keypage-ref-heading {
+  margin-bottom: 14px;
+}
+.keypage-commute-heading {
+  margin-bottom: 16px;
+}
+.keypage-ref-heading h1 {
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+.keypage-ref-heading p {
+  font-size: 12px;
+  line-height: 1.7;
+  margin-top: 5px;
+  color: var(--muted);
+}
 .keypage-route-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 13px;
+  gap: 12px;
 }
 .keypage-commute-form .commute-point {
   margin: 0;
 }
-.keypage-commute-form .commute-point strong {
-  font-weight: 600;
+.route-input-actions .action {
+  font-size: 12px;
+  min-height: 38px;
 }
-.keypage-route-estimate {
+.route-input-actions .text-action {
+  font-size: 12px;
+  min-height: 34px;
+  color: var(--primary);
+}
+.route-endpoints-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-height: 62px;
-  gap: 4px;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  padding: 0 2px;
+  margin: 0 0 12px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: #777e8c;
 }
-.keypage-route-card .commute-time {
-  margin-block: 0;
+.route-endpoint {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(50% - 16px);
 }
-.keypage-route-card .commute-time b {
-  font-size: 24px;
+.route-endpoint > [data-result-origin],
+.route-endpoint > [data-result-destination] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-summary-arrow {
+  flex: none;
+  color: #a3a8b4;
 }
 .keypage-route-art {
-  width: 62px;
-  height: 62px;
+  display: block;
+  width: 48px;
+  height: 48px;
   flex: none;
   background-repeat: no-repeat;
 }
@@ -335,19 +519,45 @@ hc-notice-prices {
 .keypage-route-art.is-driving {
   background: right center / 200% auto no-repeat url('./brand/keypage/commute-vehicles.png');
 }
-.commute-result-origin > strong {
-  overflow-wrap: anywhere;
-}
-.commute-result-origin > strong .icon {
-  width: 14px;
-  height: 14px;
-  vertical-align: middle;
-}
 .keypage-ref-news .ref-news-list {
   margin-block: 0;
 }
+.news-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .news-search-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 32px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
   white-space: nowrap;
+}
+.news-search-link .icon {
+  width: 12px;
+  height: 12px;
+}
+.news-search-link:hover,
+.news-search-link:focus-visible {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#ref-query-action.news-refresh {
+  font-size: 11px;
+  min-height: 32px;
+  padding: 5px 8px;
+  gap: 5px;
+  border-radius: 8px;
+}
+#ref-query-action.news-refresh .icon {
+  width: 13px;
+  height: 13px;
 }
 dialog.hc-sheet-dialog[data-sheet='complex'] .hc-sheet-head {
   background: var(--surface);
@@ -363,10 +573,15 @@ dialog.hc-sheet-dialog[data-sheet='complex'] .sheet-section h3 small {
 
 .commute-provider-info {
   width: fit-content;
+  margin-top: 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 .commute-provider-info summary { cursor: pointer; }
+.commute-provider-info p { margin-top: 6px; line-height: 1.6; }
+.commute-form-credit {
+  margin-top: 10px;
+}
 .keypage-route-fields.with-reverse {
   position: relative;
   padding-inline-end: 42px;
@@ -376,13 +591,41 @@ dialog.hc-sheet-dialog[data-sheet='complex'] .sheet-section h3 small {
   inset-inline-end: 0;
   top: 50%;
   transform: translateY(-50%);
-  width: 34px;
+  width: 30px;
+  height: 34px;
   min-height: 34px;
   padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
 }
 .keypage-route-reverse > span {
   color: var(--primary);
   font-size: 18px;
+  line-height: 1;
+}
+@media (max-width: 760px) {
+  .keypage-ref-heading h1 {
+    font-size: 18px;
+  }
+  .keypage-route-fields.with-reverse {
+    padding-inline-end: 36px;
+  }
+}
+@media (max-width: 460px) {
+  .news-toolbar {
+    gap: 8px;
+  }
+  .news-search-link {
+    font-size: 10px;
+  }
+  #ref-query-action.news-refresh {
+    font-size: 10px;
+    padding: 5px 7px;
+  }
+  .route-endpoints-line {
+    font-size: 10px;
+    gap: 6px;
+  }
 }
 .notice-price-table thead th:not(:first-child, :last-child) {
   text-align: end;
