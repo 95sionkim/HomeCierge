@@ -31,11 +31,11 @@ export function recommendationCard(notice, selected, busy, starting, replyId = '
     </div>
     <h3 id="recommendation-title-${esc(id)}">${esc(notice.title)}</h3>
     <p class="home-notice-period recommendation-period">접수 ${esc(period)}</p>
-    ${notice.models.length > 1 ? `<label class="home-model-line recommendation-model" for="recommendation-model-${esc(id)}">주택형
+    ${notice.models.length > 1 ? `<label class="home-model-line recommendation-model" for="recommendation-model-${esc(id)}"><span>주택형</span>
       <select id="recommendation-model-${esc(id)}" data-recommendation-model="${esc(id)}"${reply}${busy ? ' disabled' : ''}>
         ${notice.models.map(item => `<option value="${esc(item.modelNo)}"${item.modelNo === model.modelNo ? ' selected' : ''}>${esc(`${item.areaClass}㎡형 · ${item.houseType}`)}</option>`).join('')}
       </select></label>` : `<p class="home-model-line recommendation-model"><span>주택형</span><strong>${esc(label)}</strong></p>`}
-    <div class="home-notice-price recommendation-price"><div>최고분양가 <span>(옵션 제외)</span></div><strong>${esc(won(model.apiTopPriceWon))}</strong></div>
+    <div class="home-notice-price recommendation-price"><span>최고분양가 <small>(옵션 제외)</small></span><strong>${esc(won(model.apiTopPriceWon))}</strong></div>
     <button type="button" class="home-notice-start recommendation-start" id="recommendation-start-${esc(id)}"
       data-recommendation-start="${esc(id)}"${reply} aria-labelledby="recommendation-start-${esc(id)} recommendation-title-${esc(id)}"${busy ? ' disabled' : ''}>
       ${starting === id ? '분석 접수 중' : '분석하러 가기'} ${icon('arrow-right')}

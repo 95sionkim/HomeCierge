@@ -287,7 +287,6 @@ time,
   background: var(--ai-soft);
   color: var(--primary);
   font-weight: 700;
-  box-shadow: inset 3px 0 0 #7461d9;
 }
 .rail-history {
   border-top: 1px solid var(--line);
