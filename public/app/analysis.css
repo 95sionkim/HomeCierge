@@ -498,6 +498,22 @@
   color: var(--primary);
   flex: none;
 }
+.conv-ai-unavailable {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  padding: 4px 2px;
+}
+.conv-ai-unavailable .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  flex: none;
+}
 .conv-approve {
   background: var(--surface);
   border: 1px solid var(--border);
