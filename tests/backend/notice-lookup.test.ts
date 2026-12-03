@@ -617,6 +617,88 @@ test('classifyChatInput routes natural-language search and shared profile messag
   );
 });
 
+test('질문형 공고명 키워드는 help와 후보 단어를 넘기고 DB가 lookup으로 기록할 때만 같은 건수의 결과 카드를 붙인다', async () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'),
+  ) as {
+    dataOrigin: string;
+    matchRegions: Record<string, string>;
+    matchNotices: { id: string; title: string; regionCode: string | null; addressRegion: string | null }[];
+    routingCases: { id: string; message: string; candidateQuery: string | null; expectedAction: string; expectedIds: string[] }[];
+  };
+  assert.equal(fixture.dataOrigin, 'synthetic');
+  const index = syntheticIndex({
+    regionCodes: Object.keys(fixture.matchRegions).sort(),
+    regionNames: fixture.matchRegions,
+    coverage: {
+      status: 'complete',
+      sources: [{ source: 'applyhome_apt', status: 'complete' }, { source: 'applyhome_remainder', status: 'empty' }],
+    },
+    notices: fixture.matchNotices.map(item => ({
+      houseManageNo: item.id, noticeNo: item.id, edition: '2026-10-23', title: item.title, kind: 'new_sale',
+      regionCode: item.regionCode, ...(item.addressRegion ? { addressRegion: item.addressRegion } : {}),
+      application: { start: '2026-11-20', end: '2026-11-24' }, moveIn: null, inventoryComplete: false,
+      models: [], sourceIds: ['applyhome_apt'], reasonCodes: item.regionCode === null ? ['region_unverified'] : [],
+    })),
+  });
+  assert.ok(fixture.routingCases.length >= 10);
+  for (const entry of fixture.routingCases) {
+    const classified = classifyChatInput(entry.message);
+    assert.deepEqual(classified, {
+      message: entry.message, action: 'help', query: entry.candidateQuery, mode: entry.candidateQuery ? 'name' : null,
+    }, entry.id);
+    if (entry.expectedAction === 'lookup') {
+      const query = entry.candidateQuery!;
+      const found = evaluateNoticeLookup(index, { raw: query, normalized: query, mode: 'name' }, asOf);
+      assert.deepEqual(found.notices.map(n => n.houseManageNo).sort(), [...entry.expectedIds].sort(), entry.id);
+    }
+  }
+
+  const ops: ChatHomeOperation[] = [];
+  let recordedAction = 'lookup';
+  const handler = createHandler({
+    env,
+    now: () => new Date('2026-11-22T02:00:00Z'),
+    createBackend: () => makeBackend({
+      getNoticeSearchIndex: async () => index,
+      chatHome: async (op: ChatHomeOperation) => {
+        ops.push(op);
+        if (op.action !== 'message') throw new Error('unexpected_action');
+        return {
+          contractVersion: 'chat-message/v1', chatId, action: recordedAction,
+          userMessage: { id: 'm1', role: 'user', content: op.message, createdAt: observedAt },
+          assistantMessage: { id: 'm2', role: 'assistant', content: '합성 응답', createdAt: observedAt },
+        };
+      },
+    }),
+  });
+  const post = (message: string) => handler(req(`/api/v1/chats/${chatId}/messages`, {
+    method: 'POST', headers: jsonHeaders, body: JSON.stringify({ requestId, message }),
+  }));
+
+  const routed = await post('래미안 원펜타스 분양 일정 알려줘');
+  assert.equal(routed.status, 200);
+  const routedBody = await routed.json();
+  assert.equal(routedBody.action, 'lookup');
+  assert.equal(routedBody.lookup.counts.matched, 1);
+  assert.deepEqual(routedBody.lookup.notices.map((n: { houseManageNo: string }) => n.houseManageNo), ['9900000202']);
+  assert.deepEqual(
+    ops.map(op => op.action === 'message' && [op.replyAction, op.query, op.mode]),
+    [['help', '래미안 원펜타스', 'name']],
+  );
+
+  recordedAction = 'help';
+  const kept = await (await post('서울 청약 있어?')).json();
+  assert.equal(kept.action, 'help');
+  assert.equal(kept.lookup, null);
+
+  // 후보가 없는 help 메시지를 DB가 lookup으로 바꾸거나 다른 동작으로 응답하면 계약 위반으로 막는다.
+  recordedAction = 'lookup';
+  assert.equal((await post('광진구 7억 이하 찾아줘')).status, 503);
+  recordedAction = 'pdf_guide';
+  assert.equal((await post('래미안 원펜타스 분양 일정 알려줘')).status, 503);
+});
+
 test('POST /api/v1/chats/:chatId/replies/:replyId/decision confirms via notice-search and never runs search on reject/cancel', async () => {
   const chatId = 'c1000000-0000-4000-8000-000000000010';
   const replyId = 'd1000000-0000-4000-8000-000000000010';
