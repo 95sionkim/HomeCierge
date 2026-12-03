@@ -155,6 +155,15 @@ button.hc-src:hover .hc-src-detail {
   border: 1.5px dashed var(--input);
   border-radius: 16px;
 }
+.scope-zero-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
 .scope-notice-head {
   display: flex;
   flex-wrap: wrap;
@@ -225,6 +234,61 @@ button.hc-src:hover .hc-src-detail {
 .scope-subhead h3 {
   font-size: 15px;
   font-weight: 650;
+}
+.scope-heading-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.scope-help {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  align-items: center;
+}
+.scope-help-trigger {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  padding: 5px;
+  background: transparent;
+  color: #8a80a5;
+  cursor: help;
+}
+.scope-help-trigger:hover,
+.scope-help-trigger:focus-visible {
+  background: #f0ebfa;
+  color: var(--primary);
+}
+.scope-help-trigger .icon {
+  width: 16px;
+  height: 16px;
+}
+.scope-help-tooltip {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  z-index: 12;
+  display: block;
+  width: min(320px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #ded7ef;
+  background: #fff;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.75;
+  font-weight: 400;
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 8px 24px #5145701c;
+}
+.scope-help-tooltip[hidden] {
+  display: none;
 }
 .scope-kind-grid {
   display: grid;
@@ -359,10 +423,26 @@ button.hc-src:hover .hc-src-detail {
   border-top: 1px solid var(--soft-line);
 }
 .scope-detail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
   width: 100%;
-  justify-content: space-between;
-  padding-inline: 6px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 4px;
   font-size: 13px;
+}
+.scope-detail-btn > .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.scope-detail-label {
+  white-space: nowrap;
+}
+.scope-detail-btn .scope-detail-chevron {
+  margin-inline-start: auto;
 }
 .scope-target-refs {
   padding-top: 12px;
@@ -484,29 +564,6 @@ button.hc-src:hover .hc-src-detail {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);
-}
-
-/* ---------- 비교표 단지 상세 트리거 ---------- */
-.complex-row-trigger {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  text-align: left;
-  font-weight: 650;
-  color: var(--foreground);
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 6px;
-}
-.complex-row-trigger:hover {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-.complex-row-hint {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
 }
 
 /* ---------- O-4 & O-5 오버레이 시트 ---------- */
@@ -853,6 +910,377 @@ dialog.hc-sheet-dialog::backdrop {
   gap: 6px;
 }
 
+/* ---------- O-4 단지 상세 우측 드로어 전용 ---------- */
+.complex-drawer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.complex-drawer-x {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  border: 0;
+  border-radius: 50%;
+  background: #f7f5fb;
+  color: #69617f;
+  cursor: pointer;
+  flex: none;
+}
+.complex-drawer-x .icon {
+  width: 19px;
+  height: 19px;
+}
+.complex-drawer-x:hover,
+.complex-drawer-x:focus-visible {
+  background: #eee8f9;
+  color: var(--primary);
+}
+.complex-drawer-body:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+.complex-price-card {
+  padding: 18px;
+  background: #fff;
+  border: 1px solid #e3ddee;
+  border-radius: 16px;
+}
+.complex-price-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+}
+.complex-price-metrics > div {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+.complex-price-metrics dt {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.complex-price-metrics dd {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.6;
+  letter-spacing: -0.3px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.complex-price-metrics .complex-median dd {
+  color: var(--primary);
+  font-size: 20px;
+}
+.complex-price-axis {
+  position: relative;
+  height: 28px;
+  margin: 20px 4px 12px;
+}
+.complex-axis-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 13px;
+  height: 3px;
+  border-radius: 3px;
+  background: #e4dfed;
+}
+.complex-axis-range {
+  position: absolute;
+  top: 10px;
+  height: 9px;
+  border-radius: 8px;
+  background: #8194b0;
+}
+.complex-axis-median {
+  position: absolute;
+  top: 6px;
+  width: 3px;
+  height: 17px;
+  border-radius: 4px;
+  background: #52617c;
+  transform: translateX(-50%);
+}
+.complex-axis-notice {
+  position: absolute;
+  top: 7px;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  background: var(--primary);
+  transform: translateX(-50%) rotate(45deg);
+  box-shadow: 0 0 0 3px #fff;
+}
+.complex-notice-price {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+.complex-notice-price strong {
+  font-size: 13px;
+  line-height: 1.8;
+  font-weight: 600;
+  color: var(--primary);
+}
+.complex-price-note,
+.complex-price-empty-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.complex-criteria {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid #e5dfef;
+  border-radius: 14px;
+  background: #fff;
+}
+.complex-criteria > div {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+.complex-criteria dt {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.complex-criteria dd {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.complex-properties {
+  margin: 0;
+  padding: 0;
+  border: 1px solid #e3ddee;
+  border-radius: 14px;
+  background: #fff;
+  overflow: hidden;
+}
+.complex-properties > div {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+  padding: 12px 17px;
+  border-bottom: 1px solid #eee8f5;
+}
+.complex-properties > div:last-child {
+  border-bottom: 0;
+}
+.complex-properties dt {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.complex-properties dd {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.complex-transactions-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.complex-transactions-heading h3 {
+  margin: 0;
+}
+.complex-transactions-heading > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.complex-record-tabs {
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  background: #eeebf6;
+  border: 1px solid #e5deef;
+  border-radius: 13px;
+}
+.complex-record-tabs button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #777086;
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.complex-record-tabs button span {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #ded8eb99;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.complex-record-tabs button[aria-selected='true'] {
+  color: var(--primary);
+  background: #fff;
+  border-color: #e2daef;
+  box-shadow: 0 2px 5px #4d3c6c09;
+  font-weight: 600;
+}
+.complex-record-tabs button[aria-selected='true'] span {
+  background: var(--primary-soft);
+}
+.complex-record-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e1daed;
+  border-radius: 14px;
+  background: #fff;
+  overscroll-behavior-inline: contain;
+}
+.complex-record-table {
+  display: table;
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.complex-record-table thead th {
+  padding: 11px 14px;
+  background: #f2eef9;
+  color: #80758e;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  border-bottom: 1px solid #e7e0f0;
+}
+.complex-record-table td {
+  padding: 15px 14px;
+  border-bottom: 1px solid #eee8f5;
+  color: var(--foreground);
+  white-space: nowrap;
+  vertical-align: top;
+}
+.complex-record-table td:first-child {
+  font-weight: 550;
+}
+.complex-record-table :is(td, th):nth-child(3) {
+  text-align: center;
+}
+.complex-record-table :is(td, th):last-child {
+  text-align: right;
+}
+.complex-record-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.complex-record-table .cancelled td {
+  color: #95889e;
+}
+.complex-record-table .is-held-row {
+  background: var(--partial-soft);
+}
+.complex-record-table s {
+  text-decoration-thickness: 1px;
+}
+.complex-record-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.complex-record-note-held {
+  color: var(--partial);
+}
+.complex-cancelled-trades,
+.complex-held-trades {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px solid #e5dfef;
+  border-radius: 12px;
+  background: #faf8fd;
+}
+.complex-held-trades {
+  border-style: dashed;
+  border-color: var(--input);
+  background: var(--surface);
+}
+.complex-cancelled-trades > summary,
+.complex-held-trades > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+  cursor: pointer;
+  color: #95859d;
+  font-size: 12px;
+  line-height: 1.7;
+  font-weight: 600;
+}
+.complex-held-trades > summary {
+  color: var(--partial);
+}
+.complex-cancelled-trades > summary::-webkit-details-marker,
+.complex-held-trades > summary::-webkit-details-marker {
+  display: none;
+}
+.complex-cancelled-trades > summary .icon,
+.complex-held-trades > summary .icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.complex-cancelled-trades[open] > summary,
+.complex-held-trades[open] > summary {
+  margin-bottom: 10px;
+}
+.complex-cancelled-trades[open] > summary .icon,
+.complex-held-trades[open] > summary .icon {
+  transform: rotate(180deg);
+}
+
 /* ---------- O-5 원문 근거 전용 ---------- */
 .ev-fact-card {
   display: flex;
@@ -1027,6 +1455,88 @@ dialog.hc-sheet-dialog::backdrop {
   .sheet-trade-table tbody th:first-child,
   .sheet-trade-table tbody td:last-child {
     grid-column: 1 / -1;
+  }
+  .scope-help-trigger {
+    width: 32px;
+    height: 32px;
+    cursor: pointer;
+  }
+  .complex-price-card {
+    padding: 15px 12px;
+  }
+  .complex-price-metrics {
+    gap: 8px;
+  }
+  .complex-price-metrics dd {
+    font-size: 14px;
+  }
+  .complex-price-metrics .complex-median dd {
+    font-size: 16px;
+  }
+  .complex-price-axis {
+    margin: 17px 4px 10px;
+  }
+  .complex-notice-price {
+    gap: 3px 9px;
+  }
+  .complex-notice-price strong {
+    font-size: 12px;
+  }
+  .complex-criteria {
+    gap: 8px;
+    padding: 14px 12px;
+  }
+  .complex-criteria dt {
+    font-size: 10px;
+  }
+  .complex-criteria dd {
+    font-size: 13px;
+  }
+  .complex-properties > div {
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 12px;
+    padding: 11px 13px;
+  }
+  .complex-properties dt {
+    font-size: 11px;
+  }
+  .complex-properties dd {
+    font-size: 13px;
+  }
+  .complex-transactions-heading > span {
+    font-size: 10px;
+  }
+  .complex-record-tabs button {
+    font-size: 12px;
+    padding: 7px 5px;
+    gap: 5px;
+  }
+  .complex-record-table {
+    font-size: 12px;
+  }
+  .complex-record-table thead th {
+    font-size: 10px;
+    padding: 10px 7px;
+  }
+  .complex-record-table td {
+    padding: 13px 7px;
+  }
+}
+@media (max-width: 359px) {
+  .complex-record-table {
+    font-size: 11px;
+  }
+  .complex-record-table td,
+  .complex-record-table thead th {
+    padding-inline: 5px;
+  }
+  .complex-price-metrics dd {
+    font-size: 13px;
+  }
+}
+@media print {
+  .scope-help {
+    display: none !important;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,7 @@
 // 12월 2일 승인된 홈·분석 레이아웃, 키보드 초점, 캐릭터와 모션 감소를 합성 자료로 검사한다.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { createDevServer } from '../../dev/server.ts';
@@ -137,13 +138,12 @@ for (const width of [1440, 390]) {
       assert.match(await summary.innerText(), /84㎡형 · 전용 84\.0000㎡/);
       if (width === 1440) assert.match(await summary.innerText(), /공급 112\.40㎡/);
       assert.equal(await summary.getByRole('link', { name: '다른 공고 보기' }).getAttribute('href'), '#notices');
-      const details = page.locator('#condition-details');
-      const conditions = page.locator('[data-action="toggle-condition-details"]');
-      assert.equal(await conditions.getAttribute('aria-expanded'), 'false');
-      await conditions.click();
-      await details.getByText('공고 번호', { exact: true }).waitFor();
-      await conditions.click();
-      assert.equal(await details.isVisible(), false);
+      // 분석 조건은 펼침 없이 일반 텍스트 제목과 다섯 항목 개요로 보인다.
+      const conditionBar = page.getByRole('region', { name: '분석 조건' });
+      assert.equal(await conditionBar.locator('.condition-key').evaluate(el => el.tagName), 'SPAN');
+      assert.equal(await page.locator('[data-action="toggle-condition-details"], #condition-details, details.condition-bar').count(), 0);
+      await conditionBar.locator('#analysis-conditions').getByText('공고 번호', { exact: true }).waitFor();
+      assert.equal(await conditionBar.locator('.condition-area strong').innerText(), '84㎡형');
 
       const tabs = page.locator('.analysis-tabs a');
       assert.deepEqual(await tabs.allInnerTexts(), ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);
@@ -244,3 +244,360 @@ test('decorative motion stops when the system asks for reduced motion', async ()
     }
   }
 });
+
+// 합성 자료로 사이드바 선택 스타일(왼쪽 선 없음·포커스 링 유지)과 로그인 사용자 화면의 아바타·헤더·시안 도구 비노출을 검증한다.
+const FORBIDDEN_REVIEW_SELECTOR = [
+  '.capture-design-switcher',
+  '.home-review-controls',
+  '.conversation-review-controls',
+  '.profile-review-controls',
+  '.journey-preview-toolbar',
+  '.journey-review-controls',
+  '.capture-about',
+].join(', ');
+
+// 대상 바로 앞의 초점 가능 요소에서 Tab을 눌러 키보드 초점으로 대상에 들어간 뒤 외곽선 형태를 읽는다.
+async function tabIntoFocusStyle(page, selector) {
+  await page.locator(selector).evaluate((target) => {
+    const focusable = [...document.querySelectorAll('a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    focusable[focusable.indexOf(target) - 1].focus();
+  });
+  await page.keyboard.press('Tab');
+  return page.locator(selector).evaluate((el) => document.activeElement === el && el.matches(':focus-visible') && getComputedStyle(el).outlineStyle);
+}
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`signed-in workspace removes sidebar left bar, keeps focus ring, aligns chat avatars and hides design review UI at ${width}x${height}`, async () => {
+    const comparisonFixture = JSON.parse(
+      await readFile(new URL('../../public/app/assets/comparison-example.json', import.meta.url), 'utf8'),
+    );
+    const owner = { id: 'a9000000-0000-4000-8000-000000000001', email: 'design-check@example.invalid' };
+    const chatId = 'a9000000-0000-4000-8000-000000000002';
+    const aid = 'a9000000-0000-4000-8000-000000000003';
+    const rid = 'a9000000-0000-4000-8000-000000000004';
+    const snap = 'a9000000-0000-4000-8000-000000000005';
+    const profileId = 'a9000000-0000-4000-8000-000000000006';
+
+    const context = await browser.newContext({ viewport: { width, height } });
+    await context.addInitScript(({ user, pid, analysisId, runId }) => {
+      const profilePayload = {
+        contractVersion: 'shared-profile/v1',
+        revision: 2,
+        updatedAt: '2026-12-01T02:00:00Z',
+        conditions: {
+          region_codes: ['11200'],
+          sale_price_budget_max_won: '750000000',
+          exclusive_area_class_min: 59,
+          exclusive_area_class_max: 84,
+        },
+        destination: null,
+        proposals: [],
+        nextCursor: null,
+        profiles: [
+          {
+            id: pid,
+            name: '합성 기본 프로필',
+            conditions: {
+              region_codes: ['11200'],
+              sale_price_budget_max_won: '750000000',
+              exclusive_area_class_min: 59,
+              exclusive_area_class_max: 84,
+            },
+            destination: null,
+          },
+        ],
+        selectedProfile: { id: pid, name: '합성 기본 프로필' },
+        namedHistory: [
+          { action: 'create', changes: { name: [null, '합성 기본 프로필'] }, createdAt: '2026-12-01T02:00:00Z' },
+        ],
+      };
+      const auth = {
+        getSession: async () => ({
+          data: { session: { user: { ...user, is_anonymous: false }, access_token: 'SYNTHETIC_DESIGN_TOKEN' } },
+          error: null,
+        }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      };
+      const query = {
+        select() { return this; },
+        eq() { return this; },
+        not() { return this; },
+        order() { return this; },
+        limit: async () => ({
+          data: [{ id: analysisId, latest_run_id: runId, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-12-01T02:00:00Z' }],
+          error: null,
+        }),
+      };
+      const rpcBuilder = (data) => ({
+        setHeader() { return this; },
+        abortSignal() { return this; },
+        then(resolve, reject) { return Promise.resolve({ data, error: null }).then(resolve, reject); },
+      });
+      globalThis.supabase = {
+        createClient: () => ({
+          auth,
+          from: () => query,
+          rpc: (name) => {
+            if (name === 'read_search_profile') return rpcBuilder(profilePayload);
+            if (name === 'list_profile_regions') {
+              return rpcBuilder({ contractVersion: 'profile-regions/v1', regions: [{ code: '11200', name: '서울특별시 성동구' }] });
+            }
+            if (name === 'list_recent_analyses') {
+              return rpcBuilder([
+                { analysisId, runId, title: '합성 가람 아파트', status: 'completed', updatedAt: '2026-12-01T02:00:00Z', modelNo: '01', houseType: '084.0000A', areaClass: 84 },
+              ]);
+            }
+            return rpcBuilder(null);
+          },
+        }),
+      };
+    }, { user: owner, pid: profileId, analysisId: aid, runId: rid });
+
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      const p = url.pathname;
+      if (p === '/api/v1/chats') {
+        return route.fulfill({
+          json: {
+            contractVersion: 'chat-home/v1',
+            chats: [
+              {
+                chatId,
+                title: '합성 청약 상담',
+                createdAt: '2026-12-01T01:00:00Z',
+                updatedAt: '2026-12-01T01:05:00Z',
+                lastActivityAt: '2026-12-01T01:05:00Z',
+                messageCount: 2,
+                analysisCount: 0,
+                lastMessagePreview: '합성 성동구 공고 알려줘',
+                latestAnalysis: null,
+              },
+            ],
+            nextCursor: null,
+          },
+        });
+      }
+      if (p === `/api/v1/chats/${chatId}`) {
+        return route.fulfill({
+          json: {
+            contractVersion: 'chat-detail/v1',
+            chat: {
+              chatId,
+              title: '합성 청약 상담',
+              createdAt: '2026-12-01T01:00:00Z',
+              updatedAt: '2026-12-01T01:05:00Z',
+              lastActivityAt: '2026-12-01T01:05:00Z',
+              messageCount: 2,
+              analysisCount: 0,
+            },
+            messages: [
+              {
+                id: 'a9000000-0000-4000-8000-000000000011',
+                role: 'user',
+                content: '합성 성동구 공고 알려줘',
+                createdAt: '2026-12-01T01:01:00Z',
+                agentReply: {
+                  id: 'a9000000-0000-4000-8000-000000000013',
+                  status: 'answered',
+                  model: 'gpt-6.2-sol',
+                  assistantMessageId: 'a9000000-0000-4000-8000-000000000012',
+                  answer: '합성 AI 응답 본문입니다. 아바타와 겹치지 않아야 합니다.',
+                  citations: [],
+                  completedAt: '2026-12-01T01:02:00Z',
+                },
+              },
+              {
+                id: 'a9000000-0000-4000-8000-000000000012',
+                role: 'assistant',
+                content: '합성 기본 응답 본문입니다.',
+                createdAt: '2026-12-01T01:01:30Z',
+              },
+            ],
+            analyses: [],
+          },
+        });
+      }
+      if (p === '/api/v1/notices/recommendations') {
+        return route.fulfill({
+          json: {
+            contractVersion: 'home-recommendations/v1',
+            status: 'ready',
+            asOf: '2026-12-01',
+            publicationScope: 'recent_60_days',
+            publicationWindow: { start: '2026-10-02', end: '2026-12-01' },
+            notices: [
+              {
+                houseManageNo: '9900000101',
+                noticeNo: '9900000101',
+                edition: '2026-11-10',
+                noticeSource: 'applyhome_apt',
+                title: '합성 가람 아파트',
+                regionName: '서울특별시 성동구',
+                kind: 'new_sale',
+                applicationStatus: 'open',
+                application: { start: '2026-11-28', end: '2026-12-05' },
+                models: [
+                  { modelNo: '01', houseType: '084.0000A', areaClass: 84, apiTopPriceWon: '750000000' },
+                  { modelNo: '02', houseType: '059.0000C', areaClass: 59, apiTopPriceWon: '650000000' },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, status: 'finished', input: { kind: 'snapshot' } } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/result`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, result: comparisonFixture } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation`) {
+        return route.fulfill({
+          json: {
+            contractVersion: 'analysis-conversation/v1',
+            analysisId: aid,
+            runId: rid,
+            hasEarlier: false,
+            turns: [
+              {
+                id: 'a9000000-0000-4000-8000-000000000020',
+                runId: rid,
+                message: '합성 비교 질문',
+                intent: 'inclusion',
+                createdAt: '2026-12-01T02:01:00Z',
+                answer: '합성 비교 응답 본문입니다.',
+                proposal: null,
+              },
+            ],
+          },
+        });
+      }
+      return route.continue();
+    });
+
+    async function assertNoDesignReviewLeak(page) {
+      assert.equal(await page.locator(FORBIDDEN_REVIEW_SELECTOR).count(), 0);
+      const text = await page.evaluate(() => document.body.innerText);
+      assert.equal(text.includes('성수 라일락파크'), false);
+      assert.equal(text.includes('시안 화면'), false);
+      assert.equal(await noOverflow(page), true);
+    }
+
+    async function assertAvatarAligned(locator) {
+      const info = await locator.evaluate((article) => {
+        const avatar = article.querySelector('.conv-mascot.hc-assistant-avatar');
+        const img = avatar?.querySelector('img');
+        const body = article.querySelector('.chat-bubble-body, .conv-msg-body, .hc-msg-body');
+        if (!avatar || !img || !body) return null;
+        const avStyle = getComputedStyle(avatar);
+        const imgStyle = getComputedStyle(img);
+        const avRect = avatar.getBoundingClientRect();
+        const bodyRect = body.getBoundingClientRect();
+        return {
+          position: avStyle.position,
+          overflow: avStyle.overflow,
+          imgPosition: imgStyle.position,
+          noOverlap: avRect.right <= bodyRect.left + 1,
+        };
+      });
+      assert.ok(info, 'expected .conv-mascot.hc-assistant-avatar with aligned image');
+      assert.equal(info.position, 'relative');
+      assert.equal(info.overflow, 'hidden');
+      assert.equal(info.imgPosition, 'absolute');
+      assert.equal(info.noOverlap, true);
+    }
+
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(7000);
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+
+      // 1) 홈 화면 + 추천 공고 카드 마크업 정합성
+      await page.goto(origin + '/#home');
+      const card = page.getByRole('article', { name: '합성 가람 아파트' });
+      await card.waitFor();
+      assert.equal(await card.locator('label.home-model-line > span').innerText(), '주택형');
+      assert.equal(await card.locator('.home-notice-price > span > small').innerText(), '(옵션 제외)');
+      await assertNoDesignReviewLeak(page);
+
+      // 2) 전체 대화 화면: 헤더에 제목 변경 버튼 없음 + 공통 아바타 정렬·비겹침
+      await page.goto(origin + `/#chat/${chatId}`);
+      await page.getByRole('heading', { name: '청약이와 집 찾기' }).waitFor();
+      assert.equal(await page.locator('.hc-conversation-head button, .chat-rename-form').count(), 0);
+      assert.equal((await page.locator('.hc-conversation-head').innerText()).includes('제목 변경'), false);
+      await assertAvatarAligned(page.locator('.hc-chat--full .hc-msg-assistant').first());
+      await assertAvatarAligned(page.locator('.hc-chat--full .chat-agent-card').first());
+      await assertNoDesignReviewLeak(page);
+
+      // 3) 분석 결과 화면: 공통 아바타 정렬·비겹침 + 시안 도구 미노출
+      await page.goto(origin + `/#run/${aid}/${rid}`);
+      await page.locator('[data-result-status]').waitFor();
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
+      await page.locator('.conv-msg-agent').first().waitFor();
+      await assertAvatarAligned(page.locator('.conv-msg-agent').first());
+      await assertNoDesignReviewLeak(page);
+
+      // 4) 청약 프로필 화면 + 사이드바 선택 표시(왼쪽 선 없음, 옅은 배경, 키컬러 텍스트·아이콘, 키보드 포커스 링 유지)
+      await page.goto(origin + '/#profile');
+      await page.getByRole('heading', { level: 1, name: '청약 프로필', exact: true }).waitFor();
+      await page.locator('.profile-history > summary').click();
+      await page.locator('.profile-history-footnote').getByText('프로필을 수정해도 기존 분석과 보고서의 조건은 유지돼요.').waitFor();
+
+      if (width === 1440) {
+        const checkRailActive = async () => {
+          const style = await page.locator('.rail .nav-item.active').evaluate((el) => {
+            const cs = getComputedStyle(el);
+            const iconCs = getComputedStyle(el.querySelector('.icon'));
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--primary)';
+            document.body.append(probe);
+            const primaryColor = getComputedStyle(probe).color;
+            probe.remove();
+            return {
+              boxShadow: cs.boxShadow,
+              borderLeftWidth: cs.borderLeftWidth,
+              backgroundColor: cs.backgroundColor,
+              color: cs.color,
+              iconColor: iconCs.color,
+              primaryColor,
+            };
+          });
+          assert.equal(style.boxShadow, 'none');
+          assert.equal(style.borderLeftWidth, '0px');
+          assert.notEqual(style.backgroundColor, 'rgba(0, 0, 0, 0)');
+          assert.equal(style.color, style.primaryColor);
+          assert.equal(style.iconColor, style.primaryColor);
+        };
+        await checkRailActive();
+        // 사이드바 접힘 상태에서도 동일하게 왼쪽 선 없음·키컬러 유지
+        await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+        assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'false');
+        await checkRailActive();
+        await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
+        assert.equal(await page.locator('.rail-toggle').getAttribute('aria-expanded'), 'true');
+
+        // 키보드 Tab으로 선택 항목에 들어가도 :focus-visible 외곽선이 유지된다.
+        assert.equal(await tabIntoFocusStyle(page, '.rail .nav-item.active'), 'solid');
+      } else {
+        const activeNav = page.locator('.mobile-nav .active');
+        const mobileStyle = await activeNav.evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { boxShadow: cs.boxShadow, borderLeftWidth: cs.borderLeftWidth, text: el.innerText.trim() };
+        });
+        assert.equal(mobileStyle.boxShadow, 'none');
+        assert.equal(mobileStyle.borderLeftWidth, '0px');
+        // 모바일 하단 메뉴에는 청약 프로필 항목이 없어 #profile에서는 계정 버튼이 선택 상태다.
+        assert.equal(mobileStyle.text, '계정');
+        assert.equal(await tabIntoFocusStyle(page, '.mobile-nav .active'), 'solid');
+      }
+
+      await assertNoDesignReviewLeak(page);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}

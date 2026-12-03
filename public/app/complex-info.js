@@ -1,7 +1,6 @@
-// 공고 PDF 핵심 정보(Q-54): 첫머리 '단지 주요정보' 카드와 확인된 금액의 구성·교차 확인 표시.
+// 공고 PDF 핵심 정보(Q-54): 첫머리 '단지 주요정보' 카드와 확인된 금액의 구성 표시.
 // 값은 근거 API(comparison-evidence-detail/v1)의 complexInfo·priceBreakdowns를 그대로 쓰며 해석·축약하지 않는다.
 import { badge, esc, icon, won } from './display.js';
-import { evidenceChip } from './evidence-viewer.js';
 
 export const COMPLEX_INFO_EVIDENCE_ID = 'complexInfo';
 
@@ -102,11 +101,11 @@ export function complexInfoCard(detail) {
     return `<section class="panel complex-info-panel is-empty" aria-label="단지 주요정보">${title}
       <p class="complex-info-note">공고문 첫머리에서 단지 주요정보 표를 찾지 못했습니다. 청약홈 공고 원문에서 확인하세요.</p></section>`;
   }
-  const chip = evidenceChip(pageRefs(info.evidence), COMPLEX_INFO_EVIDENCE_ID, '단지 주요정보');
-  const status =
-    info.status === 'confirmed'
-      ? badge('verified', 'circle-check', '공고 원문 대조')
-      : badge('partial', 'circle-pause', '일부 항목만 확인');
+  const originControl = pageRefs(info.evidence).length
+    ? `<button type="button" class="price-source-button" data-open-evidence="${COMPLEX_INFO_EVIDENCE_ID}" aria-haspopup="dialog" aria-label="단지 주요정보 공고 원문 보기">${icon('file-text')}<span>공고 원문</span>${icon('external-link')}</button>`
+    : '';
+  const status = info.status === 'partial' ? badge('partial', 'circle-pause', '일부 항목만 확인') : '';
+  const actions = status || originControl ? `<div class="complex-info-actions">${status}${originControl}</div>` : '';
   const fields = info.fields.length
     ? `<dl class="complex-info-list">${info.fields
         .map((field) => `<div><dt>${esc(field.label)}</dt><dd>${esc(field.value)}</dd></div>`)
@@ -128,7 +127,7 @@ export function complexInfoCard(detail) {
       ? '<p class="complex-info-note">표의 일부 칸을 셀 위치로 짝지을 수 없어 확인한 항목만 보여 줍니다. 나머지는 공고 원문에서 확인하세요.</p>'
       : '';
   return `<section class="panel complex-info-panel" aria-label="단지 주요정보">
-    <div class="complex-info-head">${title}<div class="complex-info-actions">${status}${chip}</div></div>
+    <div class="complex-info-head">${title}${actions}</div>
     ${note}${fields}${schedule}${inquiry}</section>`;
 }
 
@@ -155,10 +154,6 @@ export function priceComponentsView(detail, room, { open = false, embedded = fal
   if (options && Array.isArray(options.items)) {
     parts.push(`<div class="price-component-group"><h4>필수 옵션 구성</h4><p>${esc(optionBasisText[options.basis] ?? '옵션표 품목 합계')}</p>
       <dl>${componentRows(options, (item) => item.label || '옵션 품목')}<div class="price-component-total"><dt>필수 옵션 · 계</dt><dd>${esc(won(options.won))}</dd></div></dl></div>`);
-  }
-  if (entry.subtotalCrosscheck) {
-    const chip = evidenceChip(entry.subtotalCrosscheck.evidence, crosscheckId(room), room + ' 분양가 총액');
-    parts.push(`<p class="price-crosscheck">${icon('circle-check')}<span>소계가 공고의 ‘분양가 총액’과 같습니다.</span>${chip}</p>`);
   }
   if (!parts.length) return '';
   if (embedded) return `<div class="notice-price-components">${parts.join('')}</div>`;

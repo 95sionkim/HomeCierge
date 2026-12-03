@@ -391,15 +391,19 @@ test('collected sale results show only sales in the market, scope and condition 
       editor.close();
       el.innerHTML = marketView(result, 'occupancy_right') + comparisonScopeView(result);
       const current = el.textContent;
+      const singleSelectorCount = el.querySelectorAll('.trade-selector').length;
       const kinds = [...el.querySelectorAll('[data-kind-verdict]')].map(row => row.dataset.kindVerdict);
       el.innerHTML = marketView(historic, 'presale_right');
+      const multiSelectorCount = el.querySelectorAll('.trade-selector').length;
       const oldTabs = [...el.querySelectorAll('[data-trade-kind]')].map(row => row.dataset.tradeKind);
       result.conditions.tradeKinds = [];
       result.tradeKinds = {};
-      return { conditionText, current, kinds, oldTabs, held: comparisonScopeView(result) };
+      return { conditionText, current, singleSelectorCount, multiSelectorCount, kinds, oldTabs, held: comparisonScopeView(result) };
     }, { result, historic, bounds });
     assert.match(views.conditionText, /아파트 매매/);
     assert.doesNotMatch(views.conditionText + views.current + views.held, /분양권|입주권/);
+    assert.equal(views.singleSelectorCount, 0);
+    assert.equal(views.multiSelectorCount, 1);
     assert.deepEqual(views.kinds, ['sale']);
     assert.deepEqual(views.oldTabs, ['sale', 'presale_right', 'occupancy_right']);
   } finally {

@@ -287,7 +287,6 @@ time,
   background: var(--ai-soft);
   color: var(--primary);
   font-weight: 700;
-  box-shadow: inset 3px 0 0 #7461d9;
 }
 .rail-history {
   border-top: 1px solid var(--line);
@@ -1347,13 +1346,6 @@ time,
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.big-price {
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  color: var(--primary);
-  margin: 7px 0;
-}
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -2011,11 +2003,6 @@ dialog::backdrop {
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 12px;
-}
-.trade-note {
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: 13px;
 }
 @media (max-width: 760px) {
   .hero {

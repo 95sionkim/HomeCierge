@@ -902,6 +902,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
   let pollTimer = null;
   let renderedTimeline = null;
   let followedTurn = null;
+  let composing = false;
 
   function stopFollowingOnScroll() {
     if (!followedTurn || renderedTimeline?.state !== s) return;
@@ -986,7 +987,16 @@ export function createChatView({ root, render, announce, user, navigate, openAut
 
   window.visualViewport?.addEventListener('resize', syncKeyboardViewport);
   root.addEventListener('focusin', syncKeyboardViewport);
-  root.addEventListener('focusout', () => requestAnimationFrame(syncKeyboardViewport));
+  root.addEventListener('compositionstart', (event) => {
+    if (event.target.id === 'chat-message-input') composing = true;
+  });
+  root.addEventListener('compositionend', (event) => {
+    if (event.target.id === 'chat-message-input') composing = false;
+  });
+  root.addEventListener('focusout', (event) => {
+    if (event.target.id === 'chat-message-input') composing = false;
+    requestAnimationFrame(syncKeyboardViewport);
+  });
 
   function clearPoll() {
     if (pollTimer !== null) {
@@ -1033,6 +1043,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     abortAll();
     s = initialState();
     followedTurn = null;
+    composing = false;
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -1479,6 +1490,7 @@ export function createChatView({ root, render, announce, user, navigate, openAut
     abortAll();
     s = initialState();
     followedTurn = null;
+    composing = false;
     s.routeKind = kind;
     s.chatId = chatId;
     s.lookupChatId = linkedLookup?.chatId ?? null;
@@ -1641,11 +1653,19 @@ export function createChatView({ root, render, announce, user, navigate, openAut
 
   root.addEventListener('keydown', (event) => {
     if (event.target.id === 'chat-message-input') {
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.isComposing &&
+        !composing &&
+        event.keyCode !== 229
+      ) {
         event.preventDefault();
         void submitMessage();
       }
-
     }
   });
 

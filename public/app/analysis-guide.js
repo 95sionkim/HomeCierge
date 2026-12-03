@@ -30,7 +30,7 @@ export function selectionSummary({ data, input, recent, selection }) {
   } else if (modelNo) {
     parts.push(`<span>모델 <span class="code">${esc(modelNo)}</span></span>`);
   }
-  const change = `<a class="text-button selection-change" href="#notices">다른 공고 보기 ${icon('chevron-right')}</a>`;
+  const change = '<a class="text-button selection-change" href="#notices">다른 공고 보기</a>';
   return `<section class="selection-summary" aria-label="선택한 집">
     <span class="selection-icon" aria-hidden="true">${icon('house')}</span>
     <div class="selection-copy"><strong>${esc(name)}</strong>${parts.length ? `<span class="selection-meta">${parts.join('')}</span>` : ''}</div>

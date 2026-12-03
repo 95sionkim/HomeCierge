@@ -235,20 +235,26 @@ for (const width of [1440, 390]) {
       await page.goto(origin + '/#sample/saved');
       const card = page.getByRole('region', { name: '단지 주요정보' });
       await card.getByRole('heading', { name: '단지 주요정보' }).waitFor();
-      await card.getByText('공고 원문 대조', { exact: true }).waitFor();
+      assert.equal(await card.getByText('공고 원문 대조').count(), 0);
       assert.equal(await card.locator('.complex-info-list dt').first().innerText(), '주택유형');
       await card.getByText('당첨자 발표일로부터 합성 기간', { exact: true }).waitFor();
       assert.equal(await card.locator('time[datetime="2026-10-05"]').innerText(), '2026.10.05.(월)');
       assert.equal(await card.locator('.complex-info-inquiry a').getAttribute('href'), 'tel:0200000000');
-      // 확인 호실의 행에서 실제 금액 구성을 펼친다(부가세 서식).
+      // 확인 호실의 행에서 실제 금액 구성을 펼친다(부가세 서식). 반복 근거 칩·교차 확인 문구는 행 안에 두지 않는다.
       await page.locator('[data-price-expand]').first().click();
       const components = page.locator('.price-panel .notice-price-components');
       await components.getByText('공급금액표 · 대지비 + 건축비 + 부가가치세 = 분양가', { exact: true }).waitFor();
       assert.equal(await components.locator('dt', { hasText: '부가가치세' }).count(), 1);
       assert.equal(await page.locator('.price-crosscheck').count(), 0);
-      // 근거 칩은 같은 근거 시트에서 공고 p.1을 연다.
-      await card.getByRole('button', { name: '단지 주요정보 원문 근거 보기 (p.1)' }).click();
+      assert.equal(await page.locator('.price-panel .notice-price-detail .evidence-source-chip, .price-panel .notice-price-detail .evidence-disclosure').count(), 0);
+      assert.equal(await page.locator('.result-evidence').count(), 0);
+      // 제목 오른쪽 공고 원문 버튼이 같은 근거 시트(O-5)에서 공고 p.1을 연다.
+      const cardOrigin = card.getByRole('button', { name: '단지 주요정보 공고 원문 보기' });
+      assert.equal(await cardOrigin.evaluate((el) => el.classList.contains('price-source-button')), true);
+      assert.equal((await cardOrigin.innerText()).trim(), '공고 원문');
+      await cardOrigin.click();
       await page.locator('#evidence-sheet[open]').getByText('단지 주요정보', { exact: true }).first().waitFor();
+      await page.locator('#evidence-sheet[open]').getByText('1쪽', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     } finally {
       await ctx.close();
@@ -268,7 +274,14 @@ for (const width of [1440, 390]) {
       await components.getByText('재분양비(B)', { exact: true }).waitFor();
       await components.getByText('분양가 · 계(A+B)', { exact: true }).waitFor();
       await components.getByText('공고에 필수·승계 조건이 적힌 옵션 · 품목 합계 = 필수 옵션', { exact: true }).waitFor();
-      await page.locator('.price-crosscheck').getByText('소계가 공고의 ‘분양가 총액’과 같습니다.', { exact: true }).waitFor();
+      assert.equal(await page.locator('.price-crosscheck').count(), 0);
+      assert.equal(await page.locator('.price-panel .notice-price-detail .evidence-source-chip, .price-panel .notice-price-detail .evidence-disclosure').count(), 0);
+      // 교차 확인 근거는 행 안의 반복 칩 대신 O-5 공고 원문 시트에서 계속 보존된다.
+      await page.locator('.price-panel .price-source-button').click();
+      const sheet = page.locator('#evidence-sheet[open]');
+      await sheet.locator('[data-evidence-item="crosscheck:101동 101호"]').click();
+      await sheet.locator('#sheet-title').getByText('원문 근거 · 101동 101호 분양가 총액 교차 확인').waitFor();
+      await page.keyboard.press('Escape');
 
       const held = page.locator('.held-room', { hasText: '101동 102호' });
       const heldText = await held.innerText();
@@ -331,7 +344,7 @@ for (const width of [1440, 390]) {
         await page.locator('.selection-summary').getByText('84㎡형', { exact: false }).first().waitFor();
         assert.equal(await results.locator('.price-panel .room-breakdown').count(), 2);
         assert.equal(await results.locator('.price-panel .held-room').count(), 0);
-        await results.locator('.result-evidence').getByText('근거 미확인', { exact: true }).waitFor();
+        assert.equal(await results.locator('.result-evidence').count(), 0);
         await page.locator('.upload-supp-panel.is-loading').waitFor({ state: 'detached' });
         assert.equal(await page.locator('.upload-supp-panel, #upload-supplement-form').count(), 0);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -407,7 +420,7 @@ test('a payment-specific reason survives filter of confirmed prices and optional
 });
 
 for (const width of [1440, 390]) {
-  test(`confirmed parcel-based distances identify both origins in cards, table and details at ${width}px`, async () => {
+  test(`confirmed parcel-based distances identify both origins in cards and details while omitted from statistics table at ${width}px`, async () => {
     const comparison = confirmedPricesAndHeldTrades();
     const base = comparison.comparables[0];
     const cases = [
@@ -425,12 +438,19 @@ for (const width of [1440, 390]) {
     const { ctx, page } = await openRun(width, 'blank', evidenceDetail(), comparison);
     try {
       const table = page.getByRole('region', { name: '아파트 매매 단지별 통계' });
-      for (const { name, text } of cases) {
+      for (const [index, { name, text }] of cases.entries()) {
+        // 비교 단지 카드와 단지 상세 팝업은 거리값만 보이고, 거래 통계 표에는 거리 문구를 두지 않는다(2026-12 시안).
+        const meters = ['400m', '800m', '1.20km'][index];
         const card = page.locator('.scope-candidate-card').filter({ hasText: name });
-        await card.getByText(text, { exact: true }).waitFor();
-        await table.getByRole('row').filter({ hasText: name }).getByText(text, { exact: false }).waitFor();
+        await card.getByText(meters, { exact: true }).waitFor();
+        assert.equal(await card.getByText(/직선거리/).count(), 0);
+        const row = table.getByRole('row').filter({ hasText: name });
+        await row.waitFor();
+        assert.equal(await row.getByText(text, { exact: false }).count(), 0);
         await card.getByRole('button', { name: /단지 상세/ }).click();
-        await page.getByRole('dialog').getByText(text, { exact: true }).waitFor();
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('.complex-criteria').getByText(meters, { exact: true }).waitFor();
+        assert.equal(await dialog.getByText(/직선거리/).count(), 0);
         await page.keyboard.press('Escape');
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

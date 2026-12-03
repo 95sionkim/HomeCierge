@@ -16,12 +16,11 @@ import {
   houseTypeArea,
 } from './display.js';
 import { emptyState } from './directory-view.js';
-import { evidence } from './planning-fields.js';
 import { marketView, noticeRange, priceLabel, tradeNames } from './trade-comparison.js';
 import { marketOnlyHolds, priceHoldReasonTexts, priceUnitNoun } from './comparison-values.js';
 import { complexInfoCard, priceComponentsView } from './complex-info.js';
 import { comparisonScopeView, scopeInfo } from './comparison-scope.js';
-import { evidenceChip, normalizeDocRefs } from './evidence-viewer.js';
+import { normalizeDocRefs } from './evidence-viewer.js';
 import { mascot } from './mascot.js';
 import './notice-price-list.js';
 
@@ -86,7 +85,7 @@ function scopeLabel(data) {
   };
 }
 
-export function analysisConditionBar(data, input, open, lookup = null, { canEdit = false, regionChip = '' } = {}) {
+export function analysisConditionBar(data, input, lookup = null, { canEdit = false, regionChip = '' } = {}) {
   const target = data?.target;
   const notice = target?.noticeNo || input?.noticeNo;
   const model = target?.houseType || (input?.modelNo ? '모델 ' + input.modelNo : '주택형 미확인');
@@ -96,52 +95,38 @@ export function analysisConditionBar(data, input, open, lookup = null, { canEdit
   const criterion = comparisonAreaCriterion(data);
   const isAreaClass = criterion.basis === 'exclusive_area_class';
   const areaBase = target?.supplyArea?.status === 'confirmed' ? supplyLabel(target.supplyArea.m2) : '면적 미확인';
-  const exclusive = houseTypeArea(target?.houseType, { exclusiveM2: target?.exclusiveAreaM2, areaClass: target?.areaClass });
   const tol = !isAreaClass && c?.area?.tolerancePercent != null ? '±' + c.area.tolerancePercent + '%' : null;
   const areaSummary = isAreaClass
-    ? criterion.full
+    ? criterion.short
     : areaBase !== '면적 미확인' && tol
       ? `${areaBase} (${tol})`
       : areaBase;
-  const kinds = (c?.tradeKinds ?? []).map(k => tradeNames[k]).filter(Boolean).join(' · ');
-  const manualCount = (data?.comparables ?? []).filter(item => item?.selectionReason === 'manual_replacement').length;
   const cell = (label, value, cls = '') => `<span class="condition-item ${cls}"><small>${label}</small><strong>${esc(value)}</strong></span>`;
   if (!data) {
-    const known = notice ? cell('공고 번호', notice) + cell('주택형', model) :
-      cell('분석 입력', input?.kind === 'synthetic' ? '합성 분석' : '저장된 수집본');
-    const note = lookup?.error ? errorText(lookup.error) : lookup?.loading ? '분석 조건을 불러오고 있습니다.' :
-      lookup ? '펼치면 이 결과에 적용한 비교 조건을 조회합니다.' : '현재 확인할 수 있는 비교 조건이 없습니다.';
-    return `<details class="condition-bar"${open ? ' open' : ''}><summary id="analysis-conditions">
-      <span class="condition-key">${icon('sliders-horizontal')}분석 조건</span>${regionChip}${known}${icon('chevron-down', 'condition-chevron')}</summary>
-      <div class="condition-message" role="status">${esc(note)}${lookup?.error && lookup.error.code !== 'comparison_source_restricted' ? '<button type="button" class="text-button" data-action="reload-conditions">조건 다시 조회</button>' : ''}</div></details>`;
+    const known = notice
+      ? cell('공고 번호', notice, 'condition-notice') + cell('주택형', model, 'condition-model')
+      : cell('분석 입력', input?.kind === 'synthetic' ? '합성 분석' : '저장된 수집본');
+    const note = lookup?.error
+      ? errorText(lookup.error)
+      : lookup?.loading
+        ? '분석 조건을 불러오고 있습니다.'
+        : '현재 확인할 수 있는 비교 조건이 없습니다.';
+    const reload = lookup?.error && lookup.error.code !== 'comparison_source_restricted'
+      ? '<button type="button" class="text-button" data-action="reload-conditions">조건 다시 조회</button>'
+      : '';
+    return `<div class="condition-bar-wrap"><section class="condition-bar" aria-label="분석 조건">
+      <div class="condition-head"><span class="condition-key">분석 조건</span>${regionChip}</div>
+      <div class="condition-overview" id="analysis-conditions">${known}</div>
+      <div class="condition-message" role="status">${esc(note)}${reload}</div>
+    </section></div>`;
   }
-  const detailRows = isAreaClass
-    ? [
-        ['공고 번호', notice || '미확인'],
-        ['주택형', model],
-        ['주거전용면적', exclusive.primary],
-        ['비교 기준', criterion.full],
-        ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')],
-        ['계약 기간', period],
-        ['공급면적 (부가 정보)', areaBase],
-        ['거래 유형', kinds || '미확인'],
-        ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '직선거리순 자동 선정'],
-      ]
-    : [
-        ['공고 번호', notice || '미확인'],
-        ['주택형', model],
-        ['지역', [scope.name, scope.detail].filter(Boolean).join(' · ')],
-        ['계약 기간', period],
-        ['공급면적', areaBase],
-        ['면적 허용 범위', tol || '미확인'],
-        ['거래 유형', kinds || '미확인'],
-        ['단지 선정', manualCount > 0 ? `직접 교체 ${manualCount}건` : '자동 선정'],
-      ];
-  const edit = canEdit ? `<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button>` : '';
+  // 조건 변경이 없는 탭에도 같은 크기의 보이지 않는 자리를 두어 탭 사이에서 조건 바 높이와 줄바꿈이 같게 한다.
+  const edit = canEdit
+    ? `<button type="button" class="action secondary compact condition-edit-btn" data-action="edit-conditions" aria-haspopup="dialog">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></button>`
+    : `<span class="action secondary compact condition-edit-btn condition-edit-placeholder" aria-hidden="true">${icon('sliders-horizontal')}<span class="condition-edit-label">조건 변경</span></span>`;
   return `<div class="condition-bar-wrap"><section class="condition-bar" aria-label="분석 조건">
-    <div class="condition-head"><button type="button" class="condition-key" data-action="toggle-condition-details" aria-controls="condition-details" aria-expanded="${open}">분석 조건</button>${regionChip}${edit}</div>
+    <div class="condition-head"><span class="condition-key">분석 조건</span>${regionChip}${edit}</div>
     <div class="condition-overview" id="analysis-conditions">${cell('공고 번호', notice || '미확인', 'condition-notice')}${cell('주택형', model, 'condition-model')}${cell('비교 범위', scope.name + (scope.expanded ? ' · 확대' : scope.pending ? ' · 판정 보류' : ''), 'condition-scope')}${cell('계약 기간', period, 'condition-period')}${cell(isAreaClass ? '비교 기준' : '공급면적', areaSummary, 'condition-area')}</div>
-    <dl id="condition-details" class="condition-detail"${open ? '' : ' hidden'}>${detailRows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
     </section></div>`;
 }
 
@@ -151,6 +136,13 @@ function priceBuildings(room) {
     return recorded.map(value => String(value).trim().replace(/동$/, '')).filter(Boolean);
   }
   return Array.from(String(room.room ?? '').matchAll(/(\d+)\s*동/g), (match) => match[1]);
+}
+
+function priceAmountCell(value) {
+  const label = won(value);
+  if (label === '—') return { label: '미확인', title: '' };
+  const raw = rawWon(value);
+  return { label, title: raw ? ` title="${esc(raw)}"` : '' };
 }
 
 function priceView(data, evidenceDetail = null) {
@@ -163,62 +155,41 @@ function priceView(data, evidenceDetail = null) {
   );
   const origin = comparisonEvidenceItems(data).find(item => item.id === 'notice-price:original');
   const originControl = origin && normalizeDocRefs(origin.refs).length
-    ? `<button type="button" class="hc-src evidence-source-chip" data-open-evidence="${origin.id}" aria-haspopup="dialog">${icon('file-text')}공고 원문</button>`
+    ? `<button type="button" class="price-source-button" data-open-evidence="${origin.id}" aria-haspopup="dialog">${icon('file-text')}<span>공고 원문</span>${icon('external-link')}</button>`
     : '';
   return `<section class="panel price-panel" aria-label="공고 ${noun} 가격">
     <header class="keypage-panel-heading"><div class="panel-title">${icon('building-2')}<h2>${noun}별 공고 가격</h2></div>${originControl}</header>
     ${confirmed.length ? `<hc-notice-prices class="notice-prices">
-      <p class="notice-price-summary" data-price-summary>가격이 확인된 대상 ${confirmed.length}개${range ? ' · ' + esc(priceLabel(range)) : ''}</p>
-      <div class="notice-price-controls">
-        ${buildings.length > 1 ? `<label>동 <select data-price-filter><option value="">전체</option>${buildings.map(building => `<option value="${esc(building)}">${esc(building)}동</option>`).join('')}</select></label>` : ''}
-        <button class="action secondary compact" type="button" data-price-sort aria-label="합계 정렬">합계 낮은 순</button>
+      <div class="price-list-summary">
+        <p class="notice-price-summary" data-price-summary>가격이 확인된 대상 ${confirmed.length}개${range ? ' · ' + esc(priceLabel(range)) : ''}</p>
+        <small>분양가 + 필수 옵션 · 세금·등기 비용 별도</small>
       </div>
-      <table class="notice-price-table"><thead><tr><th scope="col">${esc(noun)}</th><th scope="col">분양가</th><th scope="col">필수 옵션</th><th scope="col">합계</th><th scope="col"><span class="sr-only">금액 구성</span></th></tr></thead>
+      <div class="notice-price-controls">
+        ${buildings.length > 1 ? `<div class="notice-price-filter" role="group" aria-label="동 필터"><button type="button" class="notice-price-chip" data-price-filter="" aria-pressed="true">전체</button>${buildings.map(building => `<button type="button" class="notice-price-chip" data-price-filter="${esc(building)}" aria-pressed="false">${esc(building)}동</button>`).join('')}</div>` : ''}
+        <button class="notice-price-sort" type="button" data-price-sort aria-label="합계 정렬">합계 낮은 순</button>
+      </div>
+      <table class="notice-price-table"><colgroup><col style="width:27%" /><col style="width:23%" /><col style="width:15%" /><col style="width:25%" /><col style="width:10%" /></colgroup><thead><tr><th scope="col">${esc(noun)}</th><th scope="col">분양가</th><th scope="col">필수 옵션</th><th scope="col">합계</th><th scope="col"><span class="sr-only">금액 구성</span></th></tr></thead>
       <tbody data-price-rows>${confirmed.map((room, index) => {
         const components = priceComponentsView(evidenceDetail, room.room, { embedded: true });
-        const sources = [
-          ['분양가', room.evidence?.salePrice, `room:${index}:salePrice`, `room:${room.room ?? index}:salePrice`],
-          ['필수 옵션', room.evidence?.requiredOptions, `room:${index}:requiredOptions`, `room:${room.room ?? index}:requiredOptions`],
-        ].map(([label, refs, id, preserveKey]) => evidenceChip(refs, id, room.room + ' ' + label) +
-          evidence(refs, room.room + ' ' + label + ' 근거', preserveKey)).join('');
+        const sale = priceAmountCell(room.salePriceWon);
+        const options = priceAmountCell(room.requiredOptionsWon);
+        const subtotal = priceAmountCell(room.subtotalWon);
         const detailId = 'notice-price-detail-' + index;
         return `<tr class="room-breakdown" data-price-row data-room-key="${esc(room.room ?? '')}" data-buildings="${esc(JSON.stringify(priceBuildings(room)))}" data-total="${esc(room.subtotalWon)}">
-          <th scope="row">${esc(room.room)}</th><td data-price-value="분양가">${esc(rawWon(room.salePriceWon) ?? '미확인')}</td>
-          <td data-price-value="필수 옵션">${esc(rawWon(room.requiredOptionsWon) ?? '미확인')}</td><td class="notice-price-total" data-price-value="합계">${esc(rawWon(room.subtotalWon) ?? '미확인')}</td>
-          <td><button class="text-action" type="button" data-price-expand="${esc(room.room ?? detailId)}" aria-expanded="false" aria-controls="${detailId}">구성 ${icon('chevron-down')}</button></td></tr>
-          <tr class="notice-price-detail" id="${detailId}" hidden><td colspan="5">${components || '<p class="small muted">세부 구성 자료를 확인하지 못했습니다.</p>'}
-          ${sources ? `<div class="evidence-action-row">${sources}</div>` : '<p class="small muted">문서 쪽수 미확인</p>'}</td></tr>`;
+          <th scope="row">${esc(room.room)}</th><td data-price-value="분양가"${sale.title}>${esc(sale.label)}</td>
+          <td data-price-value="필수 옵션"${options.title}>${esc(options.label)}</td><td class="notice-price-total" data-price-value="합계"${subtotal.title}>${esc(subtotal.label)}</td>
+          <td><button class="text-action notice-price-expand" type="button" data-price-expand="${esc(room.room ?? detailId)}" aria-expanded="false" aria-controls="${detailId}"><span>구성</span>${icon('chevron-down')}</button></td></tr>
+          <tr class="notice-price-detail" id="${detailId}" hidden><td colspan="5"><div class="price-row-detail-content" role="region" aria-label="${esc(room.room ?? '')} 금액 구성">${components || '<p class="small muted">세부 구성 자료를 확인하지 못했습니다.</p>'}</div></td></tr>`;
       }).join('')}</tbody></table>
       <div class="notice-price-footer"><span data-price-page-status role="status"></span><nav data-price-pagination aria-label="공고 가격 목록 이동">
         <button class="action secondary compact" type="button" data-price-page="previous">이전</button>
+        <span class="notice-price-page-number" data-price-page-number aria-current="page"></span>
         <button class="action secondary compact" type="button" data-price-page="next">다음</button>
       </nav></div>
-      <p class="small muted">합계는 분양가와 필수 옵션입니다. 세금·등기 비용은 별도입니다.</p>
     </hc-notice-prices>` : ''}
     ${held.map(r => `<div class="held-room">${icon('circle-pause')}<div><strong>${esc(r.room)} · 소계 보류</strong><p>${esc(priceHoldReasonTexts(r.reasons).join(' ') || `같은 판본에서 ${noun}의 두 금액을 확인해야 합니다.`)}</p></div></div>`).join('')}
     ${!range && !held.length ? `<p class="narrative">${esc(priceHoldReasonTexts(p.reasons).join(' ') || `같은 판본에서 ${noun}별 분양가와 필수 옵션을 확인해야 합니다.`)}</p>` : ''}
     </section>`;
-}
-
-function evidenceView(data) {
-  const target = data.target;
-  const supply = target?.supplyArea;
-  const area = houseTypeArea(target?.houseType, { exclusiveM2: target?.exclusiveAreaM2, areaClass: target?.areaClass });
-  const records = data.collections ?? [];
-  const feed = { apt_trade: '아파트 매매', apt_rights: '분양·입주권' };
-  const states = {
-    complete: ['verified', 'circle-check', '수집 완료'], empty: ['zero', 'circle-minus', '정상 0건'],
-    partial: ['partial', 'circle-pause', '일부 수집'], failed: ['failed', 'triangle-alert', '조회 실패'],
-  };
-  return `<section class="panel result-evidence"><div class="panel-title">${icon('file-text')}<h2>자료 근거</h2></div>
-    <dl><div><dt>주거전용면적</dt><dd><strong>${esc(area.areaClass !== null ? `${area.areaClass}㎡형` : area.primary)}</strong>${area.exclusiveM2 !== null ? `<small>전용 ${esc(area.exclusiveM2)}㎡</small>` : ''}${target?.houseType ? `<small>주택형 ${esc(target.houseType)} 표기 기준</small>` : ''}</dd></div>
-    <div><dt>공급면적 <small>(부가 정보)</small></dt><dd>${supply?.status === 'confirmed' ? `<span>${esc(supplyLabel(supply.m2))}</span>${supply.evidence?.length ? `<div class="evidence-action-row">${evidenceChip(supply.evidence, 'target:supplyArea', '공급면적')}${evidence(supply.evidence, '공급면적 근거', 'target:supplyArea')}</div>` : ''}` : '근거 미확인'}</dd></div>
-    <div><dt>분석 기준일</dt><dd>${esc(dateText(data.conditions?.asOf))}</dd></div>
-    </dl>${records.length ? `<details class="collection-disclosure" data-preserve-disclosure="collection-disclosure"><summary>${icon('database')}실거래 수집 기록 ${records.length}개${icon('chevron-down')}</summary><ul>${records.map(record => {
-      const status = states[record.status] || ['unknown', 'circle-help', '미확인'];
-      const observed = dateText(todayKst(record.collectedAt ?? null));
-      return `<li><div><strong>${esc(feed[record.source] || '출처 미확인')}</strong>${badge(...status)}</div><small>계약월 ${esc(record.month)} · 지역 ${esc(record.requestRegionCode)}${observed === '—' ? '' : ' · ' + observed + ' 수집'}</small></li>`;
-    }).join('')}</ul></details>` : ''}</section>`;
 }
 
 function holdPanel(data, marketRefresh = null) {
@@ -322,7 +293,7 @@ export function comparisonView(data, title, tradeKind = 'sale', samplePreset = n
   const stage = `<div class="comparison-stage keypage-comparison">
     <header class="section-header result-heading"><div><h1>가격 비교</h1><p>${esc(summary)}</p>${previousResultLink}</div>
     <div class="tag-row">${status}${data.dataOrigin === 'synthetic' ? badge('closed', 'layers', '합성 자료') : ''}</div></header>
-    ${presetNav}${holdPanel(data, marketRefresh)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}${evidenceView(data)}</aside></div></div>`;
+    ${presetNav}${holdPanel(data, marketRefresh)}${supplementHtml}${comparisonScopeView(data)}<div class="comparison-layout"><div id="market-view">${marketView(data, tradeKind)}</div><aside class="result-stack" aria-label="선택 공고의 금액과 근거">${priceView(data, evidenceDetail)}${complexInfoCard(evidenceDetail)}</aside></div></div>`;
   return `<section data-run-status="finished" data-result-status="${esc(data.completeness)}">${stage}</section>`;
 }
 
@@ -406,7 +377,8 @@ export function runView(state, originRun = null, supplementHtml = '', marketRefr
       failed: reasonText(run.errorCode) ?? '실행을 마치지 못했습니다.',
     }[run.status] ?? '현재 실행 상태를 확인할 수 없습니다.';
   if (active) return runJourney(run, title, caption, state.runRegionChip, originLink);
-  // 실행 상태의 캐릭터: 접수·수집 중은 분석 중, 실패는 다시 시도, 취소·확인 불가는 확인 필요. 상태 배지와 문구가 뜻을 전한다.
-  const runMascot = active || run.status === 'finished' ? 'thinking' : run.status === 'failed' ? 'retry' : 'needs-check';
-  return `<section data-run-status="${esc(run.status)}"><div class="section-header run-state-header">${mascot(runMascot, { size: 60, className: 'state-mascot' })}<div><div class="tag-row">${runBadge(run.status)}${state.runRegionChip ?? ''}</div><h1>${esc(title)}</h1><p>${esc(caption)}</p></div></div><div class="result-layout"><section class="panel"><h2>실행 상태</h2><ul class="detail-list"><li><span>접수일</span><strong>${esc(dateText(todayKst(run.submittedAt)))}</strong></li><li><span>공고 번호</span><strong class="code">${esc(run.input?.noticeNo ?? '—')}</strong></li><li><span>모델 번호</span><strong class="code">${esc(run.input?.modelNo ?? run.selection?.modelNo ?? '—')}</strong></li></ul><div class="form-actions">${active ? '<button class="action secondary" data-action="cancel">실행 취소</button>' : ''}${originLink}<button class="text-button" data-action="reload-run">${icon('refresh-cw')}상태 새로고침</button></div></section></div></section>`;
+  // 비활성 실행 상태의 캐릭터: 결과 불러오는 중은 분석 중, 실패는 다시 시도, 취소·확인 불가는 확인 필요. 상태 배지와 문구가 뜻을 전한다.
+  const runMascot = run.status === 'finished' ? 'thinking' : run.status === 'failed' ? 'retry' : 'needs-check';
+  const actions = originLink ? `<div class="form-actions">${originLink}</div>` : '';
+  return `<section data-run-status="${esc(run.status)}"><div class="section-header run-state-header">${mascot(runMascot, { size: 60, className: 'state-mascot' })}<div><div class="tag-row">${runBadge(run.status)}${state.runRegionChip ?? ''}</div><h1>${esc(title)}</h1><p>${esc(caption)}</p></div></div><div class="result-layout"><section class="panel"><h2>실행 상태</h2><ul class="detail-list"><li><span>접수일</span><strong>${esc(dateText(todayKst(run.submittedAt)))}</strong></li><li><span>공고 번호</span><strong class="code">${esc(run.input?.noticeNo ?? '—')}</strong></li><li><span>모델 번호</span><strong class="code">${esc(run.input?.modelNo ?? run.selection?.modelNo ?? '—')}</strong></li></ul>${actions}</section></div></section>`;
 }
