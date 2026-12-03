@@ -1003,6 +1003,8 @@ class ChatLookupAnswerGroundingTests(unittest.TestCase):
             ('dot_day_range', single, '청약 접수: 2026.12.07~09'),
             ('iso_day_range', single, '청약 접수: 2026-12-07~09'),
             ('price_short_range', single, 'API 최고 분양가는 8억 8,200만~8,800만 원입니다.'),
+            ('price_full_range', single, 'API 최고 분양가는 8억 8,200만~8억 8,800만 원입니다.'),
+            ('price_won_digits', single, 'API 최고 분양가는 882,000,000원~888,000,000원입니다.'),
             ('chasu_list', brand, '합성 고덕 A-55 노을 시티는 2차·3차 공고가 있습니다.'),
             ('chasu_paren', brand, '합성 고덕 A-55 노을 시티(2차), (3차)'),
             ('block_short', brand, '고덕 A-55 노을 시티와 브레인시티 2BL 노을 시티가 있습니다.'),

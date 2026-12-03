@@ -99,6 +99,8 @@ class WebProviderTests(unittest.TestCase):
         self.assertEqual(sent['max_output_tokens'], 2000)
         self.assertIn('lsiSeq', sent['instructions'])
         self.assertIn('도메인 이름', sent['instructions'])
+        self.assertIn('200자', sent['instructions'])
+        self.assertIn('마크다운', sent['instructions'])
         self.assertIs(sent['store'], False)
         self.assertEqual(sent['include'], ['web_search_call.action.sources'])
         self.assertNotIn('previous_response_id', sent)
