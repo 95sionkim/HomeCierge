@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 if __package__:
     from .agent_legal_web import classify_official_law, legal_search_query, verified_law_passages
-    from .agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
+    from .agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records, web_failure_diagnostics
     from .agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from .agent_prompts import (
         AGENT_TURN_OUTPUT_SCHEMA,
@@ -47,7 +47,7 @@ if __package__:
     )
 else:
     from agent_legal_web import classify_official_law, legal_search_query, verified_law_passages
-    from agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records
+    from agent_llm import AgentLLMError, LLMBadResponseError, merge_usage_records, web_failure_diagnostics
     from agent_web_sources import safe_public_web_query, safe_web_citation_label, safe_web_citation_url
     from agent_prompts import (
         AGENT_TURN_OUTPUT_SCHEMA,
@@ -1472,6 +1472,25 @@ def _strip_law_sentences(answer):
     return '\n'.join(kept_lines)
 
 
+def _web_success_diagnostics(search):
+    """완료된 외부 검색의 결과 코드와 개수만 남긴다(Q-66). 검색어·문장·URL은 담지 않는다."""
+    passages = search.get('passages')
+    cited = len(passages) if isinstance(passages, list) else 0
+    subcalls = search.get('subcalls') if isinstance(search.get('subcalls'), dict) else {}
+    completed, incomplete = subcalls.get('completed'), subcalls.get('incomplete')
+    if not cited:
+        code = 'no_citations'
+    elif type(incomplete) is int and incomplete > 0:
+        code = 'partial_incomplete_subcalls'
+    else:
+        code = 'ok'
+    diagnostics = {'code': code}
+    if type(completed) is int and type(incomplete) is int:
+        diagnostics.update(completedSubcalls=completed, incompleteSubcalls=incomplete)
+    diagnostics['citedPassages'] = cited
+    return diagnostics
+
+
 def _answer_with_web(internal, internal_citations, passages, fallback):
     """검색 도구가 인용한 문장만 추가한다. 웹의 수치를 분석 결과나 제안의 검증에 쓰지 않는다."""
     citations = []
@@ -1712,6 +1731,7 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
             prepared_context)
     if not passed and legal_request:
         passed, normalized, validation = validate_turn_output(_EXTERNAL_ONLY_PLAN, prepared_context, allow_external_only=True)
+    web_diagnostics = None
     if passed and needs_web:
         passages = []
         fallback = _NO_WEB_RESULT
@@ -1721,11 +1741,14 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
             privacy_target = privacy_target.replace(f'lsiSeq {law_version["mst"]}', 'lsiSeq')
         if _NO_WEB.search(message):
             fallback = '저장된 분석 자료에서 이 질문의 답을 확인할 수 없습니다.'
+            web_diagnostics = {'code': 'declined_by_user'}
         elif query is None or _PRIVATE_QUERY.search(privacy_target):
             fallback = '개인정보를 검색어에서 제외하기 위해, 확인할 공개 지역명이나 제도명을 알려 주세요.'
+            web_diagnostics = {'code': 'blocked_query'}
         else:
             web_budget = (deadline - monotonic()) if deadline is not None else None
             if web_budget is not None and web_budget < _MIN_WEB_BUDGET_SECONDS:
+                web_diagnostics = {'code': 'budget_exhausted'}
                 tool_trace.append({'name': 'search_public_web', 'ok': False})
                 if legal_request:
                     passages, fallback = verified_law_passages(
@@ -1735,6 +1758,7 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
                 else:
                     fallback = _WEB_UNAVAILABLE
             else:
+                web_started = monotonic()
                 try:
                     search = (
                         provider.search_public_web(query, timeout_seconds=web_budget)
@@ -1742,6 +1766,7 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
                     )
                     usages.append(search['usage'])
                     passages = search['passages']
+                    web_diagnostics = _web_success_diagnostics(search)
                     tool_trace.append({'name': 'search_public_web', 'ok': True})
                     if legal_request:
                         passages, fallback = verified_law_passages(
@@ -1752,7 +1777,8 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
                             current_date=law_current_date,
                             current_version=law_current_version,
                         )
-                except AgentLLMError:
+                except AgentLLMError as exc:
+                    web_diagnostics = web_failure_diagnostics(exc)
                     tool_trace.append({'name': 'search_public_web', 'ok': False})
                     if legal_request:
                         passages, fallback = verified_law_passages(
@@ -1766,15 +1792,20 @@ def run_turn(message, context, provider, *, max_tool_rounds=3, max_output_tokens
                         )
                     else:
                         fallback = _WEB_UNAVAILABLE
+                web_diagnostics['elapsedMs'] = max(0, int(round((monotonic() - web_started) * 1000)))
         normalized['answer'], normalized['citations'] = _answer_with_web(
             normalized['answer'], normalized['citations'], passages, fallback)
+    usage = merge_usage_records(usages)
+    if web_diagnostics is not None:
+        # 운영자만 private 표에서 조회하는 코드·숫자다(Q-66). 사용자 화면 응답에는 싣지 않는다.
+        usage['webDiagnostics'] = web_diagnostics
     return {
         'intent': normalized['intent'],
         'proposal': normalized['proposal'],
         'answer': normalized['answer'],
         'citations': normalized['citations'],
         'toolCalls': tool_trace,
-        'usage': merge_usage_records(usages),
+        'usage': usage,
         'validation': validation,
         'promptVersion': PROMPT_VERSION,
         'status': 'answered' if passed else 'rejected',

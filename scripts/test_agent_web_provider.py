@@ -104,7 +104,9 @@ class WebProviderTests(unittest.TestCase):
         self.assertIs(sent['store'], False)
         self.assertEqual(sent['include'], ['web_search_call.action.sources'])
         self.assertNotIn('previous_response_id', sent)
-        self.assertEqual(set(result), {'passages', 'usage'})
+        self.assertEqual(set(result), {'passages', 'usage', 'subcalls'})
+        self.assertEqual(result['subcalls'], {'completed': 1, 'incomplete': 0})
+        self.assertNotIn('webDiagnostics', result['usage'])
 
     def test_search_open_and_find_match_completed_action_urls_and_provider_billing(self):
         page = 'https://www.law.go.kr/법령/합성규정'
@@ -140,14 +142,13 @@ class WebProviderTests(unittest.TestCase):
 
     def test_web_action_bounds_and_completion_fail_closed(self):
         text = '합성 요청 공고의 접수 안내가 있습니다.'
-        for problem in ('uncompleted', 'open only', 'too many', 'unknown action', 'duplicate id', 'final before tool', 'invalid billing'):
+        # Q-65: 미완료 하위 호출 하나로 전체를 닫지 않는다(부분 결과는 test_partial_* 참고).
+        for problem in ('open only', 'too many', 'unknown action', 'duplicate id', 'final before tool', 'invalid billing'):
             with self.subTest(problem=problem):
                 data = web_response(text, [citation(text, text, OFFICIAL)])
                 search, message = data['output']
                 opened = web_call('ws-open', 'open_page', url=OFFICIAL)
-                if problem == 'uncompleted':
-                    data['output'] = [search, {**opened, 'status': 'failed'}, message]
-                elif problem == 'open only':
+                if problem == 'open only':
                     data['output'] = [opened, message]
                 elif problem == 'too many':
                     data['output'] = [search, opened, web_call('ws-find', 'find_in_page', url=OFFICIAL),
@@ -239,6 +240,61 @@ class WebProviderTests(unittest.TestCase):
                 with self.assertRaises(agent_llm.AgentLLMError) as err:
                     stub.search_public_web(QUERY)
                 self.assertEqual(err.exception.code, 'llm_web_bad_response')
+                expected = {'incomplete': 'response_incomplete', 'failed call': 'all_subcalls_incomplete'}
+                self.assertEqual(err.exception.web_diagnostics['code'], expected.get(case, 'format_error'))
+
+    def test_partial_subcalls_answer_only_from_completed_calls(self):
+        # 합성 자료: 검색은 완료됐고 두 번째 원문 열기는 실패했다(2026-12-03 Q-65).
+        failed_page = 'https://www.korea.kr/합성실패원문'
+        confirmed = '합성 공급 안내에는 지역별 접수 절차가 있습니다.'
+        orphan = '열지 못한 원문에는 합성 일정 변경이 있습니다.'
+        mixed = '두 출처를 함께 인용한 합성 설명입니다.'
+        text = f'{confirmed}\n{orphan}\n{mixed}'
+        annotations = [
+            citation(text, confirmed, OFFICIAL),
+            citation(text, orphan, failed_page),
+            citation(text, mixed, OFFICIAL), citation(text, mixed, failed_page),
+        ]
+        for failed in ({'status': 'failed', 'action': {'type': 'open_page', 'url': failed_page}},
+                       {'status': 'in_progress'}, {'status': 'failed', 'action': None}):
+            with self.subTest(failed=failed):
+                data = web_response(text, annotations, sources=(OFFICIAL,))
+                data['output'].insert(1, {'type': 'web_search_call', 'id': 'ws-open-failed', **failed})
+                stub, _ = provider(data)
+                result = stub.search_public_web(QUERY)
+                self.assertEqual(result['passages'], [{
+                    'text': confirmed, 'citations': [{'reference': OFFICIAL, 'label': '합성 공급 안내'}],
+                }])
+                self.assertEqual(result['subcalls'], {'completed': 1, 'incomplete': 1})
+                self.assertEqual(result['usage']['webSearchCalls'], 1)
+
+        # 완료 호출이 하나도 없거나 완료된 검색이 없으면 지금처럼 실패한다.
+        for case in ('all incomplete', 'only open completed'):
+            with self.subTest(case=case):
+                data = web_response(confirmed, [citation(confirmed, confirmed, OFFICIAL)])
+                search, message = data['output']
+                opened = web_call('ws-open', 'open_page', url=OFFICIAL)
+                if case == 'all incomplete':
+                    data['output'] = [{**search, 'status': 'failed'}, {**opened, 'status': 'failed'}, message]
+                    expected = ('all_subcalls_incomplete', 0, 2)
+                else:
+                    data['output'] = [{**search, 'status': 'failed'}, opened, message]
+                    expected = ('no_completed_search', 1, 1)
+                stub, _ = provider(data)
+                with self.assertRaises(agent_llm.LLMBadResponseError) as err:
+                    stub.search_public_web(QUERY)
+                self.assertEqual(err.exception.code, 'llm_web_bad_response')
+                self.assertEqual(err.exception.web_diagnostics, {
+                    'code': expected[0], 'completedSubcalls': expected[1], 'incompleteSubcalls': expected[2],
+                })
+
+        # 남은 인용 문장이 0개면 실패가 아니라 근거 없음(빈 passages)이다.
+        data = web_response(orphan, [citation(orphan, orphan, failed_page)], sources=(OFFICIAL,))
+        data['output'].insert(1, web_call('ws-open-failed', 'open_page', status='failed', url=failed_page))
+        stub, _ = provider(data)
+        result = stub.search_public_web(QUERY)
+        self.assertEqual(result['passages'], [])
+        self.assertEqual(result['subcalls'], {'completed': 1, 'incomplete': 1})
 
     def test_url_title_and_private_query_boundaries(self):
         for reference in (
