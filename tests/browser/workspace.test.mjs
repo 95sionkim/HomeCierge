@@ -2180,12 +2180,17 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     assert.equal(await dialog.locator('[data-action="start"]').isDisabled(), false);
     await page.keyboard.press('Escape');
 
-    // 2) 비교 결과 화면: "비교 기준: 84㎡형" 짧은 표시, ±5% 문구 제거, 참고 공급면적(단일·범위)은 비교 단지 카드에 표시
+    // 2) 비교 결과 화면: "비교 기준: 84㎡형" 짧은 표시, ±5% 문구 제거.
+    //    참고 공급면적(단일·범위)은 카드·통계 표가 아니라 단지 상세 팝업의 값으로만 보인다(2026-12 시안).
     await page.goto(origin + '/#sample/saved');
     await page.locator('[data-comparison-criterion]').getByText('비교 기준: 84㎡형', { exact: true }).waitFor();
-    await page.locator('.scope-panel').getByText('참고 공급 112.50㎡').waitFor();
-    await page.locator('.scope-panel').getByText('참고 공급 109.63–111.20㎡').waitFor();
-    assert.equal(await page.locator('.comparison-table').getByText(/참고 공급/).count(), 0);
+    assert.equal(await page.locator('.scope-panel, .comparison-table').getByText(/참고 공급/).count(), 0);
+    for (const [complexId, value] of [['comparison-a', '112.50㎡'], ['comparison-b', '109.63–111.20㎡']]) {
+      await page.locator(`.scope-panel button[data-open-complex="${complexId}"]`).click();
+      await page.locator('#evidence-sheet .complex-criteria').getByText(value, { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#evidence-sheet[open]').waitFor({ state: 'detached' }).catch(() => {});
+    }
     await page.getByRole('button', { name: '분양권', exact: true }).click();
     await page.getByRole('region', { name: '분양권 단지별 통계' }).getByText('40,500').first().waitFor();
     assert.equal(await page.locator('.scope-panel').getByText('±5%').count(), 0);
