@@ -39,8 +39,7 @@
   height: 19px;
 }
 .planning-box h2,
-.group-heading h2,
-.room-control label {
+.group-heading h2 {
   margin: 0;
   font-size: 18px;
   letter-spacing: -0.045em;
@@ -66,8 +65,7 @@
 .criteria input:not([type='checkbox']),
 .criteria select,
 .personal-funds input,
-.personal-funds select,
-.room-control select {
+.personal-funds select {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -442,25 +440,11 @@ input[type='checkbox'] {
 .fund-main {
   min-width: 0;
 }
-.room-control {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-.room-control select {
-  width: auto;
-  min-width: 130px;
-}
-.room-control label {
-  font-size: 14px;
-}
 .fund-total {
   align-items: center;
   flex-wrap: wrap;
-  background: var(--primary-soft);
-  border: 1px solid color-mix(in srgb, var(--primary) 15%, var(--line));
+  background: linear-gradient(120deg, #eef0ff, #f5effc);
+  border: 1px solid #e0def7;
   border-radius: 14px;
   padding: 20px 22px;
 }
@@ -595,15 +579,6 @@ input[type='checkbox'] {
 .fund-actions {
   justify-content: flex-end;
   margin-top: 14px;
-}
-.fund-jump {
-  display: none;
-}
-@media (max-width: 900px) {
-  .fund-jump {
-    display: inline-flex;
-    margin-top: 6px;
-  }
 }
 @media (max-width: 1100px) {
   .planning-layout,

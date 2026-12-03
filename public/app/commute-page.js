@@ -39,10 +39,17 @@ const stamp = new Intl.DateTimeFormat('ko-KR', {
   minute: '2-digit',
   hourCycle: 'h23',
 });
-const providers = {
-  transit: ['대중교통', 'powered by www.ODsay.com', 'https://lab.odsay.com/'],
-  driving: ['자동차', '카카오모빌리티', 'https://developers.kakaomobility.com/product/naviapi.html'],
+const modeLabels = {
+  transit: '대중교통',
+  driving: '자동차',
 };
+const attemptedRouteStatuses = new Set([
+  'no_route',
+  'points_too_close',
+  'provider_unavailable',
+  'provider_denied',
+  'rate_limited',
+]);
 const kinds = { subway: '지하철', bus: '버스', mixed: '버스·지하철', car: '승용차' };
 
 function demoOrigin() {
@@ -140,20 +147,46 @@ function resultHoldMessage(data) {
   }
   return messages[data.status];
 }
-function routeCard(mode, r, demo) {
-  const [name, source, url] = providers[mode];
+function routeCondition(mode, status) {
+  if (mode === 'transit') {
+    if (status === 'available') return '도시 내 추천 경로입니다. 출발 시각은 미지정되었습니다.';
+    if (status === 'connections_unverified') return '도시 간 경로로 확인되었습니다. 출발 시각은 미지정되었습니다.';
+    if (status === 'client_query') return '추천 경로를 조회하고 있습니다. 출발 시각은 미지정되었습니다.';
+    if (attemptedRouteStatuses.has(status)) return '추천 경로 기준으로 조회를 시도했습니다. 출발 시각은 미지정되었습니다.';
+    return '외부 대중교통 경로 조회를 실행하지 않았습니다.';
+  }
+  if (status === 'available') return '승용차 기준으로, 조회 시점의 교통 상황을 반영합니다.';
+  if (attemptedRouteStatuses.has(status)) return '승용차 현재 출발 추천 경로 기준으로 조회를 시도했습니다.';
+  return '외부 자동차 경로 조회를 실행하지 않았습니다.';
+}
+function queriedAtTime(iso) {
+  return `<time datetime="${esc(iso)}">${esc(stamp.format(new Date(iso)))} KST</time>`;
+}
+function routeResultMeta(result, demo, resultBasis) {
+  const transitTime = result.transit?.queriedAt ? stamp.format(new Date(result.transit.queriedAt)) : '';
+  const drivingTime = result.driving?.queriedAt ? stamp.format(new Date(result.driving.queriedAt)) : '';
+  let timeItem = '';
+  if (transitTime && drivingTime && transitTime === drivingTime) {
+    timeItem = `<span>조회 ${queriedAtTime(result.transit.queriedAt)}</span>`;
+  } else {
+    const parts = [];
+    if (transitTime) parts.push(`대중교통 조회 ${queriedAtTime(result.transit.queriedAt)}`);
+    if (drivingTime) parts.push(`자동차 조회 ${queriedAtTime(result.driving.queriedAt)}`);
+    if (parts.length) timeItem = `<span>${parts.join(' · ')}</span>`;
+  }
+  return `<div class="route-result-meta"><span>${esc(resultBasis)}</span>${timeItem}${!demo ? '<span class="commute-odsay-credit">대중교통 · powered by www.ODsay.com</span>' : ''}</div>`;
+}
+function routeCard(mode, r) {
+  const name = modeLabels[mode];
   const value = r.status === 'available';
   const loading = mode === 'transit' && r.status === 'client_query';
-  const duration = r.durationSeconds < 60 ? r.durationSeconds : Math.ceil(r.durationSeconds / 60);
+  const duration = value ? (r.durationSeconds < 60 ? r.durationSeconds : Math.ceil(r.durationSeconds / 60)) : null;
   const detail = mode === 'transit'
     ? `<div><dt>이용 수단</dt><dd>${kinds[r.kind]}</dd></div><div><dt>연결 도보</dt><dd>${r.walkMinutes === null ? '시간 미제공' : r.walkMinutes + '분'}${r.walkMeters === null ? '' : ' · ' + r.walkMeters.toLocaleString('ko-KR') + ' m'}</dd></div>`
     : `<div><dt>경로 조건</dt><dd>현재 출발 · 추천 경로</dd></div><div><dt>도로 거리</dt><dd>${value ? r.distanceMeters.toLocaleString('ko-KR') : ''} m</dd></div>`;
-  return `<article class="panel commute-mode keypage-route-card"><header><h3>${name}</h3><span class="ref-meta">${demo ? '합성 예시' : `<a class="ref-link" href="${url}" target="_blank" rel="noopener noreferrer">${source} ${icon('external-link')}</a>`}</span></header>
-    ${value ? `<div class="keypage-route-estimate"><p class="commute-time"><b>${duration}</b> ${r.durationSeconds < 60 ? '초' : '분'}</p>
-      <div class="keypage-route-art is-${mode}" aria-hidden="true"></div></div>
-      <dl class="commute-facts">${detail}</dl>` : loading ? `<p class="commute-hold" role="status">${icon('loader-circle')}대중교통 경로를 조회 중입니다.</p>` : `<p class="commute-hold">${icon('circle-pause')}${esc(messages[r.status])}</p>`}
-    <footer>${mode === 'transit' ? '도시내 추천 경로 · 출발 시각 미지정' : '승용차 · 조회 시점 교통 기준'}
-    ${r.queriedAt ? `<br>조회 <time datetime="${esc(r.queriedAt)}">${esc(stamp.format(new Date(r.queriedAt)))} KST</time>` : ''}</footer></article>`;
+  return `<article class="panel commute-mode"><header><div class="route-result-kind"><span class="keypage-route-art is-${mode}" aria-hidden="true"></span><div><h3>${name}</h3>${value ? `<p class="commute-time"><b>${duration}</b><span>${r.durationSeconds < 60 ? '초' : '분'}</span></p>` : ''}</div></div></header>
+    ${value ? `<dl class="commute-facts">${detail}</dl>` : loading ? `<p class="commute-hold" role="status">${icon('loader-circle')}대중교통 경로를 조회 중입니다.</p>` : `<p class="commute-hold">${icon('circle-pause')}${esc(messages[r.status])}</p>`}
+    <p class="route-result-condition">${esc(routeCondition(mode, r.status))}</p></article>`;
 }
 
 export function createCommutePage({ root, render }) {
@@ -354,7 +387,7 @@ export function createCommutePage({ root, render }) {
     try {
       await confirmDestination(here.ownerId, pending.revision, pending.value);
       if (ctx !== here) return;
-      message = pending.value ? '공유 목적지를 저장했습니다.' : '공유 목적지를 해제했습니다.';
+      message = pending.value ? '청약 프로필에 목적지를 저장했습니다.' : '청약 프로필의 목적지를 해제했습니다.';
       change = null;
     } catch (e) {
       if (ctx === here) {
@@ -375,40 +408,39 @@ export function createCommutePage({ root, render }) {
 
   function renderOriginPoint(demo) {
     if (!demo && !preview) {
-      return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div><span class="commute-label">출발지(공고 기준)</span><p class="commute-origin-loading">${icon('loader-circle')}공고 공급위치를 확인하고 있습니다.</p></div></div>`;
+      return `<div class="commute-point"><span class="route-field-label"><span aria-hidden="true" class="route-field-dot"></span>출발지 <span class="route-origin-context">(공고 기준)</span></span><p class="commute-origin-loading">${icon('loader-circle')}공고 공급위치를 확인하고 있습니다.</p></div>`;
     }
     const origin = preview.origin;
     const manual = isManualOrigin();
     if (!manual) {
       const showRaw = origin.noticeAddress && origin.noticeAddress !== origin.address;
-      return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div>
-        <span class="commute-label">출발지(공고 기준)</span>
-        <strong>${esc(origin.address)}</strong>
-        <small>${demo ? '합성 공고 공급위치 기준' : '청약홈 공고 공급위치 기준'}</small>
+      return `<div class="commute-point">
+        <span class="route-field-label"><span aria-hidden="true" class="route-field-dot"></span>출발지 <span class="route-origin-context">(공고 기준)</span></span>
+        <div class="route-origin-value"><strong>${esc(origin.address)}</strong></div>
+        <div class="route-origin-meta"><small>${demo ? '합성 공고 공급위치 기준' : '청약홈 공고 공급위치 기준'}</small>${!demo ? `<button class="text-action commute-inline-action" type="button" data-commute="edit-origin" ${routeRequest || saving || change ? 'disabled' : ''}>출발지 직접 입력</button>` : ''}</div>
         ${showRaw ? `<small class="commute-notice-raw">공고 공급위치 원문: ${esc(origin.noticeAddress)}</small>` : ''}
-        ${!demo ? `<button class="text-action commute-inline-action" type="button" data-commute="edit-origin" ${routeRequest || saving || change ? 'disabled' : ''}>출발지 직접 입력</button>` : ''}
-      </div></div>`;
+      </div>`;
     }
     const suggestionNote = origin.address === null && origin.suggestion
       ? (isRoadSuggestion(origin.suggestion)
         ? '공고 공급위치의 대표 도로명주소입니다. 단지 주소가 맞는지 확인하세요.'
         : '공고 공급위치의 대표 지번입니다. 단지 주소가 맞는지 확인하세요.')
       : null;
-    return `<div class="commute-point"><span aria-hidden="true" class="route-dot"></span><div>
-      <label for="commute-origin">출발지(직접 입력)</label>
+    return `<div class="commute-point">
+      <label class="route-field-label" for="commute-origin"><span aria-hidden="true" class="route-field-dot"></span>출발지 <span class="route-origin-context">(직접 입력)</span></label>
       ${origin.noticeAddress ? `<p class="commute-notice-raw"><span class="commute-raw-label">공고 공급위치</span> ${esc(origin.noticeAddress)}</p>` : ''}
       ${origin.address === null && origin.reason ? `<p class="commute-origin-reason">${icon('circle-help')}<span>${esc(originReasons[origin.reason])}</span></p>` : ''}
       <input id="commute-origin" name="origin" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(originDraft)}" ${saving || change ? 'readonly' : ''}>
       ${suggestionNote ? `<small class="commute-suggestion-note">${esc(suggestionNote)}</small>` : ''}
       <small>상세 동·호수는 생략하세요. 입력한 출발지 주소는 프로필이나 DB에 저장하지 않고 이번 조회에만 사용합니다.</small>
       ${origin.address !== null ? `<button class="text-action commute-inline-action" type="button" data-commute="use-auto-origin" ${routeRequest || saving || change ? 'disabled' : ''}>공고 자동 출발지 사용</button>` : ''}
-    </div></div>`;
+    </div>`;
   }
 
   function view() {
     if (!ctx) return '';
     const demo = ctx.guest;
-    const heading = `<section class="section-header ref-heading keypage-ref-heading"><div><h1>출퇴근</h1>${demo ? '<p>합성 예시</p>' : ''}</div></section>`;
+    const heading = `<section class="section-header ref-heading keypage-ref-heading keypage-commute-heading"><div><h1>출퇴근 경로</h1><p>목적지까지 걸리는 시간을 비교해 보세요.${demo ? ' · 합성 예시' : ''}</p></div></section>`;
     if (demo && !ctx.saved) {
       return heading + '<p class="ref-state" role="status">공고의 출발지 주소가 확인되면 경로를 조회할 수 있습니다.</p>';
     }
@@ -431,24 +463,25 @@ export function createCommutePage({ root, render }) {
         : '청약홈 공고 공급위치 기준';
     return heading + `<form id="commute-query" class="panel commute-form keypage-commute-form">
       <div class="keypage-route-fields${demo ? '' : ' with-reverse'}">${renderOriginPoint(demo)}
-      <div class="commute-point"><span aria-hidden="true" class="route-dot end"></span><div><label for="commute-destination">목적지 주소</label>
+      <div class="commute-point"><label class="route-field-label" for="commute-destination"><span aria-hidden="true" class="route-field-dot end"></span>목적지</label>
       <input id="commute-destination" name="destination" autocomplete="off" maxlength="200" placeholder="도로명과 건물번호 또는 지번" required value="${esc(draft)}" ${demo || saving || change ? 'readonly' : ''}>
       ${!demo && saved && draft === saved ? '<small>청약 프로필에서 목적지를 불러왔습니다.</small>' : ''}
-      <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요.'}</small></div></div>
+      <small>${demo ? '예시 주소와 경로로 살펴봅니다.' : '상세 동·호수는 생략하세요.'}</small></div>
       ${demo ? '' : `<button type="button" class="action secondary compact keypage-route-reverse" data-commute="reverse" aria-label="출발지와 목적지 바꾸기" ${canReverse() ? '' : 'disabled'}><span aria-hidden="true">↕</span></button>`}</div>
-      <div class="commute-actions"><button class="action primary" type="submit" ${canQuery() ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
-      ${!demo && profile && !change ? '<button class="text-action" type="button" data-commute="review">공유 목적지로 저장</button>' : ''}
-      ${!demo && saved && !change ? '<button class="text-action" type="button" data-commute="clear">공유 목적지 해제</button>' : ''}
-      ${profileError && !profileRequest ? '<button class="text-action" type="button" data-commute="reload">공유 목적지 다시 읽기</button>' : ''}</div>
+      <div class="commute-actions route-input-actions"><button class="action primary compact" type="submit" ${canQuery() ? '' : 'disabled'}>${icon(busy ? 'loader-circle' : 'search')}${busy ? '경로 조회 중' : demo ? '예시 경로 보기' : '경로 조회'}</button>
+      ${!demo && profile && !change ? '<button class="text-action" type="button" data-commute="review">청약 프로필에 저장</button>' : ''}
+      ${!demo && saved && !change ? '<button class="text-action" type="button" data-commute="clear">청약 프로필 목적지 해제</button>' : ''}
+      ${profileError && !profileRequest ? '<button class="text-action" type="button" data-commute="reload">청약 프로필 목적지 다시 읽기</button>' : ''}</div>
       ${profileError ? '<p class="ref-meta">저장한 목적지를 불러오지 못했습니다. 이번 조회에 쓸 주소를 입력할 수 있습니다.</p>' : ''}
       ${!demo ? '<details class="commute-provider-info" data-preserve-disclosure="commute-provider-info"><summary>경로 조회에 쓰이는 정보</summary><p>서버가 카카오 로컬로 두 주소의 좌표를 확인하고 카카오모빌리티에 자동차 경로를 조회합니다. 대중교통은 브라우저가 확인된 좌표를 ODsay에 직접 보내 조회합니다.</p></details>' : ''}
-      ${!demo && result?.status !== 'ready' ? '<small class="ref-meta">대중교통 · <a class="ref-link" href="https://lab.odsay.com/" target="_blank" rel="noopener noreferrer">powered by www.ODsay.com</a></small>' : ''}</form>
-      ${change ? `<section class="panel commute-confirm" aria-labelledby="confirm-destination"><h2 id="confirm-destination" tabindex="-1">공유 목적지 변경 확인</h2><p>다른 분석에서 불러올 목적지가 바뀝니다.</p><dl class="commute-facts"><div><dt>현재</dt><dd>${esc(saved || '미설정')}</dd></div><div><dt>변경 후</dt><dd>${esc(change.value || '미설정')}</dd></div></dl>
+      ${!demo && result?.status !== 'ready' ? '<p class="route-result-meta commute-form-credit"><span>대중교통 · powered by www.ODsay.com</span></p>' : ''}</form>
+      ${change ? `<section class="panel commute-confirm" aria-labelledby="confirm-destination"><h2 id="confirm-destination" tabindex="-1">청약 프로필 목적지 변경 확인</h2><p>다른 분석에서 불러올 청약 프로필 목적지가 바뀝니다.</p><dl class="commute-facts"><div><dt>현재</dt><dd>${esc(saved || '미설정')}</dd></div><div><dt>변경 후</dt><dd>${esc(change.value || '미설정')}</dd></div></dl>
         <div class="commute-actions"><button class="action primary compact" data-commute="apply" ${saving ? 'disabled' : ''}>확인하고 반영</button><button class="action secondary compact" data-commute="cancel" ${saving ? 'disabled' : ''}>취소</button></div></section>` : ''}
       <p class="commute-feedback" role="status">${esc(message || (error ? errorText(error) : ''))}</p>${summary}
       ${result?.status === 'ready' ? `<section aria-label="수단별 경로 결과" class="commute-results-wrap">
-        <div class="commute-result-origin"><span class="commute-label">경로</span><strong>${esc(resultAddress)} ${icon('arrow-right')} ${esc(result.destinationLabel)}</strong><span class="ref-meta">${esc(resultBasis)}</span></div>
-        <div class="commute-results">${routeCard('transit', result.transit, demo)}${routeCard('driving', result.driving, demo)}</div>
+        <p class="route-endpoints-line commute-result-origin" aria-label="경로 요약"><span class="route-endpoint" title="${esc(resultAddress)}"><span class="sr-only">출발지 </span><span data-result-origin>${esc(resultAddress)}</span></span><span class="route-summary-arrow" aria-hidden="true">→</span><span class="route-endpoint" title="${esc(result.destinationLabel)}"><span class="sr-only">목적지 </span><span data-result-destination>${esc(result.destinationLabel)}</span></span></p>
+        <div class="commute-results">${routeCard('transit', result.transit)}${routeCard('driving', result.driving)}</div>
+        ${routeResultMeta(result, demo, resultBasis)}
       </section>` : ''}`;
   }
 

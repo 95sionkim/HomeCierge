@@ -179,13 +179,10 @@ export function createFundingPage({ root, render }) {
     }
     if (token === generation) render();
   }
+  function sameRooms(left, right) {
+    return Array.isArray(left) && left.length === right.length && left.every((room, idx) => room === right[idx]);
+  }
   async function enter(ctx) {
-    const previous = s.ctx;
-    if (previous && previous.guest === ctx.guest && previous.modelNo === ctx.modelNo &&
-        (ctx.guest ? previous.price === ctx.price : previous.analysisId === ctx.analysisId &&
-          previous.snapshotId === ctx.snapshotId && previous.ownerId === ctx.ownerId)) return;
-    reset();
-    const token = generation;
     const rooms = [
       ...new Set(
         [...(ctx.price?.confirmedRooms ?? []), ...(ctx.price?.heldRooms ?? [])]
@@ -193,6 +190,24 @@ export function createFundingPage({ root, render }) {
           .filter((r) => typeof r === 'string' && r.trim()),
       ),
     ];
+    const previous = s.ctx;
+    if (
+      previous &&
+      previous.guest === ctx.guest &&
+      previous.modelNo === ctx.modelNo &&
+      previous.houseType === ctx.houseType &&
+      previous.origin === ctx.origin &&
+      priceUnitNoun(previous.price) === priceUnitNoun(ctx.price) &&
+      sameRooms(s.rooms, rooms) &&
+      (ctx.guest
+        ? previous.price === ctx.price || previous.name === ctx.name
+        : previous.analysisId === ctx.analysisId &&
+          previous.snapshotId === ctx.snapshotId &&
+          previous.ownerId === ctx.ownerId)
+    )
+      return;
+    reset();
+    const token = generation;
     const slot = room => ({ room: ctx.modelNo ? room ?? '' : '', scenario: 'confirmedOnly' });
     s = {
       ctx, rooms, slots: { a: slot(rooms[0]), b: slot(rooms[1] ?? rooms[0]) },
@@ -222,27 +237,42 @@ export function createFundingPage({ root, render }) {
   function planView(slotName, unitNoun) {
     const { room, plan, error, scenario } = s.slots[slotName];
     const selectId = slotName === 'a' ? 'fund-room' : 'fund-room-b';
-    const label = s.comparing ? '자금표 ' + slotName.toUpperCase() + ' · ' + unitNoun : '납부 일정을 볼 ' + unitNoun;
+    const cardTitle = unitNoun === '가격 구간' ? '가격 구간 자금표' : '호실 자금표';
+    const label = s.comparing
+      ? `자금표 ${slotName.toUpperCase()} · ${unitNoun} 선택`
+      : `납부 일정을 볼 ${unitNoun}`;
+    const heading = s.comparing
+      ? `<span class="funding-slot-badge" aria-hidden="true">${slotName.toUpperCase()}</span>${cardTitle}`
+      : cardTitle;
     let panel;
     if (!room) panel = `<div class="planning-box plan-empty">${icon('circle-help')}<h2>${esc(unitNoun)} 확인이 필요합니다</h2><p>선택한 주택형의 공식 ${esc(unitNoun)} 근거가 들어오면 납부 일정을 볼 수 있습니다.</p></div>`;
     else if (error)
       panel = `<div class="planning-box plan-empty"><h2>자금표를 불러올 수 없습니다</h2><p>${esc(errorText(error))}</p><button class="action secondary" data-plan-reload="${slotName}">다시 조회</button></div>`;
     else if (!plan) panel = '<p class="planning-box plan-empty" role="status">납부 일정을 불러오는 중입니다.</p>';
     else panel = timeline(plan, scenario, slotName, room);
-    return `<section class="fund-main keypage-funding-card">${room ? `<div class="room-control"><label for="${selectId}">${esc(label)}</label>
-      <select id="${selectId}" data-fund-room="${slotName}">${s.rooms.map((r) => `<option${flag(room, r)}>${esc(r)}</option>`).join('')}</select></div>` : ''}${panel}</section>`;
+    return `<section class="fund-main keypage-funding-card"><header class="funding-card-head"><h2>${heading}</h2></header>${
+      room
+        ? `<label class="funding-select-label" for="${selectId}">${esc(label)}</label><div class="funding-select-wrap"><select id="${selectId}" data-fund-room="${slotName}">${s.rooms.map((r) => `<option${flag(room, r)}>${esc(r)}</option>`).join('')}</select>${icon('chevron-down')}</div>`
+        : ''
+    }${panel}</section>`;
   }
 
   function view() {
     if (!s.ctx) return '<p class="planning-box plan-empty" role="status">자금표를 준비하고 있습니다.</p>';
     const { ctx } = s;
     const unitNoun = priceUnitNoun(ctx.price);
+    const unitObject = unitNoun === '가격 구간' ? '가격 구간을' : '호실을';
+    const baseHelp = s.comparing
+      ? `두 ${unitObject} 각각 선택해 납부 금액을 비교하세요.`
+      : `${unitObject} 선택해 납부 금액과 일정을 확인하세요.`;
+    const help = ctx.guest || ctx.origin === 'synthetic' ? `${baseHelp} · 합성 자료` : baseHelp;
+    const sameNote = `두 자금표에 같은 ${unitObject} 선택했습니다. 다른 ${unitObject} 고르면 금액을 비교할 수 있습니다.`;
     return `<section class="section-header keypage-funding-heading"><div><h1>${unitNoun === '가격 구간' ? '가격 구간별 자금표' : '호실별 자금표'}</h1>
-      ${ctx.guest || ctx.origin === 'synthetic' ? '<p>합성 자료</p>' : ''}</div>
-      <div class="keypage-analysis-actions">${s.rooms.length > 1 ? `<button type="button" class="action secondary compact" data-fund-compare aria-pressed="${s.comparing}">${s.comparing ? '비교 닫기' : '비교하기'}</button>` : ''}
+      <p>${esc(help)}</p></div>
+      <div class="keypage-analysis-actions">${s.rooms.length > 1 ? `<button type="button" class="funding-compare-toggle" data-fund-compare aria-pressed="${s.comparing}"><span aria-hidden="true">${s.comparing ? '×' : '＋'}</span>${s.comparing ? '비교 닫기' : '비교하기'}</button>` : ''}
       <button type="button" class="action secondary compact" data-fund-jump aria-controls="fund-management" aria-expanded="${s.managing}">${icon('layers')}자금 관리</button></div></section>
       ${s.managing ? fundsPanel(s) : ''}
-      ${s.comparing && s.slots.a.room === s.slots.b.room ? '<p class="small muted">두 자금표에 같은 대상을 선택했습니다.</p>' : ''}
+      ${s.comparing && s.slots.a.room && s.slots.a.room === s.slots.b.room ? `<p class="funding-same-note">${esc(sameNote)}</p>` : ''}
       <div class="fund-layout keypage-fund-layout${s.comparing ? ' is-comparing' : ''}">${planView('a', unitNoun)}${s.comparing ? planView('b', unitNoun) : ''}</div>`;
   }
 
@@ -279,6 +309,7 @@ export function createFundingPage({ root, render }) {
       return;
     }
     if (b.hasAttribute('data-fund-compare')) {
+      if (s.rooms.length <= 1) return;
       s.comparing = !s.comparing;
       if (s.comparing && !s.slots.b.plan && !s.slots.b.token) void fetchPlan('b');
       else render();
