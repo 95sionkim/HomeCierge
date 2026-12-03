@@ -961,6 +961,8 @@ test('worker context enforces applyhome_notice_pdf llm_permission on supplyAreaM
 
   for (const [label, message] of [
     ['multi_keyword', '래미안 원펜타스 청약 공고 알려줘'],
+    ['attached_cheongyak', '래미안원펜타스청약'],
+    ['attached_multi_suffix', '원펜타스분양일정알려줘'],
     ['nfd_keyword', '원펜타스 청약 공고 알려줘'.normalize('NFD')],
     ['notice_number', '9900099999 알려줘'],
   ]) {

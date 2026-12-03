@@ -653,6 +653,25 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
             with self.subTest(case=entry['id']):
                 self.assertEqual(agent_tools.lookup_keyword_tokens(entry['input']), entry['expected'])
 
+        # 공통 합성 공고 표로 Python lookup_notices 이름 일치(붙여 쓴 질의 포함)를 검증한다.
+        shared_notices = [
+            {
+                'houseManageNo': item['id'], 'noticeNo': item['id'],
+                'edition': '2026-09-01' if idx == 2 else '2026-10-23',
+                'title': item['title'], 'kind': 'new_sale',
+                'regionCode': item['regionCode'], 'regionName': item['regionName'],
+                'addressRegion': item['addressRegion'],
+                'application': {'start': '2026-11-20', 'end': '2026-11-26'}, 'applicationSegments': None,
+                'models': [], 'reasonCodes': ['region_unverified'] if item['regionCode'] is None else [],
+            }
+            for idx, item in enumerate(fixture['matchNotices'])
+        ]
+        shared_ctx = make_synthetic_chat_context(notices=shared_notices)
+        for entry in fixture['matchCases']:
+            with self.subTest(match_case=entry['id']):
+                res = agent_tools.execute_chat_tool('lookup_notices', {'query': entry['query'], 'mode': 'name'}, shared_ctx)
+                self.assertEqual(sorted(n['houseManageNo'] for n in res['notices']), sorted(entry['expectedIds']))
+
         # 합성 자료: 공고명 없이 지역명·주소 지역에 걸리는 짧은 단어·불용어·지역 어중 일치를 차단한다.
         notices = make_synthetic_chat_context()['directoryIndex']['notices'] + [
             {
@@ -724,6 +743,41 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         short_out = agent_orchestrator.run_chat_turn('청약 중 공고 정리해줘', ctx_complete, short_stub)
         self.assertEqual(short_out['intent'], 'search_clarify')
         self.assertIsNone(short_out['lookupQuery'])
+
+        # 붙여 쓴 공고명 질의('래미안원펜타스청약', '원펜타스분양일정알려줘')는 대체 조회로 찾고,
+        # '자세히알려줘'·'청약공고알려줘'는 토큰 0개로 대체 조회를 실행하지 않는다.
+        attached_notices = notices + [{
+            'houseManageNo': '9900000557', 'noticeNo': '9900000557', 'edition': '2026-11-12',
+            'title': '합성 래미안 원펜타스', 'kind': 'new_sale', 'regionCode': None, 'regionName': None,
+            'application': {'start': '2026-11-28', 'end': '2026-11-30'}, 'applicationSegments': None,
+            'models': [], 'reasonCodes': ['region_unverified'],
+        }]
+        ctx_attached = make_synthetic_chat_context(
+            notices=attached_notices, profile_conditions={'sale_price_budget_max_won': '750000000'})
+        ctx_attached['recommendationRegions'] = rec_regions
+        for attached_msg, expected_query in (
+            ('래미안원펜타스청약', '래미안원펜타스'),
+            ('원펜타스분양일정알려줘', '원펜타스'),
+        ):
+            with self.subTest(attached_fallback=attached_msg):
+                stub = agent_llm.StubProvider(scripted=[{
+                    'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+                    'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': request,
+                }])
+                out = agent_orchestrator.run_chat_turn(attached_msg, ctx_attached, stub)
+                self.assertEqual(out['status'], 'answered', out['validation'])
+                self.assertEqual(out['intent'], 'lookup')
+                self.assertEqual(out['lookupQuery'], {'query': expected_query, 'mode': 'name'})
+                self.assertIsNone(out['recommendationConditions'])
+        for empty_attached in ('자세히알려줘', '청약공고알려줘'):
+            with self.subTest(empty_attached=empty_attached):
+                stub = agent_llm.StubProvider(scripted=[{
+                    'intent': 'recommendations', 'answer': '', 'citations': [], 'searchProposal': None,
+                    'profileProposal': None, 'lookupQuery': None, 'recommendationRequest': request,
+                }])
+                out = agent_orchestrator.run_chat_turn(empty_attached, ctx_attached, stub)
+                self.assertEqual(out['intent'], 'search_clarify')
+                self.assertIsNone(out['lookupQuery'])
 
         # 부분 수집(coverage=partial)에서 대체 조회가 공고를 찾으면 누락 가능성 단서를 붙인다.
         ctx_partial = make_synthetic_chat_context(

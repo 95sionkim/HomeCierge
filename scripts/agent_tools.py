@@ -1084,9 +1084,16 @@ LOOKUP_STOPWORDS = frozenset((
     '찾아', '찾아줘', '찾아주세요', '찾기', '검색', '검색해줘', '조회', '조회해줘', '알려줘', '알려주세요', '보여줘',
     '보여주세요', '정보', '관련', '최근', '이번', '현재', '신규', '새', '좀', '해줘', '주세요', '줘',
     '정리', '정리해줘', '확인', '알아봐줘', '언제', '언제야', '얼마', '얼마야', '어디', '어디야', '뭐야', '있어', '있나요', '목록', '리스트', '일정', '분양가', '가격', '입주',
+    '자세히', '상세히', '간단히', '간단하게', '쉽게', '빨리', '다시', '전부', '전체',
 ))
 _LOOKUP_REQUEST_ENDING = re.compile(r'(?:줘요?|주세요|줄래요?)$')
 _LOOKUP_PARTICLE = re.compile(r'(?:에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$')
+# 붙여 쓴 질의('래미안원펜타스청약'·'원펜타스분양일정알려줘')에서 끝의 요청·도메인 접미사를 반복 분리한다.
+# '단지'(2단지)·'정리'(송정리)·'아파트'는 지명·단지명 훼손을 막기 위해 접미사 목록에 넣지 않는다.
+_LOOKUP_ATTACHED_SUFFIX = re.compile(
+    r'(?:(?:찾아|검색해|조회해|알려|보여|정리해|확인해|알아봐)(?:줘요?|주세요|줄래요?)'
+    r'|입주자모집공고|모집공고|공고명|분양가|리스트|청약|공고|분양|일정|정보|가격|입주|목록|찾기|검색|조회|확인)$'
+)
 _LOOKUP_SPLIT = re.compile(r'[^0-9a-z가-힣]+')
 _MAX_LOOKUP_MODELS = 12
 
@@ -1094,13 +1101,25 @@ _MAX_LOOKUP_MODELS = 12
 def lookup_keyword_tokens(value):
     tokens = []
     for raw in _LOOKUP_SPLIT.split(unicodedata.normalize('NFC', value).lower()):
-        if not raw or raw in LOOKUP_STOPWORDS or _LOOKUP_REQUEST_ENDING.search(raw):
+        if not raw or raw in LOOKUP_STOPWORDS:
             continue
         stripped = _LOOKUP_PARTICLE.sub('', raw)
-        if stripped in LOOKUP_STOPWORDS or _LOOKUP_REQUEST_ENDING.search(stripped):
+        if stripped in LOOKUP_STOPWORDS:
             continue
         token = stripped if len(stripped) >= 2 else raw
-        if len(token) < 2:
+        dropped = False
+        for _ in range(32):
+            nxt = _LOOKUP_ATTACHED_SUFFIX.sub('', token)
+            if nxt == token:
+                break
+            if not nxt or nxt in LOOKUP_STOPWORDS:
+                dropped = True
+                break
+            if len(nxt) >= 2:
+                token = nxt
+                continue
+            break
+        if dropped or len(token) < 2 or token in LOOKUP_STOPWORDS or _LOOKUP_REQUEST_ENDING.search(token):
             continue
         if token not in tokens:
             tokens.append(token)

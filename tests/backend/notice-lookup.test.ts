@@ -270,11 +270,49 @@ test('evaluateNoticeLookup matches 매물명 keywords word by word against title
 test('lookupKeywordTokens matches the shared synthetic token table and avoids over-matching short or region-only words', () => {
   const fixture = JSON.parse(
     readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'),
-  ) as { dataOrigin: string; cases: { id: string; input: string; expected: string[] }[] };
+  ) as {
+    dataOrigin: string;
+    cases: { id: string; input: string; expected: string[] }[];
+    matchRegions: Record<string, string>;
+    matchNotices: { id: string; title: string; regionCode: string | null; regionName: string | null; addressRegion: string | null }[];
+    matchCases: { id: string; query: string; expectedIds: string[] }[];
+  };
   assert.equal(fixture.dataOrigin, 'synthetic');
   assert.ok(fixture.cases.length >= 30);
   for (const entry of fixture.cases) {
     assert.deepEqual(lookupKeywordTokens(entry.input), entry.expected, entry.id);
+  }
+
+  // 공통 합성 공고 표로 evaluateNoticeLookup의 이름 모드 일치(붙여 쓴 질의·지역+공고명·과다 일치 방지)를 검증한다.
+  const sharedIndex = syntheticIndex({
+    regionCodes: Object.keys(fixture.matchRegions).sort(),
+    regionNames: fixture.matchRegions,
+    coverage: {
+      status: 'complete',
+      sources: [
+        { source: 'applyhome_apt', status: 'complete' },
+        { source: 'applyhome_remainder', status: 'empty' },
+      ],
+    },
+    notices: fixture.matchNotices.map((item, idx) => ({
+      houseManageNo: item.id,
+      noticeNo: item.id,
+      edition: idx === 2 ? '2026-09-01' : '2026-10-23',
+      title: item.title,
+      kind: 'new_sale',
+      regionCode: item.regionCode,
+      ...(item.addressRegion ? { addressRegion: item.addressRegion } : {}),
+      application: { start: '2026-11-20', end: '2026-11-24' },
+      moveIn: null,
+      inventoryComplete: false,
+      models: [],
+      sourceIds: ['applyhome_apt'],
+      reasonCodes: item.regionCode === null ? ['region_unverified'] : [],
+    })),
+  });
+  for (const entry of fixture.matchCases) {
+    const res = evaluateNoticeLookup(sharedIndex, { raw: entry.query, normalized: entry.query, mode: 'name' }, asOf);
+    assert.deepEqual(res.notices.map(n => n.houseManageNo).sort(), [...entry.expectedIds].sort(), entry.id);
   }
 
   // 합성 자료: 지역명·주소 지역에 중·동·특별·성동구 등이 들어 있어도 공고명 없이 과다 일치하지 않아야 한다.
