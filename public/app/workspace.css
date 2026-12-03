@@ -53,7 +53,8 @@
   --soft: #f5f5fc;
   --font: Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
   --mono: 'Roboto Mono', ui-monospace, monospace;
-  --rail-width: 214px;
+  /* 사이드바 너비는 데스크톱 전 구간·모든 화면에서 같다. 접기는 analysis.css의 .rail-compact(68px), 모바일은 0. */
+  --rail-width: 240px;
   --topbar-h: 65px;
   color-scheme: light;
   font: 400 15px/1.55 var(--font);
@@ -1574,14 +1575,8 @@ dialog::backdrop {
   .columns {
     grid-template-columns: minmax(0, 1fr) 325px;
   }
-  :root {
-    --rail-width: 240px;
-  }
 }
 @media (max-width: 1220px) {
-  :root {
-    --rail-width: 180px;
-  }
   .rail {
     --rail-pad-x: 10px;
   }
@@ -1606,9 +1601,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 1050px) and (min-width: 761px) {
-  :root {
-    --rail-width: 156px;
-  }
   .wordmark {
     font-size: 22px;
   }

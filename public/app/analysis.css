@@ -6,7 +6,7 @@
 }
 .rail-toggle, .compact-brand { display: none; }
 @media (min-width: 761px) {
-  .analysis-shell { --rail-width: 240px; }
+  /* 펼친 너비는 workspace.css의 공통 --rail-width(240px)를 그대로 쓴다. */
   .analysis-shell.rail-compact { --rail-width: 68px; }
   /* 접기 버튼은 공통 머리 영역 오른쪽에 둔다. 로고와 '새 대화'의 세로 위치는 '내 분석' 등 다른 화면과 같다. */
   .analysis-shell .rail-toggle {
