@@ -21,18 +21,19 @@ else:
 
 
 MAX_AGENT_CONTEXT_BYTES = 4 * 1024 * 1024
-# 분석 근거를 확인한 뒤 웹 검색을 이어가는 턴까지 같은 작업자가 완료할 수 있도록 한다.
-AGENT_LEASE_SECONDS = 240
+# 공고문 원문 확인(재수집 40초 + 판독 90초)과 일반 호출·웹 검색·완료 저장까지 같은 임대에서 끝낸다(DB 상한 300초).
+AGENT_LEASE_SECONDS = 300
+LEASE_COMPLETE_MARGIN_SECONDS = 15
 
 
 # 대화 한 턴에서 공고문을 다시 받는 시간. 임대 시간 안에 원문 확인과 최종 답변을 함께 끝낸다.
-NOTICE_PDF_FETCH_LIMITS = {'requestTimeout': 20, 'deadline': 60}
+NOTICE_PDF_FETCH_LIMITS = {'requestTimeout': 15, 'deadline': 40}
 
 
-def fetch_official_notice_pdfs(pdf, *, fetch=None):
+def fetch_official_notice_pdfs(pdf, *, fetch=None, limits=None):
     """분석에 쓴 공고·회차의 청약홈 공식 첨부만 다시 받는다. 업로드 보완은 읽지 않고 판본 대조는 오케스트레이터가 한다."""
     acquired = acquire_notice_pdf(pdf['target'], pdf['url'], fetch=fetch if fetch is not None else make_live_fetch(),
-                                  limits=NOTICE_PDF_FETCH_LIMITS)
+                                  limits=NOTICE_PDF_FETCH_LIMITS if limits is None else limits)
     return [
         {'id': doc['id'], 'version': doc['version'], 'content': doc['content']}
         for doc in acquired['documents']
@@ -193,13 +194,14 @@ def process_chat_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SEC
 
 
 def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS, reply_id=None, chat_runner=None,
-                 notice_pdf_fetcher=None):
+                 notice_pdf_fetcher=fetch_official_notice_pdfs):
     """대기열에서 만료된 임대를 정리한 뒤 에이전트 응답 작업 한 건을 처리한다."""
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= 300:
         raise ValueError('임대 시간은 1~300초여야 합니다.')
     claim_args = {'p_lease_seconds': lease_seconds}
     if reply_id is not None:
         claim_args['p_reply_id'] = str(UUID(str(reply_id)))
+    started = time.monotonic()
     job = client.post('claim_agent_reply', claim_args)
     if job is None:
         if reply_id is None:
@@ -207,6 +209,8 @@ def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS,
         return {'status': 'idle'}
     lease, model = _lease_identity(job)
     claimed_id = lease['p_reply_id']
+    margin = min(LEASE_COMPLETE_MARGIN_SECONDS, max(1, lease_seconds // 5))
+    turn_deadline = started + max(1, lease_seconds - margin)
 
     try:
         try:
@@ -219,7 +223,21 @@ def process_once(client, provider_factory, *, lease_seconds=AGENT_LEASE_SECONDS,
             return {'status': 'failed', 'replyId': claimed_id, 'failureCode': 'invalid_context'}
 
         provider = provider_factory(context.get('model') or model)
-        result = run_turn(context['message'], context, provider, notice_pdf_fetcher=notice_pdf_fetcher)
+        active_fetcher = notice_pdf_fetcher
+        if notice_pdf_fetcher is fetch_official_notice_pdfs:
+            def bounded_fetcher(pdf_meta):
+                remaining = int(turn_deadline - time.monotonic() - 35)
+                if remaining < 5:
+                    return []
+                fetch_deadline = min(NOTICE_PDF_FETCH_LIMITS['deadline'], remaining)
+                fetch_limits = {
+                    'requestTimeout': min(NOTICE_PDF_FETCH_LIMITS['requestTimeout'], fetch_deadline),
+                    'deadline': fetch_deadline,
+                }
+                return fetch_official_notice_pdfs(pdf_meta, limits=fetch_limits)
+            active_fetcher = bounded_fetcher
+        result = run_turn(context['message'], context, provider, notice_pdf_fetcher=active_fetcher,
+                          deadline=turn_deadline)
         completed = client.post('complete_agent_reply', {
             **lease,
             'p_status': result['status'],
