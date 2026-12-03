@@ -1,5 +1,6 @@
 """LLM 공급자 인터페이스, OpenAI Responses API 어댑터, 단가 추정과 합성 대역."""
 import http.client
+import base64
 import json
 import os
 import stat
@@ -333,11 +334,36 @@ class LLMProvider:
     def __init__(self, model=DEFAULT_MODEL):
         self.model = validate_model(model)
 
-    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200):
+    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200,
+                 timeout_seconds=None):
         raise NotImplementedError
 
-    def search_public_web(self, query):
+    def search_public_web(self, query, *, timeout_seconds=None):
         raise LLMUnavailableError('공개 웹 검색을 지원하지 않는 공급자입니다.')
+
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
+                           timeout_seconds=None):
+        raise LLMUnavailableError('공고문 원문 확인을 지원하지 않는 공급자입니다.')
+
+
+# 공식 공고문 PDF 한 판본을 질문 하나로 다시 읽는 호출의 상한. 임대 시간 안에 재수집·원문 확인·최종 답변을 함께 끝낸다.
+PDF_READ_FILE_LIMIT_BYTES = 50_000_000
+PDF_READ_TIMEOUT_SECONDS = 90
+PDF_READ_OUTPUT_TOKENS = 2000
+
+
+def _pdf_read_input(pdf_documents, question):
+    if not pdf_documents or len(pdf_documents) > 3 or not all(isinstance(doc, bytes) and doc for doc in pdf_documents):
+        raise LLMBadResponseError('llm_pdf_invalid_input', '공고문 파일을 확인할 수 없습니다.')
+    if sum(len(doc) for doc in pdf_documents) >= PDF_READ_FILE_LIMIT_BYTES:
+        raise LLMBadResponseError('llm_pdf_too_large', '공고문 파일이 너무 큽니다.')
+    content = [
+        {'type': 'input_file', 'filename': f'notice-{index}.pdf',
+         'file_data': 'data:application/pdf;base64,' + base64.b64encode(doc).decode('ascii')}
+        for index, doc in enumerate(pdf_documents, 1)
+    ]
+    content.append({'type': 'input_text', 'text': '<QUESTION>\n' + question + '\n</QUESTION>'})
+    return [{'role': 'user', 'content': content}]
 
 
 def _public_web_instructions(today):
@@ -414,7 +440,8 @@ class OpenAIResponsesProvider(LLMProvider):
     def __repr__(self):
         return f'OpenAIResponsesProvider(model={self.model!r}, endpoint={self.endpoint!r})'
 
-    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200):
+    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200,
+                 timeout_seconds=None):
         payload = {
             'model': self.model,
             'instructions': instructions,
@@ -433,11 +460,11 @@ class OpenAIResponsesProvider(LLMProvider):
         if tools:
             payload['tools'] = tools
 
-        data, latency_ms, attempts = self._request_response(payload)
+        data, latency_ms, attempts = self._request_response(payload, timeout_seconds=timeout_seconds)
         return _parse_responses_payload(data, provider_name=self.name, model=self.model,
                                         latency_ms=latency_ms, attempts=attempts)
 
-    def search_public_web(self, query):
+    def search_public_web(self, query, *, timeout_seconds=None):
         query = _require_public_query(query)
         today = datetime.now(KOREA_TIMEZONE).date().isoformat()
         payload = {
@@ -456,7 +483,7 @@ class OpenAIResponsesProvider(LLMProvider):
             'max_output_tokens': 2000,
             'include': ['web_search_call.action.sources'],
         }
-        data, latency_ms, attempts = self._request_response(payload, web_search=True)
+        data, latency_ms, attempts = self._request_response(payload, web_search=True, timeout_seconds=timeout_seconds)
         try:
             passages, billable_searches = extract_web_result(data)
         except WebResponseFormatError:
@@ -466,7 +493,28 @@ class OpenAIResponsesProvider(LLMProvider):
         usage['webSearchCalls'] = billable_searches
         return {'passages': passages, 'usage': usage}
 
-    def _request_response(self, payload, *, web_search=False):
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
+                           timeout_seconds=None):
+        """공식 공고문 PDF를 base64 파일 입력으로 보내 원문 발췌만 받는다. 파일 업로드·공유 URL은 쓰지 않는다."""
+        pdf_timeout = float(PDF_READ_TIMEOUT_SECONDS)
+        if timeout_seconds is not None:
+            pdf_timeout = min(float(timeout_seconds), pdf_timeout)
+            if pdf_timeout <= 0:
+                raise LLMTimeoutError()
+        reader = OpenAIResponsesProvider(
+            model=self.model, api_key=self._api_key, endpoint=self.endpoint,
+            timeout_seconds=pdf_timeout, max_retries=0,
+            opener=self._opener, sleep=self._sleep, monotonic=self._monotonic,
+        )
+        return reader.generate(
+            instructions=instructions,
+            input_items=_pdf_read_input(pdf_documents, question),
+            response_schema=response_schema,
+            schema_name=schema_name,
+            max_output_tokens=PDF_READ_OUTPUT_TOKENS,
+        )
+
+    def _request_response(self, payload, *, web_search=False, timeout_seconds=None):
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8')
         headers = {
             'Authorization': 'Bearer ' + self._api_key,
@@ -475,13 +523,24 @@ class OpenAIResponsesProvider(LLMProvider):
         }
 
         started = self._monotonic()
-        web_deadline = started + self.web_timeout_seconds if web_search else None
+        if web_search:
+            limit = self.web_timeout_seconds if timeout_seconds is None else min(self.web_timeout_seconds, float(timeout_seconds))
+            if limit <= 0:
+                raise LLMTimeoutError()
+            call_deadline = started + limit
+        elif timeout_seconds is not None:
+            limit = min(self.timeout_seconds, float(timeout_seconds))
+            if limit <= 0:
+                raise LLMTimeoutError()
+            call_deadline = started + limit
+        else:
+            call_deadline = None
         max_retries = min(self.max_retries, 1) if web_search else self.max_retries
         for attempt in range(max_retries + 1):
             attempts = attempt + 1
             timeout = self.timeout_seconds
-            if web_deadline is not None:
-                timeout = web_deadline - self._monotonic()
+            if call_deadline is not None:
+                timeout = call_deadline - self._monotonic()
                 if timeout <= 0:
                     raise LLMTimeoutError()
             req = request.Request(self.endpoint, data=body, headers=headers, method='POST')
@@ -495,7 +554,7 @@ class OpenAIResponsesProvider(LLMProvider):
                 except (UnicodeDecodeError, ValueError):
                     raise LLMBadResponseError('llm_invalid_json', 'LLM 응답 JSON을 읽을 수 없습니다.') from None
                 finished = self._monotonic()
-                if web_deadline is not None and finished >= web_deadline:
+                if call_deadline is not None and finished >= call_deadline:
                     raise LLMTimeoutError()
                 return data, int((finished - started) * 1000), attempts
             except error.HTTPError as exc:
@@ -511,8 +570,10 @@ class OpenAIResponsesProvider(LLMProvider):
                     delay_limit = (self.web_timeout_seconds if web_search and isinstance(retry_after, str)
                                    and retry_after.strip().isdigit() else self.max_backoff_seconds)
                     delay = _retry_delay(resp_headers, attempt, self.base_backoff_seconds, delay_limit)
-                    if web_deadline is not None and self._monotonic() + delay >= web_deadline:
-                        raise LLMRateLimitError(http_status=status) from None
+                    if call_deadline is not None and self._monotonic() + delay >= call_deadline:
+                        if status == 429:
+                            raise LLMRateLimitError(http_status=status) from None
+                        raise LLMTimeoutError() from None
                     if delay > 0:
                         self._sleep(delay)
                     continue
@@ -972,18 +1033,20 @@ class StubProvider(LLMProvider):
     name = 'stub'
     synthetic = True
 
-    def __init__(self, *, model=DEFAULT_MODEL, scripted=None, web_scripted=None,
+    def __init__(self, *, model=DEFAULT_MODEL, scripted=None, web_scripted=None, pdf_scripted=None,
                  input_tokens=320, output_tokens=140, reasoning_tokens=0):
         super().__init__(model=model)
         self._scripted = list(scripted) if scripted is not None else None
         self._web_scripted = list(web_scripted) if web_scripted is not None else None
+        self._pdf_scripted = list(pdf_scripted) if pdf_scripted is not None else None
+        self.pdf_calls = []
         self._default_in = int(input_tokens)
         self._default_out = int(output_tokens)
         self._default_reason = int(reasoning_tokens)
         self.calls = []
         self.web_calls = []
 
-    def search_public_web(self, query):
+    def search_public_web(self, query, *, timeout_seconds=None):
         query = _require_public_query(query)
         self.web_calls.append(query)
         usage = build_usage_record(self.name, self.model, synthetic=True)
@@ -996,7 +1059,26 @@ class StubProvider(LLMProvider):
             raise entry
         return {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
 
-    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200):
+    def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
+                           timeout_seconds=None):
+        _pdf_read_input(pdf_documents, question)
+        call_entry = {'question': question, 'sizes': [len(doc) for doc in pdf_documents]}
+        if timeout_seconds is not None:
+            call_entry['timeoutSeconds'] = timeout_seconds
+        self.pdf_calls.append(call_entry)
+        usage = build_usage_record(self.name, self.model, input_tokens=self._default_in,
+                                   output_tokens=self._default_out, latency_ms=5, attempts=1, synthetic=True)
+        if self._pdf_scripted is None:
+            return {'parsed': {'found': False, 'passages': []}, 'usage': usage}
+        if not self._pdf_scripted:
+            raise LLMBadResponseError('stub_exhausted', 'StubProvider에 준비된 합성 공고문 응답이 없습니다.')
+        entry = self._pdf_scripted.pop(0)
+        if isinstance(entry, Exception):
+            raise entry
+        return {'parsed': entry, 'usage': usage}
+
+    def generate(self, *, instructions, input_items, response_schema, schema_name, tools=None, max_output_tokens=1200,
+                 timeout_seconds=None):
         self.calls.append({
             'model': self.model,
             'instructions': instructions,

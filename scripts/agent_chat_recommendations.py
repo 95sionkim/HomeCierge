@@ -193,14 +193,16 @@ def _region_mentions(text, names):
 def _latest_regions(texts, names, requested):
     for text in texts:
         values, mentioned = _region_mentions(text, names)
+        if mentioned and values is None:
+            return None, True, 'ambiguous'
         # 사용자 문장에 그대로 있는 후보라도 공식 사전에 없으면 추정하지 않는다.
         compact_input = re.sub(r'\s+', '', text)
         if any(re.sub(r'\s+', '', name) in compact_input
                and not _region_query_known(name, names) for name in (requested or [])):
-            return None, True
+            return None, True, 'unknown'
         if mentioned:
-            return values or None, True
-    return None, False
+            return values or None, True, ('resolved' if values else 'missing')
+    return None, False, 'missing'
 
 
 def _region_query_known(value, names):
@@ -377,26 +379,33 @@ def _recommendation_answer(codes, names, statuses):
     return f'{location}의 {status_text} 공고를 기준으로 확인합니다.'
 
 
-def resolve_chat_recommendation_request(request, message, context):
+def resolve_chat_recommendation_request(request, message, context, *, return_details=False):
     """모델 제안을 사용자 발화와 대조하고 명시값 → 대화 보충 → 승인 프로필 순으로 적용한다."""
+    def finish(rec, answer, errors, *, region_status='missing', missing_fields=()):
+        if return_details:
+            return rec, answer, errors, {'regionStatus': region_status, 'missingFields': list(missing_fields)}
+        return rec, answer, errors
+
     if not _valid_request(request):
-        return None, None, ['invalid_recommendation_request']
+        return finish(None, None, ['invalid_recommendation_request'], region_status='invalid')
     if _PRIVATE_JUDGMENT.search(message):
-        return None, None, ['forbidden_recommendation_scope']
+        return finish(None, None, ['forbidden_recommendation_scope'], region_status='invalid')
     by_code, names = _region_index(context.get('recommendationRegions'))
     if not by_code:
-        return None, '공식 지역 목록을 확인하지 못했습니다. 잠시 뒤 다시 요청해 주세요.', []
+        return finish(None, '공식 지역 목록을 확인하지 못했습니다. 잠시 뒤 다시 요청해 주세요.', [], region_status='catalog_unavailable')
     if CAPITAL_REGION_CODES <= by_code.keys():
         names['수도권'] = CAPITAL_REGION_CODES
     texts, previous = _recommendation_history(message, context)
     profile = context.get('sharedProfile') if isinstance(context.get('sharedProfile'), dict) else {}
     stored = profile.get('conditions') if isinstance(profile.get('conditions'), dict) else {}
 
-    codes, has_regions = _latest_regions(texts, names, request['regionQueries'])
+    codes, has_regions, region_status = _latest_regions(texts, names, request['regionQueries'])
     if not has_regions:
         saved_codes = previous.get('regionCodes', stored.get('region_codes'))
         if isinstance(saved_codes, list) and all(isinstance(code, str) and code in by_code for code in saved_codes):
             codes = set(saved_codes)
+            if codes:
+                region_status = 'resolved'
 
     saved_budget = previous.get('salePriceBudgetMaxWon', stored.get('sale_price_budget_max_won'))
     budget, has_budget = None, False
@@ -445,21 +454,29 @@ def resolve_chat_recommendation_request(request, message, context):
 
     statuses = _latest_statuses(texts, request, previous.get('applicationStatuses', APP_STATUSES))
     missing = []
+    missing_fields = []
     if not codes or len(codes) > 50:
+        if codes and len(codes) > 50:
+            region_status = 'too_many'
         missing.append('희망 지역을 시·도나 시·군·구, 읍·면·동 이름으로')
+        missing_fields.append('region')
     if budget is None:
         missing.append('옵션을 제외한 분양가 예산 상한을')
+        missing_fields.append('budget')
     if not valid_area:
         missing.append('희망 평형을 전용 ㎡형의 정수로')
+        missing_fields.append('area')
     if not statuses:
         missing.append('접수 중과 접수 예정 중 원하는 상태를')
+        missing_fields.append('status')
     if missing:
-        return None, '공고를 찾을 수 있도록 ' + ', '.join(missing) + ' 알려주세요.', []
+        return finish(None, '공고를 찾을 수 있도록 ' + ', '.join(missing) + ' 알려주세요.', [],
+                      region_status=region_status, missing_fields=missing_fields)
 
     ordered_codes = sorted(codes)
-    return {
+    return finish({
         'regionCodes': ordered_codes,
         'salePriceBudgetMaxWon': budget,
         'exclusiveArea': area,
         'applicationStatuses': statuses,
-    }, _recommendation_answer(ordered_codes, by_code, statuses), []
+    }, _recommendation_answer(ordered_codes, by_code, statuses), [], region_status='resolved')

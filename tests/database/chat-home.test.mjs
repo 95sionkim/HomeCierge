@@ -1,6 +1,7 @@
 // S-01 채팅 홈·채팅 화면·S-02 공고 찾기 RPC의 권한, 격리, 멱등성, 삭제 연동을 합성 자료로 검사한다.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { createBe03Db } from './helpers/be03-db.mjs';
 
@@ -342,6 +343,162 @@ test('post_chat_message never records a confirmed zero or unqualified count from
   const found = await rpc('post_chat_message', chat.chatId, randomUUID(), '합성 가람 아파트', 'lookup', '합성 가람 아파트', 'name');
   assert.match(found.assistantMessage.content, /1건을 찾았습니다/);
   assert.match(found.assistantMessage.content, /누락된 회차가 있을 수 있습니다/);
+});
+
+test('post_chat_message name lookup matches evaluateNoticeLookup parity table and preserves security attributes', async () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'),
+  );
+  assert.equal(fixture.dataOrigin, 'synthetic');
+
+  // 1) 공통 합성 공고 색인을 게시하고 post_chat_message 규칙 응답 건수를 evaluateNoticeLookup 기대값과 대조한다.
+  const observed = new Date();
+  const day = koreanDate.format(observed);
+  const start = koreanDate.format(new Date(observed.getTime() - 90 * 24 * 3600 * 1000));
+  const earlier = koreanDate.format(new Date(observed.getTime() - 60 * 24 * 3600 * 1000));
+  const sharedIdx = {
+    contractVersion: 'notice-search-index/v1',
+    dataOrigin: 'collected',
+    observedAt: observed.toISOString(),
+    publicationWindow: { start, end: day },
+    regionCodes: Object.keys(fixture.matchRegions).sort(),
+    coverage: {
+      status: 'complete',
+      sources: [
+        { source: 'applyhome_apt', status: 'complete' },
+        { source: 'applyhome_remainder', status: 'empty' },
+      ],
+    },
+    notices: [
+      ...fixture.matchNotices.map((item, idx) => ({
+        houseManageNo: item.id,
+        noticeNo: item.id,
+        edition: idx === 2 ? earlier : day,
+        title: item.title,
+        kind: 'new_sale',
+        regionCode: item.regionCode,
+        ...(item.addressRegion ? { addressRegion: item.addressRegion } : {}),
+        moveIn: null,
+        application: { start: day, end: day },
+        inventoryComplete: false,
+        models: [],
+        sourceIds: ['applyhome_apt'],
+        reasonCodes: item.regionCode === null ? ['region_unverified'] : [],
+      })),
+      {
+        houseManageNo: '9900000999',
+        noticeNo: '9900000999',
+        edition: day,
+        title: '합성 제외 유형 공고',
+        kind: 'unsupported',
+        regionCode: '11215',
+        moveIn: null,
+        application: { start: day, end: day },
+        inventoryComplete: false,
+        models: [],
+        sourceIds: ['applyhome_apt'],
+        reasonCodes: ['notice_kind_unsupported'],
+      },
+    ],
+  };
+
+  await as('service_role');
+  await rpc('publish_notice_directory', JSON.stringify(sharedIdx), JSON.stringify(fixture.matchRegions));
+
+  const userA = await createUser();
+  await as('authenticated', userA);
+  const chat = (await rpc('create_chat', randomUUID(), '합성 키워드 규칙 일치 채팅')).chat;
+
+  // classifyChatInput('합성 가람 청약 찾아줘')가 넘기는 query='합성 가람 청약' 포함
+  for (const [label, userMsg, query, expectedCount, expectSameTitle] of [
+    ['classified_garam_cheongyak', '합성 가람 청약 찾아줘', '합성 가람 청약', 1, false],
+    ['attached_cheongyak', '래미안원펜타스청약', '래미안원펜타스청약', 1, false],
+    ['attached_chajajwo', '래미안원펜타스찾아줘', '래미안원펜타스찾아줘', 1, false],
+    ['attached_multi_suffix', '원펜타스분양일정알려줘', '원펜타스분양일정알려줘', 1, false],
+    ['region_plus_title', '성동구 가람', '성동구 가람', 1, false],
+    ['same_title_with_region', '광진구 센트럴', '광진구 센트럴', 2, true],
+    ['address_region_plus_title', '중곡동 리버뷰', '중곡동 리버뷰', 1, false],
+    ['keep_2danji', '2단지', '2단지', 1, false],
+    ['keep_epyeonhan', 'e편한세상', 'e편한세상', 1, false],
+    ['zero_jasehi', '자세히알려줘', '자세히알려줘', 0, false],
+    ['zero_attached_stopwords', '청약공고알려줘', '청약공고알려줘', 0, false],
+    ['zero_region_only_junggu', '중구', '중구', 0, false],
+    ['zero_region_infix_donggu', '동구 가람', '동구 가람', 0, false],
+  ]) {
+    const res = await rpc('post_chat_message', chat.chatId, randomUUID(), userMsg, 'lookup', query, 'name');
+    if (expectedCount === 0) {
+      assert.match(res.assistantMessage.content, /찾지 못했습니다/, label);
+    } else if (expectSameTitle) {
+      assert.match(res.assistantMessage.content, new RegExp(`총 ${expectedCount}건을 찾았습니다`), label);
+      assert.match(res.assistantMessage.content, /합치지 않았습니다/, label);
+    } else {
+      assert.match(res.assistantMessage.content, new RegExp(`검색 결과 ${expectedCount}건을 찾았습니다`), label);
+    }
+  }
+
+  // 2) private.post_chat_message 보안 속성·서명·권한 유지와 private.chat_lookup_name_matches 권한 회수 확인
+  await db.exec('reset role');
+  const postFn = await one(`
+    select p.prosecdef, p.provolatile, p.proconfig,
+           has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+           has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+           has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+           has_function_privilege('service_role', p.oid, 'EXECUTE') as svc_exec
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'private' and p.proname = 'post_chat_message'
+      and pg_get_function_identity_arguments(p.oid) = 'p_chat_id uuid, p_request_key uuid, p_message text, p_action text, p_query text, p_mode text'
+  `);
+  assert.equal(postFn.prosecdef, true);
+  assert.equal(postFn.provolatile, 'v');
+  assert.ok(Array.isArray(postFn.proconfig) && postFn.proconfig.includes('search_path=""') && postFn.proconfig.includes('TimeZone=UTC'));
+  assert.equal(postFn.pub_exec, false);
+  assert.equal(postFn.anon_exec, false);
+  assert.equal(postFn.auth_exec, true);
+  assert.equal(postFn.svc_exec, false);
+
+  const helperFns = (await db.query(`
+    select pg_get_function_identity_arguments(p.oid) as args, p.provolatile, p.proconfig,
+           has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+           has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+           has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+           has_function_privilege('service_role', p.oid, 'EXECUTE') as svc_exec
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'private' and p.proname = 'chat_lookup_name_matches'
+  `)).rows;
+  assert.ok(helperFns.length >= 1, 'private.chat_lookup_name_matches 보조 함수가 존재해야 한다');
+  for (const fn of helperFns) {
+    assert.equal(fn.provolatile, 'i');
+    assert.ok(Array.isArray(fn.proconfig) && fn.proconfig.includes('search_path=""'));
+    assert.equal(fn.pub_exec, false);
+    assert.equal(fn.anon_exec, false);
+    assert.equal(fn.auth_exec, false);
+    assert.equal(fn.svc_exec, false);
+  }
+
+  // 3) 보조 함수 직접 일치 판정 대조 (공통 fixture 전체 matchCases)
+  for (const entry of fixture.matchCases) {
+    const matchedIds = [];
+    for (const notice of fixture.matchNotices) {
+      const row = await one(
+        'select private.chat_lookup_name_matches($1, $2, $3, $4) as hit',
+        [entry.query, notice.title, notice.regionName, notice.addressRegion],
+      );
+      if (row.hit) matchedIds.push(notice.id);
+    }
+    assert.deepEqual(matchedIds.sort(), [...entry.expectedIds].sort(), `helper:${entry.id}`);
+  }
+
+  // 4) 부분 수집(coverage=partial)에서 키워드 질의의 0건 보류·발견 단서가 유지된다.
+  await db.exec(`reset role;
+    update private.notice_directory_publication
+      set index_value = jsonb_set(index_value, '{coverage,status}', '"partial"');`);
+  await as('authenticated', userA);
+  const partialZero = await rpc('post_chat_message', chat.chatId, randomUUID(), '청약공고알려줘', 'lookup', '청약공고알려줘', 'name');
+  assert.match(partialZero.assistantMessage.content, /수집이 완전하지 않아/);
+  assert.doesNotMatch(partialZero.assistantMessage.content, /찾지 못했습니다/);
+  const partialHit = await rpc('post_chat_message', chat.chatId, randomUUID(), '래미안원펜타스청약', 'lookup', '래미안원펜타스청약', 'name');
+  assert.match(partialHit.assistantMessage.content, /1건을 찾았습니다/);
+  assert.match(partialHit.assistantMessage.content, /누락된 회차가 있을 수 있습니다/);
 });
 
 test('start_chat_notice_workspace attaches analyses to the chosen chat, prevents orphans, and integrates with deletion', async () => {

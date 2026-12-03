@@ -171,6 +171,75 @@ function compactSearchText(value: string): string {
   return value.normalize('NFC').replace(/\s+/gu, '').toLowerCase();
 }
 
+// 공고명 키워드 검색: 검색어 전체가 공고명에 없으면 단어별로 나눠 모든 단어가 공고명·지역명에 들어 있는 공고를 찾는다.
+// 요청 표현(청약·공고·찾아줘 등)은 단어에서 빼고, 단어 끝의 조사와 붙여 쓴 요청·도메인 접미사(2자 이상 남을 때만)를 떼어 낸다. 지역 판정에는 쓰지 않는다.
+const lookupStopwords = new Set([
+  '청약', '공고', '공고명', '분양', '아파트', '매물', '단지', '단지명', '회차', '모집', '입주자모집공고', '모집공고',
+  '찾아', '찾아줘', '찾아주세요', '찾기', '검색', '검색해줘', '조회', '조회해줘', '알려줘', '알려주세요', '보여줘',
+  '보여주세요', '정보', '관련', '최근', '이번', '현재', '신규', '새', '좀', '해줘', '주세요', '줘',
+  '정리', '정리해줘', '확인', '알아봐줘', '언제', '언제야', '얼마', '얼마야', '어디', '어디야', '뭐야', '있어', '있나요', '목록', '리스트', '일정', '분양가', '가격', '입주',
+  '자세히', '상세히', '간단히', '간단하게', '쉽게', '빨리', '다시', '전부', '전체',
+]);
+// '정리해줘'·'알려줘요'·'알아봐 줄래요'처럼 요청으로 끝나는 단어는 공고명 단어로 쓰지 않는다.
+const lookupRequestEnding = /(?:줘요?|주세요|줄래요?)$/u;
+const lookupParticlePattern = /(?:에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$/u;
+// 붙여 쓴 질의('래미안원펜타스청약'·'원펜타스분양일정알려줘')에서 끝의 요청·도메인 접미사를 반복 분리한다.
+// '단지'(2단지)·'정리'(송정리)·'아파트'는 지명·단지명 훼손을 막기 위해 접미사 목록에 넣지 않는다.
+const lookupAttachedSuffix = /(?:(?:찾아|검색해|조회해|알려|보여|정리해|확인해|알아봐)(?:줘요?|주세요|줄래요?)|입주자모집공고|모집공고|공고명|분양가|리스트|청약|공고|분양|일정|정보|가격|입주|목록|찾기|검색|조회|확인)$/u;
+
+export function lookupKeywordTokens(value: string): string[] {
+  const tokens: string[] = [];
+  for (const raw of value.normalize('NFC').toLowerCase().split(/[^0-9a-z가-힣]+/u)) {
+    if (!raw || lookupStopwords.has(raw)) continue;
+    const stripped = raw.replace(lookupParticlePattern, '');
+    if (lookupStopwords.has(stripped)) continue;
+    let token = Array.from(stripped).length >= 2 ? stripped : raw;
+    let dropped = false;
+    for (let i = 0; i < 32; i += 1) {
+      const next = token.replace(lookupAttachedSuffix, '');
+      if (next === token) break;
+      if (!next || lookupStopwords.has(next)) {
+        dropped = true;
+        break;
+      }
+      if (Array.from(next).length >= 2) {
+        token = next;
+        continue;
+      }
+      break;
+    }
+    if (dropped || Array.from(token).length < 2 || lookupStopwords.has(token) || lookupRequestEnding.test(token)) continue;
+    if (!tokens.includes(token)) tokens.push(token);
+  }
+  return tokens;
+}
+
+function regionWordSuffixes(value: string): string[] {
+  const words = value.normalize('NFC').toLowerCase().trim().split(/\s+/u).filter(Boolean);
+  const suffixes: string[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    suffixes.push(words.slice(i).join(''));
+  }
+  return suffixes;
+}
+
+function lookupNameMatcher(query: string): (title: string | null, regionTexts: (string | null)[]) => boolean {
+  const compactNeedle = compactSearchText(query);
+  const tokens = lookupKeywordTokens(query);
+  return (title, regionTexts) => {
+    if (!tokens.length || typeof title !== 'string') return false;
+    const compactTitle = compactSearchText(title);
+    if (!compactTitle) return false;
+    if (compactNeedle && compactTitle.includes(compactNeedle)) return true;
+    if (!tokens.some(token => compactTitle.includes(token))) return false;
+    const suffixes = regionTexts
+      .filter((text): text is string => typeof text === 'string' && text.trim().length > 0)
+      .flatMap(regionWordSuffixes);
+    return tokens.every(token =>
+      compactTitle.includes(token) || suffixes.some(suffix => suffix.startsWith(token)));
+  };
+}
+
 function normalizeTitleText(value: unknown, maxLength = 200): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -373,7 +442,7 @@ export function evaluateNoticeLookup(index: unknown, query: NoticeLookupQuery, a
   const { dataOrigin, observedAt, publicationWindow, publicationScope, regionCodes, coverage, notices } = readIndex(split.index, 'directory');
   const regions = { codes: regionCodes, names: readRegionNames(split.names, regionCodes) };
 
-  const compactNeedle = query.mode === 'name' ? compactSearchText(query.normalized) : '';
+  const nameMatches = query.mode === 'name' ? lookupNameMatcher(query.normalized) : null;
   let excludedUnsupported = 0;
   const matched: Notice[] = [];
   for (const notice of notices) {
@@ -386,8 +455,15 @@ export function evaluateNoticeLookup(index: unknown, query: NoticeLookupQuery, a
         ? notice.noticeNo === query.normalized || notice.houseManageNo === query.normalized
         : notice.noticeNo.includes(query.normalized) || notice.houseManageNo.includes(query.normalized);
       if (exact) matched.push(notice);
-    } else if (notice.title !== null && compactSearchText(notice.title).includes(compactNeedle)) {
-      matched.push(notice);
+    } else if (nameMatches) {
+      const regionVerified = notice.regionCode !== null && regions.codes.size > 0
+        && !notice.reasonCodes.includes('region_unverified');
+      if (nameMatches(notice.title, [
+        regionVerified ? regions.names.get(notice.regionCode!) ?? null : null,
+        regionVerified ? null : notice.addressRegion ?? null,
+      ])) {
+        matched.push(notice);
+      }
     }
   }
 

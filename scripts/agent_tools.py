@@ -4,6 +4,7 @@
 """
 import copy
 import re
+import unicodedata
 from datetime import date
 from decimal import Decimal
 
@@ -1076,18 +1077,112 @@ def _compute_application_status(notice, as_of):
     return 'open'
 
 
+# 공고명 키워드 검색: 검색어 전체가 공고명에 없으면 단어별로 나눠 모든 단어가 공고명·지역명에 있는 공고를 찾는다.
+# src/server/notice-lookup.ts의 lookupKeywordTokens와 같은 규칙이다. 지역 판정(추천·맞춤 검색)에는 쓰지 않는다.
+LOOKUP_STOPWORDS = frozenset((
+    '청약', '공고', '공고명', '분양', '아파트', '매물', '단지', '단지명', '회차', '모집', '입주자모집공고', '모집공고',
+    '찾아', '찾아줘', '찾아주세요', '찾기', '검색', '검색해줘', '조회', '조회해줘', '알려줘', '알려주세요', '보여줘',
+    '보여주세요', '정보', '관련', '최근', '이번', '현재', '신규', '새', '좀', '해줘', '주세요', '줘',
+    '정리', '정리해줘', '확인', '알아봐줘', '언제', '언제야', '얼마', '얼마야', '어디', '어디야', '뭐야', '있어', '있나요', '목록', '리스트', '일정', '분양가', '가격', '입주',
+    '자세히', '상세히', '간단히', '간단하게', '쉽게', '빨리', '다시', '전부', '전체',
+))
+_LOOKUP_REQUEST_ENDING = re.compile(r'(?:줘요?|주세요|줄래요?)$')
+_LOOKUP_PARTICLE = re.compile(r'(?:에서|으로|이랑|하고|을|를|이|가|은|는|의|에|로|와|과|도|만|랑)$')
+# 붙여 쓴 질의('래미안원펜타스청약'·'원펜타스분양일정알려줘')에서 끝의 요청·도메인 접미사를 반복 분리한다.
+# '단지'(2단지)·'정리'(송정리)·'아파트'는 지명·단지명 훼손을 막기 위해 접미사 목록에 넣지 않는다.
+_LOOKUP_ATTACHED_SUFFIX = re.compile(
+    r'(?:(?:찾아|검색해|조회해|알려|보여|정리해|확인해|알아봐)(?:줘요?|주세요|줄래요?)'
+    r'|입주자모집공고|모집공고|공고명|분양가|리스트|청약|공고|분양|일정|정보|가격|입주|목록|찾기|검색|조회|확인)$'
+)
+_LOOKUP_SPLIT = re.compile(r'[^0-9a-z가-힣]+')
+_MAX_LOOKUP_MODELS = 12
+
+
+def lookup_keyword_tokens(value):
+    tokens = []
+    for raw in _LOOKUP_SPLIT.split(unicodedata.normalize('NFC', value).lower()):
+        if not raw or raw in LOOKUP_STOPWORDS:
+            continue
+        stripped = _LOOKUP_PARTICLE.sub('', raw)
+        if stripped in LOOKUP_STOPWORDS:
+            continue
+        token = stripped if len(stripped) >= 2 else raw
+        dropped = False
+        for _ in range(32):
+            nxt = _LOOKUP_ATTACHED_SUFFIX.sub('', token)
+            if nxt == token:
+                break
+            if not nxt or nxt in LOOKUP_STOPWORDS:
+                dropped = True
+                break
+            if len(nxt) >= 2:
+                token = nxt
+                continue
+            break
+        if dropped or len(token) < 2 or token in LOOKUP_STOPWORDS or _LOOKUP_REQUEST_ENDING.search(token):
+            continue
+        if token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _compact(value):
+    return re.sub(r'\s+', '', unicodedata.normalize('NFC', value)).lower()
+
+
+def _region_word_suffixes(value):
+    words = [w for w in re.split(r'\s+', unicodedata.normalize('NFC', value).lower().strip()) if w]
+    return [''.join(words[i:]) for i in range(len(words))]
+
+
+def _lookup_name_matches(query, title, other_texts):
+    tokens = lookup_keyword_tokens(query)
+    if not tokens or not isinstance(title, str):
+        return False
+    compact_title = _compact(title)
+    if not compact_title:
+        return False
+    compact_needle = _compact(query)
+    if compact_needle and compact_needle in compact_title:
+        return True
+    if not any(token in compact_title for token in tokens):
+        return False
+    suffixes = []
+    for text in other_texts:
+        if isinstance(text, str) and text.strip():
+            suffixes.extend(_region_word_suffixes(text))
+    return all(token in compact_title or any(suffix.startswith(token) for suffix in suffixes) for token in tokens)
+
+
+def _project_lookup_models(models):
+    projected = []
+    for model in models if isinstance(models, list) else []:
+        if not isinstance(model, dict):
+            continue
+        item = {'modelNo': model.get('modelNo'), 'houseType': model.get('houseType')}
+        for key in ('supplyAreaM2', 'apiTopPriceWon'):
+            if isinstance(model.get(key), str):
+                item[key] = model[key]
+        projected.append(item)
+    return projected[:_MAX_LOOKUP_MODELS]
+
+
 CHAT_TOOL_SCHEMAS = [
     {
         'type': 'function',
         'name': 'lookup_notices',
-        'description': '권한이 허용된 게시 공고 목록에서 공고명 또는 공고번호로 회차를 구분해 찾습니다. 같은 이름의 다른 회차는 합치지 않습니다.',
+        'description': (
+            '권한이 허용된 게시 공고 목록에서 공고명·단지명 키워드(여러 단어 가능, 지역명과 함께 써도 됨) 또는 공고번호로 '
+            '회차를 구분해 찾고, 각 회차의 접수 일정·입주 예정월·주택형·공급면적·API 최고 분양가를 읽습니다. '
+            '같은 이름의 다른 회차는 합치지 않습니다.'
+        ),
         'strict': True,
         'parameters': {
             'type': 'object',
             'additionalProperties': False,
             'required': ['query', 'mode'],
             'properties': {
-                'query': {'type': 'string', 'description': '공고명 또는 1~10자리 공고번호/주택관리번호'},
+                'query': {'type': 'string', 'description': '공고명·단지명 키워드(예: 래미안 원펜타스) 또는 1~10자리 공고번호/주택관리번호'},
                 'mode': {'type': 'string', 'enum': ['auto', 'name', 'number']},
             },
         },
@@ -1187,7 +1282,8 @@ def get_chat_tool_schemas():
 def _tool_lookup_notices(arguments, context):
     raw_query = arguments.get('query')
     mode = arguments.get('mode', 'auto')
-    if not isinstance(raw_query, str) or not raw_query.strip() or len(raw_query.strip()) > 120:
+    if (not isinstance(raw_query, str) or not raw_query.strip()
+            or len(raw_query.strip()) > 120 or re.search(r'[\x00-\x1f\x7f]', raw_query)):
         return {'ok': False, 'error': 'invalid_lookup_query'}
     if mode not in ('auto', 'name', 'number'):
         return {'ok': False, 'error': 'invalid_lookup_mode'}
@@ -1197,7 +1293,7 @@ def _tool_lookup_notices(arguments, context):
     if not isinstance(directory, dict) or not isinstance(directory.get('notices'), list):
         return {'ok': False, 'error': 'directory_unavailable', 'llmSourcePolicy': policy}
 
-    trimmed = re.sub(r'\s+', ' ', raw_query.strip())
+    trimmed = re.sub(r'\s+', ' ', unicodedata.normalize('NFC', raw_query).strip())
     digits = re.sub(r'[\s-]+', '', trimmed)
     if mode == 'number' or (mode == 'auto' and re.fullmatch(r'[0-9]{4,10}', digits)):
         if not re.fullmatch(r'[0-9]{1,10}', digits):
@@ -1208,7 +1304,6 @@ def _tool_lookup_notices(arguments, context):
         resolved_mode = 'name'
         normalized = trimmed
 
-    compact_needle = re.sub(r'\s+', '', normalized).lower()
     matched = []
     for notice in directory['notices']:
         if not isinstance(notice, dict) or notice.get('kind') == 'unsupported':
@@ -1219,16 +1314,15 @@ def _tool_lookup_notices(arguments, context):
             hit = (n_no == normalized or hm_no == normalized) if len(normalized) == 10 else (normalized in n_no or normalized in hm_no)
             if hit:
                 matched.append(notice)
-        else:
-            title = notice.get('title')
-            if isinstance(title, str) and compact_needle in re.sub(r'\s+', '', title).lower():
-                matched.append(notice)
+        elif _lookup_name_matches(normalized, notice.get('title'),
+                                  (notice.get('regionName'), notice.get('addressRegion'))):
+            matched.append(notice)
 
     title_counts = {}
     for notice in matched:
         title = notice.get('title')
         if isinstance(title, str) and title.strip():
-            key = title.strip()
+            key = unicodedata.normalize('NFC', title).strip()
             title_counts[key] = title_counts.get(key, 0) + 1
     same_title_groups = sum(1 for count in title_counts.values() if count > 1)
 
@@ -1236,6 +1330,7 @@ def _tool_lookup_notices(arguments, context):
     projected = []
     for notice in matched:
         title = notice.get('title')
+        title_key = unicodedata.normalize('NFC', title).strip() if isinstance(title, str) and title.strip() else None
         projected.append({
             'houseManageNo': notice.get('houseManageNo'),
             'noticeNo': notice.get('noticeNo'),
@@ -1244,10 +1339,15 @@ def _tool_lookup_notices(arguments, context):
             'kind': notice.get('kind'),
             'regionCode': notice.get('regionCode'),
             'regionName': notice.get('regionName'),
+            'addressRegion': notice.get('addressRegion'),
             'application': notice.get('application'),
+            'applicationSegments': notice.get('applicationSegments'),
             'applicationStatus': _compute_application_status(notice, as_of),
+            'moveIn': notice.get('moveIn'),
             'modelCount': len(notice.get('models') or []),
-            'sameTitleCount': title_counts.get(title.strip(), 1) if isinstance(title, str) and title.strip() else 1,
+            'models': _project_lookup_models(notice.get('models')),
+            'reasonCodes': [code for code in notice.get('reasonCodes') or [] if isinstance(code, str)],
+            'sameTitleCount': title_counts.get(title_key, 1) if title_key else 1,
         })
 
     projected.sort(
