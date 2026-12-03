@@ -747,6 +747,75 @@ test('queue, lease, answer/reject/fail, lease expiration, and cross-account 404 
   assert.deepEqual(expiredRow, { status: 'expired', lease_token: null, failure_code: 'lease_expired' });
 });
 
+test('Q-66 web diagnostics: installed worker calls still save, new usage key stores only codes and integers privately', async () => {
+  const owner = await createOwner();
+  const { runId } = await finishSyntheticRun(owner);
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  // 운영 작업자(e2e1cab)가 PostgREST로 보내는 이름 붙은 인자 그대로 호출한다(합성 자료).
+  const completeNamed = (lease, usage, status = 'answered') => one(`select public.complete_agent_reply(
+      p_reply_id => $1, p_generation => $2, p_lease_token => $3, p_status => $4, p_intent => $5,
+      p_answer => $6, p_citations => $7, p_proposal => null, p_usage => $8, p_validation => $9,
+      p_prompt_version => 'agent-core-v5') as reply`,
+  [lease.replyId, lease.generation, lease.leaseToken, status, status === 'answered' ? 'help' : null,
+    status === 'answered' ? '합성 외부 검색 답변입니다.' : null, json([]), json(usage), json({ status: 'passed', reasons: [] })]);
+  const submitAndClaim = async message => {
+    await as('authenticated', owner.userId);
+    await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'help');
+    await as('service_role');
+    return rpc('claim_agent_reply', 60);
+  };
+  const storedDiagnostics = async replyId => {
+    await db.exec('reset role');
+    const row = await one('select web_diagnostics, latency_ms from private.analysis_agent_replies where id = $1', [replyId]);
+    await as('service_role');
+    return row;
+  };
+  const baseUsage = { inputTokens: 300, outputTokens: 90, latencyMs: 700, estimatedCostUsd: '0.00100000', pricingAsOf: '2026-11-12' };
+
+  // 1) 옛 형태: webDiagnostics 키가 없는 usage도 그대로 저장되고 진단 열은 null이다.
+  const legacy = await submitAndClaim('합성 질문 1');
+  assert.equal((await completeNamed(legacy, baseUsage)).reply.status, 'answered');
+  assert.deepEqual(await storedDiagnostics(legacy.replyId), { web_diagnostics: null, latency_ms: 700 });
+
+  // 2) 새 형태: 허용 키의 코드·정수만 남고 질문·URL 등 다른 키와 범위 밖 숫자는 버린다.
+  const fresh = await submitAndClaim('합성 질문 2');
+  const sent = {
+    code: 'partial_incomplete_subcalls', elapsedMs: 1250, completedSubcalls: 1, incompleteSubcalls: 1,
+    citedPassages: 2, httpStatus: 200, query: '합성 검색어', url: 'https://example.org/합성', citedPassagesExtra: 3,
+  };
+  assert.equal((await completeNamed(fresh, { ...baseUsage, webDiagnostics: sent })).reply.status, 'answered');
+  assert.deepEqual((await storedDiagnostics(fresh.replyId)).web_diagnostics, {
+    code: 'partial_incomplete_subcalls', elapsedMs: 1250, completedSubcalls: 1, incompleteSubcalls: 1,
+    citedPassages: 2, httpStatus: 200,
+  });
+
+  // 3) 거절 응답에도 남기고, 코드 형식이 틀리거나 숫자가 아니면 답변 저장은 막지 않고 진단만 버린다.
+  const rejected = await submitAndClaim('합성 질문 3');
+  await completeNamed(rejected, { ...baseUsage, webDiagnostics: { code: 'timeout', elapsedMs: 45000.5, httpStatus: 1000 } }, 'rejected');
+  assert.deepEqual((await storedDiagnostics(rejected.replyId)).web_diagnostics, { code: 'timeout' });
+  for (const [index, bad] of [{ code: 'https://example.org' }, { code: '합성 질문' }, { code: 'X' }, { elapsedMs: 5 }, 'ok', [1]].entries()) {
+    const job = await submitAndClaim(`합성 형식 오류 ${index}`);
+    assert.equal((await completeNamed(job, { ...baseUsage, webDiagnostics: bad })).reply.status, 'answered');
+    assert.equal((await storedDiagnostics(job.replyId)).web_diagnostics, null, JSON.stringify(bad));
+  }
+
+  // 4) 사용자 화면 응답에는 진단이 실리지 않고, 표와 정규화 함수는 사용자 역할에 열려 있지 않다.
+  await as('authenticated', owner.userId);
+  const history = JSON.stringify(await rpc('read_analysis_conversation', owner.analysisId, runId));
+  for (const leaked of ['webDiagnostics', 'web_diagnostics', 'partial_incomplete_subcalls', 'elapsedMs']) {
+    assert.equal(history.includes(leaked), false, leaked);
+  }
+  await db.exec('reset role');
+  for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
+    const priv = await one("select has_function_privilege($1, 'private.agent_web_diagnostics(jsonb)', 'EXECUTE') as allowed", [role]);
+    assert.equal(priv.allowed, false, role);
+    const col = await one("select has_column_privilege($1, 'private.analysis_agent_replies', 'web_diagnostics', 'SELECT') as allowed", [role]);
+    assert.equal(col.allowed, false, role);
+  }
+});
+
 test('external citations keep the legacy shape, accept public HTTPS references, and fail closed on bad data', async () => {
   const owner = await createOwner();
   const peer = await createOwner();
@@ -1264,4 +1333,249 @@ print(json.dumps(comp, ensure_ascii=False))
   await rpc('delete_personal_data', 'turn', randomUUID(), parentTurnId);
   await db.exec('reset role');
   assert.equal((await one('select count(*)::int as n from private.analysis_agent_replies where user_id = $1', [chainOwner.userId])).n, 0);
+});
+
+// Q-68: 화면은 agentReply가 있으면 AI 답변(작성 중·상태 안내 포함)만, null이면 규칙 기반 답변만 보인다.
+// 그래서 소유자 조회가 턴마다 대기열 상태 하나(또는 꺼짐일 때 null)만 내려주고, 꺼진 동안 만든 턴은 다시 켜도 대기열이 생기지 않아야 한다.
+test('Q-68 owner conversation returns one agentReply per turn for each status and null only for agent-off turns', async () => {
+  const owner = await createOwner();
+  const { runId } = await finishSyntheticRun(owner);
+  await db.exec('reset role');
+  await db.query("delete from private.analysis_agent_replies where status in ('queued', 'leased')");
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  const ids = {};
+  const submit = async (key, message, intent) => {
+    await as('authenticated', owner.userId);
+    const conv = await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, intent);
+    ids[key] = conv.turns.at(-1).id;
+  };
+  const claim = async (key) => {
+    await as('service_role');
+    const claimed = await rpc('claim_agent_reply', 60);
+    assert.equal(claimed.turnId, ids[key]);
+    return claimed;
+  };
+
+  await submit('answered', '왜 이 거래만 포함됐어?', 'inclusion');
+  const a = await claim('answered');
+  assert.equal((await rpc('complete_agent_reply', a.replyId, a.generation, a.leaseToken,
+    'answered', 'inclusion', '비교표에 포함된 주변 단지는 2곳입니다.',
+    json([{ kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' }]))).status, 'answered');
+
+  await submit('rejected', '보류 사유 알려줘', 'holds');
+  const r = await claim('rejected');
+  assert.equal((await rpc('complete_agent_reply', r.replyId, r.generation, r.leaseToken, 'rejected')).status, 'rejected');
+
+  await submit('failed', '비교 지역 알려줘', 'scope');
+  const f = await claim('failed');
+  await rpc('fail_agent_reply', f.replyId, f.generation, f.leaseToken, 'llm_timeout');
+
+  await submit('expired', '호실 가격 알려줘', 'price');
+  const e = await claim('expired');
+  await db.exec('reset role');
+  await db.query("update private.analysis_agent_replies set lease_expires_at = clock_timestamp() - interval '5 seconds' where id = $1", [e.replyId]);
+
+  await submit('leased', '계약 기간 알려줘', 'period');
+  await claim('leased');
+
+  await submit('queued', '무엇을 물어볼 수 있어?', 'help');
+
+  await as('service_role');
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await submit('off', '에이전트 꺼짐 질문', 'help');
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  await as('authenticated', owner.userId);
+  const view = await rpc('read_analysis_conversation', owner.analysisId, runId);
+  const byId = new Map(view.turns.map((t) => [t.id, t]));
+  assert.equal(view.turns.length, 7);
+  for (const status of ['queued', 'leased', 'answered', 'rejected', 'failed', 'expired']) {
+    const reply = byId.get(ids[status]).agentReply;
+    assert.equal(reply.status, status, status);
+    assert.equal(reply.answer === null, status !== 'answered', status);
+    assert.equal(reply.completedAt === null, status === 'queued' || status === 'leased', status);
+  }
+  assert.equal(byId.get(ids.off).agentReply, null);
+
+  await db.exec('reset role');
+  const rows = await db.query(
+    'select turn_id, count(*)::int as n from private.analysis_agent_replies where user_id = $1 group by turn_id',
+    [owner.userId],
+  );
+  assert.equal(rows.rows.length, 6);
+  assert.ok(rows.rows.every((row) => row.n === 1 && row.turn_id !== ids.off));
+  await as('service_role');
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await db.exec('reset role');
+});
+
+// Q-67: 분석 대화 자료 검색 RPC. 합성 수집본에 합성 공식 공고문 자료를 넣고 권한·임대·하위 호환을 검사한다.
+test('read_agent_reply_search_data returns leased analysis data filtered by LLM permission and keeps the context RPC unchanged', async () => {
+  const officialId = 'applyhome:9900000001:9900000042:1:1';
+  const officialVersion = 'sha256:' + 'd'.repeat(64);
+  const uploadId = 'upload:synthetic-search';
+  const uploadVersion = 'sha256:' + 'e'.repeat(64);
+  const evidence = page => [{ document: officialId, version: officialVersion, page }];
+  const room = (name, modelNo, sale, opt, page, extra = {}) => ({
+    room: name, modelNo, houseType: modelNo === '01' ? '084.0000A' : '059.0000B', status: 'confirmed',
+    salePrice: { status: 'confirmed', won: sale, evidence: evidence(page),
+      components: { items: [{ key: 'land', label: '대지비', won: '300000000' }] } },
+    requiredOptions: { status: 'confirmed', won: opt, evidence: evidence(page + 1) },
+    subtotal: { status: 'confirmed', won: String(Number(sale) + Number(opt)) },
+    unit: { buildings: [name.split(' ')[0]] }, ...extra,
+  });
+  const pdfCatalogPatch = {
+    documents: [
+      { id: officialId, version: officialVersion, source: 'official', status: 'accepted', originCheck: 'confirmed',
+        houseManageNo: '9900000001', noticeNo: '9900000042', edition: 'synthetic-edition-1', reasons: [] },
+      // 업로드 문서 목록 항목은 바인딩이 없으면 수집본 전체를 막으므로(아래 restricted 검사) 근거에서만 섞는다.
+    ],
+    complexInfo: {
+      status: 'confirmed', evidence: { document: officialId, version: officialVersion, page: 2 },
+      fields: [{ key: 'resale_restriction', label: '전매제한', value: '합성 3년 ' + '가'.repeat(320) + ' 끝' }],
+      schedule: [{ key: 'move_in', label: '입주예정', value: '2028년 12월' }],
+      inquiry: { label: '분양문의', value: '000-0000-0000' },
+    },
+    rooms: [
+      room('101동 101호', '01', '700000000', '10000000', 5),
+      room('205동 1203호', '02', '520000000', '8000000', 6),
+      // 업로드 근거만 있는 호실은 빠져야 한다.
+      { room: '업로드 301호', modelNo: '01', houseType: '084.0000A', status: 'confirmed',
+        salePrice: { status: 'confirmed', won: '999000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] },
+        requiredOptions: { status: 'confirmed', won: '1000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] },
+        subtotal: { status: 'confirmed', won: '1000000000' } },
+      // 분양가는 공식, 옵션은 업로드: 호실은 남되 금액 없이 보류로 표시한다.
+      room('102동 102호', '01', '711000000', '12000000', 5, {
+        requiredOptions: { status: 'confirmed', won: '12000000', evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] } }),
+    ],
+  };
+  const schedule = (roomName, modelNo, total) => ({
+    room: roomName, modelNo, houseType: '084.0000A', item: 'sale_price', status: 'confirmed', totalWon: total, reasons: [],
+    evidence: evidence(9),
+    installments: [{ stage: 'interim', won: String(Number(total) / 10), timing: { date: '2027-06-15', dateStatus: 'exact', trigger: 'calendar_date', evidence: [] } }],
+  });
+
+  async function searchDataFor(allowed, { patch = true, mutate = null, message = '205동 분양가와 거래 알려줘' } = {}) {
+    const owner = await createOwner();
+    const { runId, snapshotId } = await finishCollectedRun(owner, allowed);
+    await db.exec('reset role');
+    if (patch) {
+      await db.query(`update public.analysis_input_snapshots
+        set result_snapshot = jsonb_set(result_snapshot, '{catalog}', (result_snapshot->'catalog') || $2::jsonb)
+        where id = $1`, [snapshotId, json(pdfCatalogPatch)]);
+      await db.query(`insert into private.analysis_funding_schedule_snapshots(snapshot_id, schedules) values ($1, $2::jsonb)
+        on conflict (snapshot_id) do update set schedules = excluded.schedules`,
+      [snapshotId, json([schedule('205동 1203호', '02', '520000000'), { ...schedule('101동 101호', '01', '700000000'),
+        evidence: [{ document: uploadId, version: uploadVersion, page: 1 }] }])]);
+    }
+    await as('service_role');
+    await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+    await as('authenticated', owner.userId);
+    await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'price');
+    await as('service_role');
+    const job = await rpc('claim_agent_reply', 60);
+    if (mutate) await mutate(owner, job);
+    const context = await rpc('read_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+    const data = await rpc('read_agent_reply_search_data', job.replyId, job.generation, job.leaseToken);
+    await rpc('complete_agent_reply', job.replyId, job.generation, job.leaseToken, 'rejected',
+      null, null, json([]), null, json({}), json({ status: 'rejected', reasons: ['synthetic'] }), 'agent-core-v6');
+    return { context, data, owner, job, runId };
+  }
+
+  const all = [...collectedCaptureSources, ...supplementalSources];
+  const { context, data } = await searchDataFor(all);
+  assert.equal(data.status, 'ok');
+  // 공고 API 필드와 주택형(공급면적)은 공고 출처가 허용될 때 들어간다.
+  assert.equal(data.notice.source, 'applyhome_apt');
+  assert.equal(data.notice.fields.MVN_PREARNGE_YM, '202812');
+  assert.equal(data.housingTypes.source, 'applyhome_apt_model');
+  assert.deepEqual(data.housingTypes.items.map(item => [item.modelNo, item.supplyAreaM2, item.topAmountWon]),
+    [['01', '112.40', '750000000']]);
+  // 문맥 noticeDocument와 달리 다른 주택형 호실·전체 길이 값·모든 납부 일정을 찾을 수 있다.
+  const doc = data.noticeDocument;
+  assert.equal(doc.source, 'applyhome_notice_pdf');
+  assert.ok(doc.complexInfo.fields[0].value.endsWith(' 끝'));
+  assert.deepEqual(doc.rooms.map(item => [item.room, item.status, item.salePriceWon ?? null, item.page]),
+    [['101동 101호', 'confirmed', '700000000', 5], ['205동 1203호', 'confirmed', '520000000', 6],
+      ['102동 102호', 'held', null, 5]]);
+  assert.equal(doc.rooms[2].requiredOptionsWon, undefined);
+  assert.ok(!JSON.stringify(doc).includes('업로드 301호'));
+  assert.ok(!JSON.stringify(doc).includes('999000000'));
+  assert.deepEqual(doc.paymentSchedules.map(item => [item.room, item.totalWon, item.page]), [['205동 1203호', '520000000', 9]]);
+  assert.equal(doc.roomsTruncated, false);
+  // 수집 실거래 행 전체(비교 단지 밖 거래 포함)와 수집 묶음 상태
+  assert.ok(data.trades.rows.length >= 3);
+  assert.equal(data.trades.totalRows, data.trades.rows.length);
+  assert.ok(data.trades.rows.some(row => row.won === '515000000' && row.contractDate === '2026-10-20' && row.floor === '7'));
+  assert.ok(data.trades.collections.every(col => ['apt_trade', 'apt_rights'].includes(col.source)));
+  assert.ok(!JSON.stringify(data).includes('naver_news'));
+  assert.ok(!JSON.stringify(data).includes(uploadId));
+  // 기존 문맥 함수는 그대로다(운영 작업자 하위 호환): 새 키를 붙이지 않는다.
+  assert.equal(Object.hasOwn(context, 'trades'), false);
+  assert.equal(Object.hasOwn(context, 'searchData'), false);
+  assert.ok(context.comparison && context.llmSourcePolicy);
+
+  // 공고문 출처가 LLM 미허용이면 공고문 자료가 빠지고, 실거래 출처 미허용이면 거래 행이 빠진다.
+  const noPdf = (await searchDataFor(all.filter(source => source !== 'applyhome_notice_pdf'))).data;
+  assert.equal(noPdf.status, 'ok');
+  assert.equal(Object.hasOwn(noPdf, 'noticeDocument'), false);
+  const noTrades = (await searchDataFor(['applyhome_apt', 'applyhome_apt_model'])).data;
+  assert.equal(Object.hasOwn(noTrades, 'trades'), false);
+  assert.equal(Object.hasOwn(noTrades, 'noticeDocument'), false);
+  assert.ok(noTrades.notice);
+
+  // 표시 권한이 철회된 출처가 있는 수집본은 아무 자료도 돌려주지 않는다.
+  const restricted = (await searchDataFor(all, { mutate: async () => {
+    await db.exec('reset role');
+    await db.exec("update public.source_registry set display_permission = 'denied' where id = 'apt_trade'");
+    await as('service_role');
+  } })).data;
+  assert.deepEqual(restricted, { status: 'restricted' });
+  // 활성 바인딩이 없는 업로드 문서가 수집본 문서 목록에 있으면 아무 자료도 돌려주지 않는다.
+  const unboundUpload = (await searchDataFor(all, { mutate: async (owner) => {
+    await db.exec('reset role');
+    await db.query(`update public.analysis_input_snapshots set result_snapshot = jsonb_insert(result_snapshot,
+      '{catalog,documents,0}', $2::jsonb) where analysis_id = $1`, [owner.analysisId, json({
+      id: uploadId, version: uploadVersion, source: 'upload', status: 'accepted', originCheck: 'confirmed',
+      houseManageNo: '9900000001', noticeNo: '9900000042', edition: 'synthetic-edition-1', reasons: [] })]);
+    await db.query('delete from private.snapshot_document_sources where snapshot_id in (select id from public.analysis_input_snapshots where analysis_id = $1)', [owner.analysisId]);
+    await as('service_role');
+  } })).data;
+  assert.deepEqual(unboundUpload, { status: 'restricted' });
+
+  // 임대 토큰이 다르거나 만료되면 읽을 수 없고, 사용자·익명 역할은 실행 권한이 없다.
+  const stale = await searchDataFor(all, { patch: false, mutate: async (_owner, job) => {
+    await assert.rejects(rpc('read_agent_reply_search_data', job.replyId, job.generation, randomUUID()), staleLease);
+    await assert.rejects(rpc('read_agent_reply_search_data', randomUUID(), job.generation, job.leaseToken), replyNotFound);
+  } });
+  assert.equal(stale.data.status, 'ok');
+  for (const role of ['anon', 'authenticated']) {
+    await as(role, role === 'authenticated' ? stale.owner.userId : '');
+    await assert.rejects(rpc('read_agent_reply_search_data', stale.job.replyId, stale.job.generation, stale.job.leaseToken), forbidden);
+  }
+  await db.exec('reset role');
+  const meta = await one(`select p.provolatile, p.prosecdef, p.proconfig,
+    has_function_privilege('public', p.oid, 'EXECUTE') as pub,
+    has_function_privilege('service_role', p.oid, 'EXECUTE') as svc
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'read_agent_reply_search_data'`);
+  assert.equal(meta.provolatile, 'v');
+  assert.equal(meta.prosecdef, true);
+  assert.ok(meta.proconfig?.includes('search_path=""'));
+  assert.deepEqual({ pub: meta.pub, svc: meta.svc }, { pub: false, svc: true });
+
+  // 합성 분석 실행은 수집 자료가 없으므로 unavailable이다(문맥만 검색).
+  const synthOwner = await createOwner();
+  const synth = await finishSyntheticRun(synthOwner);
+  await as('authenticated', synthOwner.userId);
+  await rpc('submit_analysis_chat_turn', synthOwner.analysisId, synth.runId, randomUUID(), '거래 알려줘', 'help');
+  await as('service_role');
+  const synthJob = await rpc('claim_agent_reply', 60);
+  assert.deepEqual(await rpc('read_agent_reply_search_data', synthJob.replyId, synthJob.generation, synthJob.leaseToken),
+    { status: 'unavailable' });
+  await rpc('configure_agent_settings', false, 'gpt-6.2-sol');
+  await db.exec('reset role');
 });

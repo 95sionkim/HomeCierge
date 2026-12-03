@@ -1084,6 +1084,173 @@ class AgentDataAccessTests(unittest.TestCase):
         self.assertTrue(body['input'][0]['content'][0]['file_data'].startswith('data:application/pdf;base64,'))
         self.assertEqual(pdf_out['parsed']['passages'][0]['page'], 12)
 
+    def test_compound_korean_currency_and_representative_sale_price_grounding(self):
+        # 합성 자료: 1원 단위 끝수가 있는 단일 확인 호실 분양가·소계와 비교 단지 매매 중위가
+        context = self.collected_context()
+        comp = context['comparison']
+        comp['noticePrice'] = {
+            'status': 'confirmed',
+            'basis': 'sale_price_plus_required_options',
+            'scope': 'confirmed_rooms',
+            'room': None,
+            'won': None,
+            'minWon': '626540850',
+            'maxWon': '626540850',
+            'confirmedRooms': [{
+                'room': '102동 305호',
+                'salePriceWon': '612340850',
+                'requiredOptionsWon': '14200000',
+                'subtotalWon': '626540850',
+                'unit': {'buildings': ['102동'], 'kind': 'room'},
+                'evidence': {'salePrice': [{'page': 5}], 'requiredOptions': [{'page': 5}]},
+            }],
+            'heldRooms': [],
+            'reasons': [],
+        }
+        comp['comparables'] = [
+            {
+                'complexId': 'synth-near-1', 'name': '합성 동부단지', 'localityCode': '9999900100',
+                'areaClass': 59, 'rank': 1, 'distance': {'kind': 'straight_line', 'meters': 210},
+                'tradeStats': {
+                    'sale': {
+                        'count': 5, 'smallSample': False, 'status': 'confirmed',
+                        'minWon': '640000000', 'medianWon': '670000000', 'maxWon': '720000000',
+                        'observations': [
+                            {'contractDate': '2026-10-15', 'won': '670000000', 'exclusiveAreaM2': '59.84',
+                             'floor': '7', 'buildYear': '2005', 'source': 'apt_trade'},
+                        ],
+                    },
+                },
+            },
+            {
+                'complexId': 'synth-near-2', 'name': '합성 서부단지', 'localityCode': '9999900100',
+                'areaClass': 59, 'rank': 2, 'distance': {'kind': 'straight_line', 'meters': 410},
+                'tradeStats': {
+                    'sale': {
+                        'count': 9, 'smallSample': False, 'status': 'confirmed',
+                        'minWon': '580000000', 'medianWon': '655000000', 'maxWon': '700000000',
+                        'observations': [
+                            {'contractDate': '2026-10-18', 'won': '655000000', 'exclusiveAreaM2': '59.91',
+                             'floor': '11', 'buildYear': '2008', 'source': 'apt_trade'},
+                        ],
+                    },
+                },
+            },
+        ]
+        # 1) 억+만+원 및 만+원 복합 한글 금액, 대표 분양가·소계 차액과 비율, 원 생략 범위 표현 통과
+        good_answer = (
+            '102동(102동 305호)의 공고 소계는 6억 2,654만 850원이며 '
+            '분양가 6억 1,234만 850원과 필수 옵션 1,420만 원의 합계입니다(공고문 5쪽).\n'
+            '- 합성 동부단지 매매 중위가 6억 7,000만 원(5건) 대비: '
+            '소계는 4,345만 9,150원(약 6.5%) 낮고, 분양가는 5,765만 9,150원(약 5,766만 원, 약 8.6%, 약 9%) 낮습니다.\n'
+            '- 합성 서부단지 매매 중위가 6억 5,500만(9건) 대비: '
+            '소계는 2,845만 9,150원 낮고, 분양가는 4,265만 9,150원 낮습니다.\n'
+            '- 비교 중위가 범위는 6억 5,500만~6억 7,000만 원이며 소계 차액은 약 2,846만~4,346만 원입니다.'
+        )
+        ok, _ = self.answer(good_answer, context)
+        self.assertEqual(ok['status'], 'answered', ok['validation'])
+
+        # 2) 끝수 위조·근거 밖 복합 금액·3% 초과 반올림·근거 밖 비율은 거절
+        for bad_text, expected_reason in (
+            ('공고 소계는 6억 2,654만 999원입니다.', 'ungrounded_amount'),
+            ('합성 동부단지와의 차액은 4,345만 9,999원입니다.', 'ungrounded_amount'),
+            # '원'을 생략한 억·만 표기도 금액으로 대조한다(6억 6,000만은 중위가 6억 5,500만 원의 3% 이내 반올림이라 허용).
+            ('비교 단지 중위가는 6억 2,000만입니다.', 'ungrounded_amount'),
+            ('비교 단지 중위가는 7억 3,000만이고 거래는 5건입니다.', 'ungrounded_amount'),
+            ('분양가 차액은 약 6,000만 원입니다.', 'ungrounded_amount'),
+            # 대표 분양가 차액은 원·만 원 단위만 허용한다(10만 원 이상 큰 자리 반올림과 분양가 대비 비율은 만들지 않는다).
+            ('분양가 차액은 약 5,800만 원입니다.', 'ungrounded_amount'),
+            ('분양가 대비 약 9.4% 낮습니다.', 'ungrounded_percent'),
+            ('분양가 차이는 약 11.5%입니다.', 'ungrounded_percent'),
+            # 비교 단지 최저 실거래와 대표 분양가의 차액(2,765만 9,150원)은 만들지 않는다.
+            ('분양가는 최저 실거래보다 2,765만 9,150원 낮습니다.', 'ungrounded_amount'),
+        ):
+            with self.subTest(bad_text=bad_text):
+                bad, _ = self.answer(bad_text, context)
+                self.assertEqual(bad['status'], 'rejected')
+                self.assertIn(expected_reason, bad['validation']['reasons'])
+
+        # 3) 복수 호실 문맥에서는 최소·최대 대표 분양가 차액(원/만 원)·소수 첫째 자리 비율만 허용하고 중간 호실은 거절
+        dense = self.dense_collected_context()
+        rooms = dense['comparison']['noticePrice']['confirmedRooms']
+        min_sale = min(int(r['salePriceWon']) for r in rooms)
+        mid_sale = sorted(int(r['salePriceWon']) for r in rooms)[20]
+        med0 = int(dense['comparison']['comparables'][0]['tradeStats']['sale']['medianWon'])
+        min_diff = abs(min_sale - med0)
+        min_pct = round(min_diff / med0 * 100, 1)
+        mid_diff = abs(mid_sale - med0)
+        ok_dense, _ = self.answer(
+            f'최소 분양가와 합성 단지 1 매매 중위가 차이는 {min_diff:,}원(약 {min_pct}%)입니다.',
+            dense,
+        )
+        self.assertEqual(ok_dense['status'], 'answered', ok_dense['validation'])
+        if Decimal(mid_diff).normalize() not in agent_orchestrator._collect_grounding_sets(dense, None)['amountsWon']:
+            bad_mid, _ = self.answer(f'중간 호실 분양가 차이는 {mid_diff:,}원입니다.', dense)
+            self.assertEqual(bad_mid['status'], 'rejected')
+            self.assertIn('ungrounded_amount', bad_mid['validation']['reasons'])
+
+        # 4) 공고문 발췌 텍스트의 복합 한글 금액(6억 1,234만 850원)은 단일 금액으로 추출되고 끝수·단독 숫자가 새지 않는다.
+        extracted = agent_orchestrator._text_values('분양가 6억 1,234만 850원, 차액 4,345만 9,150원')
+        self.assertIn(Decimal('612340850'), extracted['amounts'])
+        self.assertIn(Decimal('43459150'), extracted['amounts'])
+        self.assertNotIn(Decimal('850'), extracted['amounts'])
+        self.assertNotIn(Decimal('9150'), extracted['amounts'])
+        self.assertEqual(extracted['numbers'], set())
+
+        # 5) 경계: 다른 단위·금액 아닌 말·'원' 없는 억·만 뒤 건수는 금액으로 합치지 않는다.
+        scan = agent_orchestrator._text_values(
+            '3만 세대, 만약 2억이면, 6억 5,500만 9건, 1억 2천만 원, 8억원, 2026년 10월 15일')
+        self.assertEqual(scan['amounts'], {Decimal('200000000'), Decimal('655000000'), Decimal('120000000'),
+                                           Decimal('800000000')})
+        self.assertIn(Decimal('3'), scan['numbers'])
+        self.assertIn(Decimal('9'), scan['numbers'])
+        self.assertIn('2026-10-15', scan['dates'])
+        grounded = agent_orchestrator._collect_grounding_sets(context, None)
+        checked, ungrounded = agent_orchestrator._check_answer_grounding(
+            '합성 서부단지 매매 중위가 6억 5,500만 9건입니다.', grounded)
+        self.assertEqual(ungrounded, [])
+        self.assertIn(('trade_count', '9건'), checked)
+        _, ungrounded = agent_orchestrator._check_answer_grounding('합성 서부단지 중위가 6억 5,500만 7건입니다.', grounded)
+        self.assertEqual(ungrounded, [('trade_count', '7건')])
+
+    def test_markdown_prompt_and_pre_validation_emphasis_stripping(self):
+        # 1) 프롬프트 버전 갱신 및 마크다운 금지·규칙 5 갱신 확인
+        self.assertEqual(agent_prompts.PROMPT_VERSION, 'agent-core-v6')
+        self.assertIn('마크다운', agent_prompts.SYSTEM_PROMPT)
+        self.assertIn('salePriceWon', agent_prompts.SYSTEM_PROMPT)
+
+        # 2) 공용 강조 제거 함수는 강조 기호만 안전하게 벗기고 숫자·식별자·비대칭 기호는 유지한다.
+        strip_md = agent_orchestrator.strip_markdown_emphasis
+        self.assertEqual(strip_md('**7억 1,000만 원**과 __101동 101호__입니다.'), '7억 1,000만 원과 101동 101호입니다.')
+        self.assertEqual(strip_md('sale__price__won / 2**3 / a ** b ** c / ****'),
+                         'sale__price__won / 2**3 / a ** b ** c / ****')
+
+        # 3) 정상 답변에 남은 ** / __ 는 저장 전 제거되고 반환 텍스트에는 남지 않는다.
+        context = self.collected_context()
+        ok, _ = self.answer(
+            '**101동 101호**의 공고 소계는 **7억 1,000만 원**이고 __합성 비교 A__ 매매 중위가는 **5억 1,500만 원**입니다.',
+            context,
+        )
+        self.assertEqual(ok['status'], 'answered', ok['validation'])
+        self.assertEqual(ok['promptVersion'], 'agent-core-v6')
+        self.assertNotIn('**', ok['answer'])
+        self.assertNotIn('__', ok['answer'])
+        self.assertIn('7억 1,000만 원', ok['answer'])
+        self.assertIn('101동 101호', ok['answer'])
+
+        # 4) 강조 제거는 검증보다 먼저 실행되어 금지 표현이나 근거 대조를 우회할 수 없다.
+        for bad_md, expected_reason in (
+            ('이 호실은 **강력** **추천**합니다.', 'forbidden_purchase_recommendation'),
+            ('공고 소계는 7**9**0,000,000원입니다.', 'ungrounded_amount'),
+            ('매매가는 **5억 5,000만 원**입니다.', 'ungrounded_amount'),
+            ('****', 'invalid_answer_text'),
+        ):
+            with self.subTest(bad_md=bad_md):
+                res, _ = self.answer(bad_md, context)
+                self.assertEqual(res['status'], 'rejected')
+                self.assertIsNone(res['answer'])
+                self.assertIn(expected_reason, res['validation']['reasons'])
+
 
 class AgentCliAndWorkerTests(unittest.TestCase):
     def test_cli_stub_outputs_structured_json_and_openai_without_key_fails(self):
@@ -1143,20 +1310,37 @@ class AgentCliAndWorkerTests(unittest.TestCase):
 
         # 2) answered
         client = mock.Mock()
-        client.post.side_effect = [job, ctx, {'replyId': reply_id, 'status': 'answered'}]
+        client.post.side_effect = [job, ctx, {'status': 'unavailable'}, {'replyId': reply_id, 'status': 'answered'}]
         out = agent_worker.process_once(client, lambda m: agent_llm.StubProvider(model=m))
         self.assertEqual(out, {'status': 'answered', 'replyId': reply_id})
         self.assertEqual([c.args[0] for c in client.post.call_args_list],
-                         ['claim_agent_reply', 'read_agent_reply_context', 'complete_agent_reply'])
+                         ['claim_agent_reply', 'read_agent_reply_context', 'read_agent_reply_search_data',
+                          'complete_agent_reply'])
+        # 분석 자료 검색은 같은 임대 토큰으로만 읽는다(Q-67).
+        self.assertEqual(client.post.call_args_list[2].args[1], client.post.call_args_list[1].args[1])
+        self.assertEqual(client.post.call_args_list[2].kwargs['limit'], agent_worker.MAX_AGENT_SEARCH_DATA_BYTES)
+
+        # 2-1) 마이그레이션 전 DB(함수 없음)·응답 초과는 문맥만 검색하고 답변을 계속한다.
+        for error in (WorkerRpcError(404, None), agent_worker.WorkerRpcResponseTooLarge()):
+            old_db = mock.Mock()
+            old_db.post.side_effect = [job, ctx, error, {'replyId': reply_id, 'status': 'answered'}]
+            self.assertEqual(agent_worker.process_once(old_db, lambda m: agent_llm.StubProvider(model=m)),
+                             {'status': 'answered', 'replyId': reply_id})
+
+        # 2-2) 검색 읽기 중 임대를 잃으면 답변을 저장하지 않는다.
+        lost_search = mock.Mock()
+        lost_search.post.side_effect = [job, ctx, WorkerRpcError(409, 'PT409')]
+        self.assertEqual(agent_worker.process_once(lost_search, lambda m: agent_llm.StubProvider(model=m)),
+                         {'status': 'lease_lost', 'replyId': reply_id})
 
         # 3) LLM failure -> fail_agent_reply
         fail_client = mock.Mock()
-        fail_client.post.side_effect = [job, ctx, {'replyId': reply_id, 'status': 'failed'}]
+        fail_client.post.side_effect = [job, ctx, {'status': 'unavailable'}, {'replyId': reply_id, 'status': 'failed'}]
         bad_provider = agent_llm.StubProvider(scripted=[agent_llm.LLMRateLimitError()])
         out_fail = agent_worker.process_once(fail_client, lambda _m: bad_provider)
         self.assertEqual(out_fail, {'status': 'failed', 'replyId': reply_id, 'failureCode': 'llm_rate_limited'})
-        self.assertEqual(fail_client.post.call_args_list[2].args[0], 'fail_agent_reply')
-        self.assertEqual(fail_client.post.call_args_list[2].args[1]['p_failure_code'], 'llm_rate_limited')
+        self.assertEqual(fail_client.post.call_args_list[3].args[0], 'fail_agent_reply')
+        self.assertEqual(fail_client.post.call_args_list[3].args[1]['p_failure_code'], 'llm_rate_limited')
 
         # 4) lease_lost on deleted turn / expired lease (PT404/PT409)
         lost_client = mock.Mock()

@@ -242,9 +242,13 @@ def main(argv=None):
     except WorkerRpcError as exc:
         report.update(status='publication_unconfirmed' if report.get('publicationUnconfirmed') else 'kept_previous',
                       rpcHttpStatus=exc.status, rpcCode=exc.code)
-    except (OSError, TypeError, ValueError, RuntimeError, http.client.HTTPException, zipfile.BadZipFile, EOFError, zlib.error):
-        # 인증값·URL·자료 원문·공고 식별자는 예외 문장에서 읽거나 출력하지 않는다.
+        report.setdefault('reason', 'rpc_error')
+    except (OSError, TypeError, ValueError, RuntimeError, http.client.HTTPException, zipfile.BadZipFile, EOFError, zlib.error) as exc:
+        # 인증값·URL·자료 원문·공고 식별자는 예외 문장에서 읽거나 출력하지 않는다. 이유에는 예외 종류만 남긴다.
         report['status'] = 'refused' if report['stage'] == 'worker_configuration' else 'kept_previous'
+        report.setdefault('reason', 'worker_configuration' if report['stage'] == 'worker_configuration'
+                          else 'unexpected_' + re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_',
+                                                             type(exc).__name__).lower())
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
     return 0 if report['status'] in ('published', 'measured') else 2
 

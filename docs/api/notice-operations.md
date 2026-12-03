@@ -6,7 +6,7 @@
 
 | 역할 (`--role`) | 개발 서비스 (`--environment development`, 기본) | 운영 서비스 (`--environment production`) | 처리 시점 및 동작 |
 | --- | --- | --- | --- |
-| `directory` | `kr.homecierge.development.notice-directory` | `kr.homecierge.production.notice-directory` | 매일 한국 시각 09:17부터 30초 안에 확인(대기 주기 30초). 두 아파트 공고 목록에서 전체 기간을 먼저 갱신하고, 60초 이상 걸린 시도마다 최근 60일과 최근 30일을 차례로 적용한다. 해당 시각을 놓친 날은 깨어난 뒤 한 번 실행한다. 수집이 불완전하면 최근 정상 게시본을 유지한다. |
+| `directory` | `kr.homecierge.development.notice-directory` | `kr.homecierge.production.notice-directory` | 매일 한국 시각 09:00과 17:00 두 회차(Q-69), 각 회차 시각부터 30초 안에 확인(대기 주기 30초). 두 아파트 공고 목록에서 전체 기간을 먼저 갱신하고, 60초 이상 걸린 시도마다 최근 60일과 최근 30일을 차례로 적용한다. 회차마다 한 번만 실행한다. 회차 시각을 놓치면 깨어난 뒤 그날 이미 시작한 가장 최근 회차 하나만 실행한다(예: 18:30에 깨어나면 17:00 회차 한 번). 전날 놓친 회차는 다음 날 09:00 회차가 대신한다. 수집이 불완전하면 최근 정상 게시본을 유지한다. |
 | `worker` | `kr.homecierge.development.notice-worker` | `kr.homecierge.production.notice-worker` | 대기열이 비면 5초마다 조회. 새 분석을 한 건씩 임대한다. 완료 뒤 곧바로 다음 실행을 확인한다. 실행 상태와 결과는 소유자 API에서 조회한다. |
 | `deletion` | `kr.homecierge.development.data-deletion` | `kr.homecierge.production.data-deletion` | 대기열이 비면 30초마다 조회. 접수된 소유자 파일을 정리한다. 계정 전체 삭제는 파일 부재를 확인한 뒤 Auth 계정까지 정리한다. [삭제 처리](data-deletion.md) |
 | `agent` | `kr.homecierge.development.agent-worker` | `kr.homecierge.production.agent-worker` | 대기열이 비면 5초마다 조회. 비교 대화(`private.analysis_agent_replies`)와 채팅 홈(`private.chat_agent_replies`)의 비동기 에이전트 응답을 임대·실행·검증하고 만료 임대를 `expired`로 정리한다. [에이전트 코어](agent-core.md) |
@@ -64,12 +64,26 @@ python3 scripts/manage_notice_services.py status --environment production
 | `worker_key_rejected` | 작업자 키 인증이 401·403으로 거절됐다. 60초 대기 후 다시 확인하므로 해당 환경 프로젝트의 작업자 권한을 점검한다. |
 | `rpc_unavailable` | 일시 RPC·네트워크 오류가 발생했다. 15초 대기 후 다시 시도한다. `worker`에서 저장 재시도 후 실패한 경우 `lastSaveRetries`·`lastSaveRetryReasons`에 재시도 횟수와 사유 코드만 남는다. |
 | `idle` | 작업자가 해당 환경 DB에 연결해 대기 작업이 없음을 확인했다(`worker`·`agent`는 5초, `deletion`·`directory`는 30초 간격). 직전에 처리한 실행의 상태는 `lastJobStatus`에, 저장 재시도가 있었던 경우 `lastSaveRetries`·`lastSaveRetryReasons`에 남는다. |
-| `scheduled`, `refreshing` | 갱신 시각을 기다리거나 당일 갱신을 실행 중이다. |
+| `scheduled`, `refreshing` | 다음 회차를 기다리거나 이번 회차 갱신을 실행 중이다. `directory` 줄의 `refreshSlotsKst`(`["09:00","17:00"]`)와 `nextRefreshSlot`(지금 실행할 회차 또는 다음 회차), 상태 파일의 `attemptedSlot`(마지막으로 시작한 회차)으로 일정을 확인한다. |
 | `published` | `publishedAt`과 `noticeCount`로 최근 정상 게시 시점과 공고 수를 확인한다. |
-| `kept_previous`, `publication_unconfirmed` | 수집이 불완전하거나 게시 응답을 확인할 수 없었다. 마지막 정상 게시 시점과 공고 수를 확인한다. |
+| `kept_previous`, `publication_unconfirmed` | 수집이 불완전하거나 게시 응답을 확인할 수 없었다. 마지막 정상 게시 시점과 공고 수를 확인하고, 이유는 아래 `lastReason`·`lastStage`로 구분한다. |
 | `processing`, `live_deleted`, `storage_review_required` | 삭제를 처리 중이거나 해당 요청의 서비스 삭제를 완료했다. 마지막 상태는 자동으로 정리할 수 없는 파일의 소유관계를 운영자가 확인해야 함을 뜻한다. |
 
-갱신 시도 일자는 개발 Mac의 환경별 상태 파일에 먼저 기록한다. 프로세스가 수집 중 중단되면 자동 재시작 때 `publication_unconfirmed`로 기록하고 다음 날 정기 갱신을 기다린다. 같은 날 즉시 재게시가 필요하면 해당 환경 권한과 최근 게시 시각을 확인한 뒤 [수동 갱신 명령](notice-directory.md)을 사용한다.
+갱신 회차(`attemptedSlot`, 예: `2026-12-03T17:00+09:00`)와 날짜(`attemptedOn`)는 실조회 전에 개발 Mac의 환경별 상태 파일에 먼저 기록한다. 프로세스가 수집 중 중단되면 자동 재시작 때 `publication_unconfirmed`로 기록하고 같은 회차를 다시 실행하지 않은 채 다음 회차를 기다린다. 시계가 되돌아가도 기록한 회차 이전 회차는 다시 실행하지 않는다. `attemptedOn`만 있는 이전 상태 파일은 그날 오전 회차를 마친 것으로 읽으므로 새 작업자를 설치한 날 09:00 회차를 다시 돌리지 않고 17:00 회차부터 실행한다. 같은 회차에 즉시 재게시가 필요하면 해당 환경 권한과 최근 게시 시각을 확인한 뒤 [수동 갱신 명령](notice-directory.md)을 사용한다.
+
+### 목록 갱신 회차의 결과 이유
+
+`directory` 서비스는 회차마다 결과 이유를 상태 파일에 남기고 `status` 줄에도 보여 준다. 값은 정해진 코드 문자열(소문자·숫자·밑줄)과 숫자뿐이며 응답 본문·URL·키·검색어·예외 문장은 쓰지 않는다. 코드 형식이 아닌 값은 `unrecognized_reason`·`unrecognized_stage`로 바꿔 남긴다. 회차를 시작할 때 이전 회차의 이 값들을 모두 지우므로 성공한 회차에는 `lastReason`이 없다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `lastReason` | 이전 목록을 유지하거나 게시를 확인하지 못한 이유. `refresh_notice_index.py` 보고서의 `reason`(`collection_deadline_exceeded`·`list_collection_incomplete`·`model_feed_collection_incomplete`·`observation_expired`·`index_size_limit_reached`·`rpc_error`·`worker_configuration`·`unexpected_<예외 종류>`)이거나, 보고서를 읽지 못했을 때의 구분 코드다: `subprocess_timeout`(31분 제한 초과), `invalid_report`(출력이 JSON 객체가 아니거나 게시 보고서에 관측 시각·공고 수가 없음), `exit_<코드>`(보고서 없이 비정상 종료), `signal_<번호>`(신호로 종료), `os_error`·`subprocess_error`(실행 실패), `process_restarted`(회차 도중 서비스가 재시작됨). 이유가 없는 `kept_previous`는 보고서가 이유를 담지 않은 경우다. |
+| `lastStage` | 보고서가 마지막으로 기록한 단계(`worker_configuration`·`api_configuration`·`region_input`·`collect`·`publish_directory`). |
+| `lastDurationSeconds` | 회차 시작부터 끝까지 시계상 경과 초(절전 시간 포함). |
+| `lastActiveSeconds` | 같은 구간에서 절전 시간을 뺀 가동 초. macOS의 단조 시계 기준이며 수집 마감 60초와 요청 시간 제한이 이 시계를 따른다. 두 값이 크게 다르면(예: 3,840초 대 83초) 실행 중 Mac이 절전했다. 관측 만료(`observation_expired`, 시작에서 30분)는 시계상 시간을 기준으로 하므로 절전한 회차는 수집이 끝나도 게시되지 않는다. |
+| `lastCollectionAttempts` | 범위별 `{scope, status, elapsedSeconds}` 목록(최대 5개). `all_available`·`recent_60_days`·`recent_30_days`가 어디까지 시도됐고 각각 몇 초 걸렸는지 보여 준다. |
+| `lastRpcHttpStatus`, `lastRpcCode` | 게시 RPC가 실패한 경우의 HTTP 상태와 오류 코드. |
+| `lastApiAttempts` | 회차별 청약홈 요청 수(재시도 포함). |
 
 ## 서비스 제거
 

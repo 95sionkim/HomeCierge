@@ -423,12 +423,24 @@ export function createConversationPanel({
       if (loadController !== controller || ctx !== here) return;
       if (!validConversation(data, here))
         throw Object.assign(new Error('backend_unavailable'), { code: 'backend_unavailable' });
+      const waiting = new Set(
+        turns.filter((t) => ['queued', 'leased'].includes(t.agentReply?.status)).map((t) => t.id),
+      );
       turns = data.turns;
       hasEarlier = data.hasEarlier;
       previousRunId = data.previousRunId ? data.previousRunId.toLowerCase() : null;
       conditionBounds = data.conditionBounds ?? null;
       onConditionBounds?.(conditionBounds);
       loadError = null;
+      // 작성 중이던 AI 설명이 끝나면 한 번 알린다(규칙 기반 답변을 먼저 보이지 않으므로 화면 낭독 사용자에게 도착을 알린다).
+      const settled = turns.filter((t) => waiting.has(t.id) && !['queued', 'leased'].includes(t.agentReply?.status));
+      if (settled.length) {
+        announce(
+          settled.some((t) => t.agentReply?.status === 'answered')
+            ? 'AI 설명이 도착했습니다.'
+            : 'AI 답변을 만들지 못했습니다.',
+        );
+      }
       if (decisionError) {
         const target = turns.find((t) => t.id === decisionError.turnId);
         if (!target || target.proposal?.status !== 'pending') decisionError = null;
@@ -601,10 +613,15 @@ export function createConversationPanel({
       decisionError = null;
       statusMessage = '';
       const latest = turns.at(-1);
+      const writing = ['queued', 'leased'].includes(latest?.agentReply?.status);
       announce(
         latest?.proposal?.status === 'pending'
-          ? '답변과 조건 변경 제안이 도착했습니다. 승인 여부를 선택하세요.'
-          : '답변이 도착했습니다.',
+          ? writing
+            ? '조건 변경 제안이 도착했습니다. 승인 여부를 선택하세요. AI 설명을 작성하고 있습니다.'
+            : '답변과 조건 변경 제안이 도착했습니다. 승인 여부를 선택하세요.'
+          : writing
+            ? '질문을 받았습니다. AI 설명을 작성하고 있습니다.'
+            : '답변이 도착했습니다.',
       );
     } catch (error) {
       if (sendController !== controller || ctx !== here) return;
@@ -979,22 +996,21 @@ export function createConversationPanel({
         <span>AI 설명 작성 중</span>
       </div>`;
     }
-    // rejected · failed · expired 상태에서는 규칙 기반 답변만 보이고 '작성 중'을 표시하지 않는다(A-58).
-    return '';
+    // rejected · failed · expired(또는 내용 없는 answered)는 답변처럼 꾸미지 않고 상태 안내 한 줄만 보인다(Q-68, A-58).
+    const line = ar.status === 'rejected'
+      ? 'AI 답변을 만들지 못했습니다. 질문을 바꿔 다시 시도해 주세요.'
+      : 'AI 답변을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    return `<p class="conv-ai-unavailable" data-agent-reply="${esc(ar.status)}">${icon('info')}<span>${line}</span></p>`;
   }
 
+  // Q-68: 질문마다 답변은 하나만 보인다. 에이전트 대기열 행이 있으면 AI 답변(또는 작성 중·상태 안내)만,
+  // 대기열 행이 없으면(에이전트 꺼짐·이전 턴·게스트 예시) 규칙 기반 답변만 보인다.
   function renderTurn(turn) {
-    const genericHelp = turn.intent === 'help' &&
-      turn.answer.startsWith('이 비교에 포함된 거래, 보류 사유, 비교 지역, 호실 가격이나 계약 기간을 물어보세요.');
-    const webCited = turn.agentReply?.citations?.some(citation => citation.kind === 'external_web');
-    const pendingReply = ['queued', 'leased'].includes(turn.agentReply?.status);
-    const showRuleAnswer = !genericHelp || !(webCited || pendingReply);
     return `<div class="conv-turn" data-turn-id="${esc(turn.id)}">
       <article class="conv-msg conv-msg-user hc-msg hc-msg-user" aria-label="내 메시지"><div class="hc-msg-body conv-msg-body">${esc(turn.message)}</div></article>
-      ${showRuleAnswer ? `<article class="conv-msg conv-msg-agent hc-msg hc-msg-assistant" aria-label="청약이 메시지">
+      ${turn.agentReply ? renderAgentReply(turn) : `<article class="conv-msg conv-msg-agent hc-msg hc-msg-assistant" aria-label="청약이 메시지">
         ${chatAvatar()}<div><span class="hc-msg-name">청약이</span><div class="conv-msg-body">${renderParagraphs(turn.answer)}</div></div>
-      </article>` : ''}
-      ${renderAgentReply(turn)}
+      </article>`}
       ${turn.profileGuest ? renderGuestProfileNotice(turn) : renderProposal(turn)}
     </div>`;
   }

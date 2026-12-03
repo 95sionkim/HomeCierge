@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
@@ -425,6 +425,7 @@ class NoticeRefreshTests(unittest.TestCase):
                                               rpc_effect=[WorkerRpcError()] * 3)
         self.assertEqual(status, 2)
         self.assertEqual(report['status'], 'publication_unconfirmed')
+        self.assertEqual((report['stage'], report['reason']), ('publish_directory', 'rpc_error'))
         self.assertEqual(rpc.call_count, 3)
 
     def test_missing_credentials_and_production_configuration_are_refused(self):
@@ -433,7 +434,8 @@ class NoticeRefreshTests(unittest.TestCase):
             with self.subTest(mode=env.get('APP_ENV')):
                 status, report, rpc, _, load, api, _ = self.execute([], env=env)
                 self.assertEqual(status, 2)
-                self.assertEqual(report['status'], 'refused')
+                self.assertEqual((report['status'], report['stage'], report['reason']),
+                                 ('refused', 'worker_configuration', 'worker_configuration'))
                 load.assert_not_called()
                 api.assert_not_called()
                 rpc.assert_not_called()
@@ -458,7 +460,40 @@ class NoticeRefreshTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual(report['status'], 'kept_previous')
         self.assertEqual(report['publicationWindow'], {'start': END, 'end': END})
+        self.assertEqual((report['reason'], report['stage']), ('observation_expired', 'collect'))
         rpc.assert_not_called()
+
+    def test_collection_whose_wall_clock_span_reaches_thirty_minutes_is_not_published(self):
+        # 수집 도중 Mac이 절전하면 단조 시계(마감·요청 제한)는 멈추지만 시계상 시각은 흐른다. 12-03 회차가 이 경로였을 수 있다.
+        entries = [listing(APT), listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)]
+        for minutes, published in ((29, True), (30, False), (64, False)):
+            with self.subTest(minutes=minutes):
+                status, report, rpc, *_ = self.execute(entries, times=[OBSERVED, OBSERVED + timedelta(minutes=minutes)])
+                self.assertEqual(status, 0 if published else 2)
+                if published:
+                    self.assertEqual(report['status'], 'published')
+                else:
+                    self.assertEqual((report['status'], report['reason']), ('kept_previous', 'observation_expired'))
+                    rpc.assert_not_called()
+
+    def test_unexpected_collection_error_reports_only_the_exception_class_as_reason(self):
+        secret = 'sb_secret_synthetic_value'
+        for exc, code in ((OSError('https://example.invalid/?key=' + secret), 'unexpected_os_error'),
+                          (ValueError(secret), 'unexpected_value_error'), (TypeError(secret), 'unexpected_type_error')):
+            with self.subTest(code=code), patch.object(refresh, 'build_notice_search_index', side_effect=exc):
+                status, report, rpc, *_ = self.execute([])
+                self.assertEqual(status, 2)
+                self.assertEqual((report['status'], report['stage'], report['reason']), ('kept_previous', 'collect', code))
+                self.assertNotIn(secret, json.dumps(report))
+                rpc.assert_not_called()
+
+    def test_publication_rpc_failure_reports_the_stage_and_reason(self):
+        status, report, rpc, *_ = self.execute(
+            [listing(APT), listing(REMAINDER), model_feed(APT), model_feed(REMAINDER)], rpc_effect=[WorkerRpcError(400, 'P0001')])
+        self.assertEqual(status, 2)
+        self.assertEqual((report['status'], report['stage'], report['reason']),
+                         ('kept_previous', 'publish_directory', 'rpc_error'))
+        self.assertEqual((report['rpcHttpStatus'], report['rpcCode']), (400, 'P0001'))
 
     def test_collected_publication_refuses_synthetic_index(self):
         replay = ReplayTransport({'dataOrigin': 'synthetic', 'pages': [listing(APT), listing(REMAINDER)]})

@@ -96,6 +96,35 @@ class LLMRefusalError(AgentLLMError):
         super().__init__('llm_refused', 'LLM이 응답을 거절했습니다.', retryable=False)
 
 
+def web_failure_diagnostics(exc):
+    """외부 검색 실패를 운영 진단 코드·숫자로 바꾼다(Q-66). 오류 메시지·응답 본문은 담지 않는다."""
+    preset = getattr(exc, 'web_diagnostics', None)
+    if isinstance(preset, dict) and isinstance(preset.get('code'), str):
+        return dict(preset)
+    status = exc.http_status if type(exc.http_status) is int and 100 <= exc.http_status <= 599 else None
+    if isinstance(exc, LLMTimeoutError):
+        diagnostics = {'code': 'timeout'}
+    elif isinstance(exc, LLMRateLimitError):
+        diagnostics = {'code': 'http_429'}
+    elif isinstance(exc, LLMUpstreamError):
+        diagnostics = {'code': 'http_5xx'}
+    elif isinstance(exc, LLMAuthError):
+        diagnostics = {'code': 'http_auth'}
+    elif exc.code == 'llm_network_error':
+        diagnostics = {'code': 'network_error'}
+    elif exc.code in ('llm_web_bad_response', 'llm_invalid_json', 'llm_response_too_large', 'llm_incomplete_response'):
+        diagnostics = {'code': 'format_error'}
+    elif exc.code == 'llm_web_invalid_query':
+        diagnostics = {'code': 'blocked_query'}
+    elif status is not None and 400 <= status <= 499:
+        diagnostics = {'code': 'http_4xx'}
+    else:
+        diagnostics = {'code': 'error'}
+    if status is not None:
+        diagnostics['httpStatus'] = status
+    return diagnostics
+
+
 def _read_secret_field(path, name, *, private=True):
     try:
         info = path.lstat()
@@ -376,7 +405,9 @@ def _public_web_instructions(today):
         '검색어에 lsiSeq나 시행일이 있으면 국가법령정보센터에서 해당 판본과 조문을 우선 대조하세요. '
         '직접 찾은 공개 자료로 확인한 사실만 일반 한국어로 짧게 바꿔 쓰세요. 원문 문장을 복사하지 마세요. '
         '개인의 적격 여부·대출 가능 여부·계약 판단, 매수 권유, 가격·수익 전망은 말하지 마세요. '
-        '서론이나 번호 없이 한 줄에 완결된 문장 하나를 쓰고 해당 문장 바로 뒤에 웹 도구의 실제 인라인 출처를 붙이세요. '
+        '서론이나 번호 없이 사실 하나마다 한 줄에 완결된 문장 하나를 쓰고 해당 문장 바로 뒤에 웹 도구의 실제 인라인 출처를 붙이세요. '
+        '여러 사실을 쉼표로 이어 한 문장에 담지 말고, 한 문장은 200자 이내로 최대 4줄까지 쓰세요. '
+        '마크다운(**굵게**, 표, # 제목, 목록 기호)을 쓰지 마세요. '
         '문장 본문 안에 도메인 이름(예: law.go.kr)이나 URL을 직접 쓰지 말고 웹 도구의 인라인 출처만 붙이세요. 출처를 추정하지 마세요. 날짜는 년·월·일로 적으세요. '
         '인용 가능한 근거가 없으면 “근거 없음”만 반환하세요.'
     )
@@ -485,13 +516,18 @@ class OpenAIResponsesProvider(LLMProvider):
         }
         data, latency_ms, attempts = self._request_response(payload, web_search=True, timeout_seconds=timeout_seconds)
         try:
-            passages, billable_searches = extract_web_result(data)
-        except WebResponseFormatError:
-            raise LLMBadResponseError('llm_web_bad_response', '완료된 공개 웹 검색과 근거 응답을 확인할 수 없습니다.') from None
+            passages, billable_searches, subcalls = extract_web_result(data)
+        except WebResponseFormatError as exc:
+            failure = LLMBadResponseError('llm_web_bad_response', '완료된 공개 웹 검색과 근거 응답을 확인할 수 없습니다.')
+            # 운영 진단용 코드·개수만 붙인다(Q-66). 응답 본문·URL·검색어는 담지 않는다.
+            failure.web_diagnostics = {'code': exc.code}
+            if exc.completed is not None:
+                failure.web_diagnostics.update(completedSubcalls=exc.completed, incompleteSubcalls=exc.incomplete)
+            raise failure from None
         usage = _responses_usage(data, provider_name=self.name, model=self.model, latency_ms=latency_ms,
                                  attempts=attempts, web_search_calls=billable_searches)
         usage['webSearchCalls'] = billable_searches
-        return {'passages': passages, 'usage': usage}
+        return {'passages': passages, 'usage': usage, 'subcalls': subcalls}
 
     def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
                            timeout_seconds=None):
@@ -1057,7 +1093,10 @@ class StubProvider(LLMProvider):
         entry = self._web_scripted.pop(0)
         if isinstance(entry, Exception):
             raise entry
-        return {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
+        result = {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
+        if 'subcalls' in entry:
+            result['subcalls'] = entry['subcalls']
+        return result
 
     def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
                            timeout_seconds=None):

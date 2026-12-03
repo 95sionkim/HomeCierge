@@ -1100,20 +1100,21 @@ async function verifyCitedConversation(width) {
     await page.goto(`${origin}/#run/${aid}/${rid}`);
     if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
 
-    // 최초 응답에서 규칙 기반 답변이 바로 보이고, queued 턴에만 'AI 설명 작성 중'이 표시된다.
-    const turn1 = page.locator(`[data-turn-id="${tAnswered}"]`);
-    await turn1.locator('.conv-msg-agent').getByText('규칙 기반: 비교표에 포함된 주변 단지는 2곳입니다.').waitFor();
+    // queued 턴에는 규칙 기반 답변 없이 'AI 설명 작성 중'만 표시된다(Q-68).
+    const turn1 = page.locator(`.conv-turn[data-turn-id="${tAnswered}"]`);
     await turn1.locator('.conv-ai-pending').getByText('AI 설명 작성 중').waitFor();
+    assert.equal(await turn1.locator('.conv-msg-agent').count(), 0);
 
-    // rejected · failed · expired · null 턴에는 '작성 중'이나 AI 블록이 표시되지 않고 규칙 기반 답변만 보인다(A-58).
+    // rejected · failed · expired 턴에는 '작성 중'·AI 블록·규칙 기반 답변 없이 상태 안내 한 줄만, null 턴에는 규칙 기반 답변만 보인다(Q-68, A-58).
     for (const tid of [tRejected, tFailed, tExpired, tNone]) {
-      const turn = page.locator(`[data-turn-id="${tid}"]`);
-      assert.equal(await turn.locator('.conv-msg-agent').count(), 1);
+      const turn = page.locator(`.conv-turn[data-turn-id="${tid}"]`);
+      assert.equal(await turn.locator('.conv-msg-agent').count(), tid === tNone ? 1 : 0);
+      assert.equal(await turn.locator('.conv-ai-unavailable').count(), tid === tNone ? 0 : 1);
       assert.equal(await turn.locator('.conv-msg-ai').count(), 0);
       assert.equal(await turn.locator('.conv-ai-pending').count(), 0);
     }
 
-    // 폴링 후 answered로 도착하면 'AI 설명'과 모델 이름이 표시되고 규칙 기반 답변도 계속 보인다.
+    // 폴링 후 answered로 도착하면 'AI 설명'과 모델 이름이 표시되고 규칙 기반 답변은 보이지 않는다(Q-68).
     await page.getByRole('link', { name: '지역 뉴스', exact: true }).click();
     await page.getByRole('heading', { name: '지역 뉴스', exact: true }).waitFor();
     const aiBlock = turn1.locator('.conv-msg-ai');
@@ -1136,7 +1137,8 @@ async function verifyCitedConversation(width) {
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
     }
     assert.equal(await aiBlock.locator('img:not(.mascot)').count(), 0);
-    await turn1.locator('.conv-msg-agent').getByText('규칙 기반: 비교표에 포함된 주변 단지는 2곳입니다.').waitFor();
+    assert.equal(await turn1.locator('.conv-msg-agent').count(), 0);
+    assert.equal(await turn1.locator('.hc-msg-assistant').count(), 1);
     assert.equal(await page.locator('.conv-ai-pending').count(), 0);
     assert.equal(pollCount, 2);
     assert.equal(await page.evaluate(() => window.__aiXss ?? null), null);
@@ -1400,6 +1402,183 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       assert.equal(avatarLayout.imgPosition, 'absolute');
       assert.equal(avatarLayout.noOverlap, true);
       assert.ok(avatarLayout.width > 0 && avatarLayout.height > 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+// Q-68: 분석 대화는 질문마다 답변을 하나만 보인다. 에이전트 대기열이 있으면 AI 답변만, 없으면(에이전트 꺼짐·이전 턴) 규칙 기반 답변만 보인다.
+// 합성 자료로 queued·leased·answered·rejected·failed·expired·null 상태별 표시 개수와 조건 변경 카드 유지, 전송→폴링 흐름을 확인한다.
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`analysis conversation shows a single reply per turn for every agent status at ${width}x${height}`, async () => {
+    const aid = 'f4000000-0000-4000-8000-000000000001';
+    const rid = 'f4000000-0000-4000-8000-000000000002';
+    const snap = 'f4000000-0000-4000-8000-000000000003';
+    const owner = { id: 'f4000000-0000-4000-8000-000000000004', email: 'single-reply@example.invalid' };
+    const ids = {
+      queued: 'f4000000-0000-4000-8000-000000000010',
+      leased: 'f4000000-0000-4000-8000-000000000011',
+      answered: 'f4000000-0000-4000-8000-000000000012',
+      rejected: 'f4000000-0000-4000-8000-000000000013',
+      failed: 'f4000000-0000-4000-8000-000000000014',
+      expired: 'f4000000-0000-4000-8000-000000000015',
+      off: 'f4000000-0000-4000-8000-000000000016',
+      proposal: 'f4000000-0000-4000-8000-000000000017',
+      sent: 'f4000000-0000-4000-8000-000000000018',
+    };
+    const model = 'gpt-6.2-sol';
+    const pending = (status) => ({ status, model, answer: null, citations: [], completedAt: null });
+    const closed = (status, at) => ({ status, model, answer: null, citations: [], completedAt: at });
+    const answered = (answer, at) => ({
+      status: 'answered', model, answer,
+      citations: [{ kind: 'comparison', reference: 'comparison/v1', label: '비교 결과 요약' }],
+      completedAt: at,
+    });
+    const turn = (id, message, intent, minute, answer, agentReply, proposal = null) => ({
+      id, runId: rid, message, intent, createdAt: `2026-11-10T01:${minute}:00Z`, answer, proposal, agentReply,
+    });
+    const turns = [
+      turn(ids.queued, '대기 중 질문', 'inclusion', '01', '규칙 기반: 대기 중 답변', pending('queued')),
+      turn(ids.leased, '작성 중 질문', 'holds', '02', '규칙 기반: 작성 중 답변', pending('leased')),
+      turn(ids.answered, '완료 질문', 'scope', '03', '규칙 기반: 완료 답변', answered('합성 AI 답변: 비교 범위는 가람동입니다.', '2026-11-10T01:03:05Z')),
+      turn(ids.rejected, '거절 질문', 'price', '04', '규칙 기반: 거절 답변', closed('rejected', '2026-11-10T01:04:05Z')),
+      turn(ids.failed, '실패 질문', 'period', '05', '규칙 기반: 실패 답변', closed('failed', '2026-11-10T01:05:05Z')),
+      turn(ids.expired, '만료 질문', 'help', '06', '규칙 기반: 만료 답변', closed('expired', '2026-11-10T01:06:05Z')),
+      turn(ids.off, '에이전트 꺼짐 질문', 'help', '07', '규칙 기반: 에이전트 꺼짐 답변', null),
+      turn(ids.proposal, '최근 6개월로 바꿔줘', 'change_period', '08', '규칙 기반: 기간 변경 제안 답변', closed('failed', '2026-11-10T01:08:05Z'), {
+        start: '2026-05-11', end: '2026-11-10', previousStart: '2026-10-10', previousEnd: '2026-10-31', status: 'pending', resultRunId: null,
+      }),
+    ];
+    let sentPolls = 0;
+    const ctx = await browser.newContext({ viewport: { width, height } });
+    await installMockAuth(ctx, owner, [
+      { id: aid, latest_run_id: rid, title: '합성 가람 아파트', status: 'completed', updated_at: '2026-11-10T01:00:00Z' },
+    ]);
+    await ctx.route('**/*', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      const p = url.pathname;
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, status: 'finished', input: { kind: 'snapshot' } } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/result`) {
+        return route.fulfill({ json: { analysisId: aid, runId: rid, snapshotId: snap, result: comparisonFixture } });
+      }
+      if (p === `/api/v1/analyses/${aid}/runs/${rid}/conversation`) {
+        const sentIndex = turns.findIndex((t) => t.id === ids.sent);
+        if (req.method() === 'POST') {
+          turns.push(turn(ids.sent, req.postDataJSON().message, 'inclusion', '09', '규칙 기반: 새 질문 답변', pending('queued')));
+        } else if (sentIndex >= 0) {
+          sentPolls += 1;
+          turns[sentIndex] = {
+            ...turns[sentIndex],
+            agentReply: sentPolls === 1 ? pending('leased') : answered('합성 AI 답변: 새 질문에 답합니다.', '2026-11-10T01:09:05Z'),
+          };
+        }
+        return route.fulfill({
+          json: { contractVersion: 'analysis-conversation/v1', analysisId: aid, runId: rid, hasEarlier: false, turns },
+        });
+      }
+      return route.continue();
+    });
+
+    const counts = (tid) =>
+      page.locator(`.conv-turn[data-turn-id="${tid}"]`).evaluate((el) => ({
+        assistant: el.querySelectorAll('.hc-msg-assistant').length,
+        rule: el.querySelectorAll('.conv-msg-agent').length,
+        ai: el.querySelectorAll('.conv-msg-ai').length,
+        pending: el.querySelectorAll('.conv-ai-pending').length,
+        unavailable: el.querySelectorAll('.conv-ai-unavailable').length,
+        text: el.textContent,
+      }));
+    let page;
+    try {
+      page = await ctx.newPage();
+      page.setDefaultTimeout(9000);
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+      await page.goto(`${origin}/#run/${aid}/${rid}`);
+      if (width === 390) await page.getByRole('button', { name: '청약이에게 물어보기', exact: true }).click();
+      await page.locator(`.conv-turn[data-turn-id="${ids.proposal}"]`).waitFor();
+
+      // queued·leased: 규칙 기반 답변 없이 '작성 중' 표시만 보인다.
+      for (const tid of [ids.queued, ids.leased]) {
+        const c = await counts(tid);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [0, 0, 0, 1, 0], tid);
+        assert.match(c.text, /AI 설명 작성 중/);
+        assert.doesNotMatch(c.text, /규칙 기반/);
+      }
+      // answered: AI 답변 하나만 보인다.
+      {
+        const c = await counts(ids.answered);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [1, 0, 1, 0, 0]);
+        assert.match(c.text, /합성 AI 답변: 비교 범위는 가람동입니다\./);
+        assert.doesNotMatch(c.text, /규칙 기반/);
+      }
+      // rejected·failed·expired: 챗봇 답변 없이 짧은 상태 안내 한 줄만 보인다.
+      for (const [tid, line] of [
+        [ids.rejected, 'AI 답변을 만들지 못했습니다. 질문을 바꿔 다시 시도해 주세요.'],
+        [ids.failed, 'AI 답변을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+        [ids.expired, 'AI 답변을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+      ]) {
+        const c = await counts(tid);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [0, 0, 0, 0, 1], tid);
+        assert.equal(
+          (await page.locator(`.conv-turn[data-turn-id="${tid}"] .conv-ai-unavailable`).textContent()).trim(),
+          line,
+        );
+        assert.doesNotMatch(c.text, /규칙 기반/);
+      }
+      // 에이전트 꺼짐(대기열 없음): 규칙 기반 답변 하나만 보인다.
+      {
+        const c = await counts(ids.off);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [1, 1, 0, 0, 0]);
+        assert.match(c.text, /규칙 기반: 에이전트 꺼짐 답변/);
+      }
+      // 조건 변경 제안 턴: AI 실패여도 승인 카드는 그대로 남고 답변은 표시하지 않는다.
+      {
+        const c = await counts(ids.proposal);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [0, 0, 0, 0, 1]);
+        const card = page.locator(`[data-turn-card="${ids.proposal}"]`);
+        await card.getByRole('button', { name: '이 조건으로 다시 비교' }).waitFor();
+        await card.getByRole('button', { name: '거절', exact: true }).waitFor();
+        await card.getByRole('button', { name: '취소', exact: true }).waitFor();
+      }
+      assert.equal(await page.locator('.conv-turn').count(), turns.length);
+      assert.equal(await page.locator('.conv-turn .conv-msg-agent').count(), 1);
+      if (process.env.HC_CAPTURE_DIR) {
+        await page.screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-history-${width}.png`, fullPage: false });
+        await page.locator(`.conv-turn[data-turn-id="${ids.queued}"]`).screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-queued-${width}.png` });
+        await page.locator(`.conv-turn[data-turn-id="${ids.answered}"]`).screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-answered-${width}.png` });
+        await page.locator(`.conv-turn[data-turn-id="${ids.rejected}"]`).screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-rejected-${width}.png` });
+        await page.locator(`.conv-turn[data-turn-id="${ids.off}"]`).screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-agent-off-${width}.png` });
+        await page.locator(`.conv-turn[data-turn-id="${ids.proposal}"]`).screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-proposal-failed-${width}.png` });
+      }
+
+      // 새 질문 전송: 응답 직후에는 '작성 중'만, 폴링으로 answered가 오면 AI 답변 하나만 보인다.
+      const input = page.locator('#conversation-input');
+      await input.fill('합성 새 질문');
+      await input.press('Enter');
+      const sent = page.locator(`.conv-turn[data-turn-id="${ids.sent}"]`);
+      await sent.locator('.conv-ai-pending').waitFor();
+      {
+        const c = await counts(ids.sent);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [0, 0, 0, 1, 0]);
+      }
+      await sent.locator('.conv-msg-ai').getByText('합성 AI 답변: 새 질문에 답합니다.').waitFor();
+      {
+        const c = await counts(ids.sent);
+        assert.deepEqual([c.assistant, c.rule, c.ai, c.pending, c.unavailable], [1, 0, 1, 0, 0]);
+        assert.doesNotMatch(c.text, /규칙 기반/);
+      }
+      assert.ok(sentPolls >= 2);
+      if (process.env.HC_CAPTURE_DIR) {
+        await sent.screenshot({ path: `${process.env.HC_CAPTURE_DIR}/single-reply-sent-answered-${width}.png` });
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally {
