@@ -242,7 +242,12 @@ time,
   border-right: 1px solid #e9e7f3;
   display: flex;
   flex-direction: column;
-  padding: 29px 14px 17px;
+  /* 모든 화면이 같은 머리 영역(로고·접기 버튼) 높이와 '새 대화'까지의 간격을 쓴다. */
+  --rail-pad-top: 29px;
+  --rail-pad-x: 14px;
+  --rail-head-h: 40px;
+  --rail-head-gap: 23px;
+  padding: var(--rail-pad-top) var(--rail-pad-x) 17px;
 }
 .wordmark {
   font-size: 25px;
@@ -253,8 +258,8 @@ time,
 .rail-brand {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
-  margin: 0 8px 24px;
+  min-height: var(--rail-head-h);
+  margin: 0 8px var(--rail-head-gap);
 }
 .rail-menu {
   display: flex;
@@ -1578,8 +1583,7 @@ dialog::backdrop {
     --rail-width: 180px;
   }
   .rail {
-    padding-left: 10px;
-    padding-right: 10px;
+    --rail-pad-x: 10px;
   }
   .content,
   .topbar {

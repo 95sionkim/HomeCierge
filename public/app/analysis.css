@@ -8,16 +8,16 @@
 @media (min-width: 761px) {
   .analysis-shell { --rail-width: 240px; }
   .analysis-shell.rail-compact { --rail-width: 68px; }
+  /* 접기 버튼은 공통 머리 영역 오른쪽에 둔다. 로고와 '새 대화'의 세로 위치는 '내 분석' 등 다른 화면과 같다. */
   .analysis-shell .rail-toggle {
     display: inline-grid; place-items: center; width: 40px; height: 40px;
-    color: var(--muted); border-radius: 10px; align-self: flex-end;
+    color: var(--muted); border-radius: 10px;
+    position: absolute; top: calc(var(--rail-pad-top) + (var(--rail-head-h) - 40px) / 2); right: var(--rail-pad-x);
   }
   .analysis-shell .rail-toggle:hover { background: var(--surface); color: var(--primary); }
-  .analysis-shell .rail { padding-top: 13px; }
-  .analysis-shell:not(.rail-compact) .rail-brand { position: absolute; top: 20px; left: 8px; }
-  .analysis-shell .rail-menu { margin-top: 21px; }
+  .analysis-shell .rail-brand { align-self: flex-start; }
   .rail-compact .rail { align-items: center; padding-inline: 8px; }
-  .rail-compact .rail-toggle { align-self: center; }
+  .rail-compact .rail-toggle { left: 0; right: 0; margin-inline: auto; }
   .rail-compact .rail-brand, .rail-compact .rail-history { display: none; }
   .rail-compact .nav-item, .rail-compact .account-control {
     width: 44px; min-height: 44px; padding: 0; justify-content: center;
@@ -31,8 +31,10 @@
   .rail-compact .compact-brand .brand-name > span { font-size: 18px; }
   .rail-compact .compact-brand .brand-name > small { display: none; }
   .rail-compact .compact-brand + a { display: none; }
-  .analysis-shell:not(.rail-compact) .rail-new-chat { margin-top: 10px; }
-  .rail-compact .rail-new-chat { width: 44px; min-height: 44px; margin: 6px 0 4px; padding: 0; }
+  .rail-compact .rail-new-chat {
+    width: 44px; min-height: 44px; padding: 0;
+    margin: calc(var(--rail-head-h) + var(--rail-head-gap)) 0 22px;
+  }
   .rail-compact .rail-new-chat span {
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
   }

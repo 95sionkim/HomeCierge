@@ -123,6 +123,52 @@ test('the root opens chat home, with notices available in the menu and no separa
   }
 });
 
+// 사이드바 공통 머리 영역: 접기 버튼이 있는 화면도 '내 분석'과 같은 로고~'새 대화' 간격과 세로 위치를 쓴다.
+for (const width of [1440, 1100]) {
+  test(`sidebar new-chat button keeps one vertical position across screens and reloads at ${width}px`, async () => {
+    const { context } = await guestContext({ viewport: { width, height: 900 } });
+    try {
+      const page = await context.newPage();
+      const railBox = () => page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const button = box('.rail-new-chat');
+        const logo = box('.rail-brand .brand-name');
+        return { top: button.top, left: button.left, width: button.width, height: button.height,
+          gap: logo && logo.height ? button.top - logo.bottom : null };
+      });
+      await page.goto(origin + '/#home');
+      await page.locator('#chat-home-input').waitFor();
+      const boxes = {};
+      for (const [hash, ready] of [['#home', '#chat-home-input'], ['#profile', '.rail-new-chat'],
+        ['#analyses', '.rail-new-chat']]) {
+        await page.evaluate((value) => { location.hash = value; }, hash);
+        await page.waitForFunction((value) => location.hash === value, hash);
+        await page.locator(ready).first().waitFor();
+        boxes[hash] = await railBox();
+        await page.reload();
+        await page.locator(ready).first().waitFor();
+        assert.deepEqual(await railBox(), boxes[hash], `${hash} 새로고침 뒤 위치`);
+      }
+      const reference = boxes['#analyses'];
+      assert.ok(reference.gap >= 20 && reference.gap <= 28, `로고와 새 대화 사이 ${reference.gap}px`);
+      for (const hash of ['#home', '#profile']) {
+        assert.equal(boxes[hash].top, reference.top, `${hash} 새 대화 세로 위치`);
+        assert.equal(boxes[hash].gap, reference.gap, `${hash} 로고 간격`);
+        assert.equal(boxes[hash].left, reference.left, `${hash} 새 대화 왼쪽 정렬`);
+        assert.equal(boxes[hash].height, reference.height, `${hash} 새 대화 높이`);
+      }
+      // 메뉴를 접어도 '새 대화'의 세로 위치는 같다.
+      await page.evaluate(() => { location.hash = '#home'; });
+      await page.locator('#chat-home-input').waitFor();
+      await page.getByRole('button', { name: '메뉴 접기', exact: true }).click();
+      assert.equal((await railBox()).top, reference.top);
+      await page.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 for (const width of [1440, 390]) {
   test(`analysis at ${width}px shows selected home, five review tabs, keyboard navigation and accessible questions`, async () => {
     const { context, apiCalls } = await guestContext({ viewport: { width, height: 900 } });
