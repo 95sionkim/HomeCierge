@@ -6,6 +6,7 @@ import getpass
 import hashlib
 import io
 import json
+import math
 import os
 import plistlib
 import re
@@ -67,6 +68,12 @@ ROLE_POLL_SECONDS = {
 }
 # Q-69: 공고 목록은 한국 시각 매일 09:00·17:00 두 회차에 갱신한다.
 REFRESH_SLOTS = ((9, 0), (17, 0))
+# 회차 결과 이유(2026-12-04): 보고서의 정해진 코드 문자열과 숫자만 상태 파일에 남긴다.
+CODE_PATTERN = re.compile(r'[a-z][a-z0-9_]{0,63}')
+RPC_CODE_PATTERN = re.compile(r'[A-Za-z0-9_]{1,20}')
+MAX_RECORDED_SCOPES = 5
+RESULT_FIELDS = ('lastReason', 'lastStage', 'lastDurationSeconds', 'lastActiveSeconds', 'lastCollectionAttempts',
+                 'lastRpcHttpStatus', 'lastRpcCode', 'lastApiAttempts')
 AUTH_REJECTED_BACKOFF_SECONDS = 60
 RPC_UNAVAILABLE_BACKOFF_SECONDS = 15
 
@@ -230,22 +237,117 @@ def refresh_schedule(now, state):
     return {'refreshSlotsKst': [f'{h:02d}:{m:02d}' for h, m in REFRESH_SLOTS], 'nextRefreshSlot': upcoming}
 
 
-def refresh_once(env):
-    safe_env = {**env, 'PATH': '/usr/bin:/bin', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/refresh_notice_index.py'), '--live', '--publish'],
-                            env=safe_env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=31 * 60)
-    report = json.loads(result.stdout)
+def wall_seconds():
+    """시계상 시각(절전 구간 포함). 자식 작업의 관측 만료 판정과 같은 기준이다."""
+    return time.time()
+
+
+def active_seconds():
+    """macOS에서 절전 구간을 세지 않는 단조 시계. 자식 작업의 수집 마감·요청 시간 제한과 같은 기준이다."""
+    return time.monotonic()
+
+
+def safe_code(value, fallback=None, pattern=CODE_PATTERN):
+    """정해진 코드 문자열만 통과시킨다. URL·문장·키처럼 보이는 값은 버린다."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else fallback
+
+
+def safe_seconds(value):
+    if type(value) in (int, float) and math.isfinite(value) and 0 <= value < 10 ** 7:
+        return round(float(value), 1)
+    return None
+
+
+def collection_attempts(report):
+    """수집 범위별 결과 코드와 경과 시간(초)만 남긴다."""
+    kept = []
+    for attempt in report.get('collectionAttempts') if isinstance(report.get('collectionAttempts'), list) else ():
+        if not isinstance(attempt, dict):
+            continue
+        scope, status = safe_code(attempt.get('publicationScope')), safe_code(attempt.get('status'))
+        if scope is None or status is None:
+            continue
+        item = {'scope': scope, 'status': status}
+        elapsed = safe_seconds(attempt.get('elapsedSeconds'))
+        if elapsed is not None:
+            item['elapsedSeconds'] = elapsed
+        kept.append(item)
+    return kept[:MAX_RECORDED_SCOPES]
+
+
+def report_fields(report):
+    """보고서에서 상태 파일에 남길 값만 고른다. 응답 본문·URL·키·검색어는 읽지 않는다."""
+    fields = {}
     # 회차별 청약홈 요청 수(재시도 포함)만 남긴다. 하루 두 회차의 호출량을 상태에서 확인한다.
     attempts = report.get('apiAttempts')
     counted = ({source: count for source, count in attempts.items()
                 if type(count) is int and source.startswith('applyhome_')}
                if isinstance(attempts, dict) else {})
-    extra = {'lastApiAttempts': counted} if counted else {}
+    if counted:
+        fields['lastApiAttempts'] = counted
+    if report.get('reason') is not None:
+        fields['lastReason'] = safe_code(report['reason'], 'unrecognized_reason')
+    if report.get('stage') is not None:
+        fields['lastStage'] = safe_code(report['stage'], 'unrecognized_stage')
+    kept = collection_attempts(report)
+    if kept:
+        fields['lastCollectionAttempts'] = kept
+    rpc_status = report.get('rpcHttpStatus')
+    if type(rpc_status) is int and 100 <= rpc_status <= 599:
+        fields['lastRpcHttpStatus'] = rpc_status
+    rpc_code = safe_code(report.get('rpcCode'), pattern=RPC_CODE_PATTERN)
+    if rpc_code is not None:
+        fields['lastRpcCode'] = rpc_code
+    return fields
+
+
+def exit_reason(returncode):
+    """보고서를 읽지 못했을 때 자식 프로세스의 종료 방식을 구분 코드로 남긴다."""
+    if type(returncode) is int and returncode > 0:
+        return f'exit_{returncode}'
+    if type(returncode) is int and returncode < 0:
+        return f'signal_{-returncode}'
+    return 'invalid_report'
+
+
+def read_report(stdout):
+    try:
+        report = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return None
+    return report if isinstance(report, dict) else None
+
+
+def refresh_once(env):
+    safe_env = {**env, 'PATH': '/usr/bin:/bin', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+    try:
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/refresh_notice_index.py'), '--live', '--publish'],
+                                env=safe_env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=31 * 60)
+    except subprocess.TimeoutExpired:
+        return 'publication_unconfirmed', {'lastReason': 'subprocess_timeout'}
+    report = read_report(result.stdout)
+    if report is None:
+        # 게시 도중 종료됐을 수 있으므로 이전처럼 게시 미확인으로 두고, 원인만 구분해 남긴다.
+        return 'publication_unconfirmed', {'lastReason': exit_reason(result.returncode)}
+    extra = report_fields(report)
     if result.returncode == 0 and report.get('status') == 'published':
-        return 'published', {'publishedAt': report['observedAt'], 'noticeCount': report['noticeCount'], **extra}
+        observed, count = report.get('observedAt'), report.get('noticeCount')
+        if not isinstance(observed, str) or type(count) is not int:
+            return 'publication_unconfirmed', {'lastReason': 'invalid_report'}
+        return 'published', {'publishedAt': observed, 'noticeCount': count, **extra}
     return ('publication_unconfirmed' if report.get('status') == 'publication_unconfirmed'
             else 'kept_previous'), extra
+
+
+def exception_reason(exc):
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return 'subprocess_timeout'
+    if isinstance(exc, OSError):
+        return 'os_error'
+    if isinstance(exc, subprocess.SubprocessError):
+        return 'subprocess_error'
+    return 'invalid_report'
 
 
 def directory_tick(path, state, now, env, client):
@@ -255,15 +357,21 @@ def directory_tick(path, state, now, env, client):
             record(path, state, state.get('lastPublicationStatus', 'scheduled'))
         return
     verify_worker(client)
+    for name in RESULT_FIELDS:  # 이전 회차의 이유·요청 수·시간이 이번 회차 기록과 섞이지 않게 비운다.
+        state.pop(name, None)
     # 커밋 응답 유실·재시작 직후에도 같은 회차의 실조회를 중복 실행하지 않는다.
     # attemptedOn도 함께 남겨 이전 작업자로 되돌려도 같은 날 다시 실행하지 않게 한다.
     record(path, state, 'refreshing', attemptedSlot=refresh_slot(now),
            attemptedOn=now.astimezone(KST).date().isoformat())
+    wall_started, active_started = wall_seconds(), active_seconds()
     try:
         status, fields = refresh_once(env)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        status, fields = 'publication_unconfirmed', {}
-    state.pop('lastApiAttempts', None)  # 이번 회차 요청 수만 보여 준다.
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        # 예외 문장에는 URL·응답 일부가 있을 수 있어 종류만 코드로 남긴다.
+        status, fields = 'publication_unconfirmed', {'lastReason': exception_reason(exc)}
+    # 시계상 경과(절전 포함)와 가동 시간(절전 제외)을 함께 남겨, 둘이 크게 다르면 실행 중 절전을 의심할 수 있다.
+    fields = {**fields, 'lastDurationSeconds': safe_seconds(wall_seconds() - wall_started) or 0.0,
+              'lastActiveSeconds': safe_seconds(active_seconds() - active_started) or 0.0}
     record(path, state, status, lastPublicationStatus=status, **fields)
 
 
@@ -284,7 +392,10 @@ def serve(secret_dir, role, environment='development'):
             return
         state = read_state(path)
         if role == 'directory' and state.get('status') == 'refreshing':
-            record(path, state, 'publication_unconfirmed', lastPublicationStatus='publication_unconfirmed')
+            for name in RESULT_FIELDS:
+                state.pop(name, None)
+            record(path, state, 'publication_unconfirmed', lastPublicationStatus='publication_unconfirmed',
+                   lastReason='process_restarted')
         while True:
             delay = ROLE_POLL_SECONDS[role]
             try:
