@@ -145,5 +145,20 @@
     { "id": "nomatch_region_only_gwangjingu", "query": "광진구", "expectedIds": [] },
     { "id": "nomatch_region_infix_donggu", "query": "동구 가람", "expectedIds": [] },
     { "id": "nomatch_region_infix_teukbyeol", "query": "특별 가람", "expectedIds": [] }
+  ],
+  "routingNote": "질문형 메시지의 공고명 키워드 라우팅 합성 표입니다. candidateQuery는 classifyChatInput이 help와 함께 넘기는 후보(없으면 null), expectedAction은 private.post_chat_message가 기록하는 동작, expectedIds는 lookup일 때 evaluateNoticeLookup 일치 공고입니다.",
+  "routingCases": [
+    { "id": "route_brand_schedule_question", "message": "래미안 원펜타스 분양 일정 알려줘", "candidateQuery": "래미안 원펜타스", "expectedAction": "lookup", "expectedIds": ["9900000202"] },
+    { "id": "route_question_mark", "message": "원펜타스 청약 일정 언제야?", "candidateQuery": "원펜타스", "expectedAction": "lookup", "expectedIds": ["9900000202"] },
+    { "id": "route_title_words", "message": "오션 시티 일정 알려줘", "candidateQuery": "오션 시티", "expectedAction": "lookup", "expectedIds": ["9900000404"] },
+    { "id": "keep_help_dong_alias", "message": "중곡 리버뷰 있어?", "candidateQuery": "중곡 리버뷰", "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_province_alias", "message": "서울 청약 있어?", "candidateQuery": "서울", "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_district", "message": "광진구 센트럴 알려줘", "candidateQuery": "광진구 센트럴", "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_no_title_match", "message": "없는단지 분양 일정 알려줘", "candidateQuery": "없는단지", "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_budget", "message": "광진구 7억 이하 찾아줘", "candidateQuery": null, "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_eligibility", "message": "래미안 원펜타스 청약 자격 되나요?", "candidateQuery": null, "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_status_list", "message": "접수 중인 공고 알려줘", "candidateQuery": null, "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_greeting", "message": "안녕하세요 원펜타스", "candidateQuery": null, "expectedAction": "help", "expectedIds": [] },
+    { "id": "keep_help_stopwords_only", "message": "청약 공고 알려줘", "candidateQuery": null, "expectedAction": "help", "expectedIds": [] }
   ]
 }

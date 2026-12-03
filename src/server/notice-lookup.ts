@@ -294,6 +294,17 @@ const numberPrefixPattern = /^(?:청약홈\s*)?(?:공고\s*번호|주택\s*관�
 const namePrefixPattern = /^(?:공고명|단지명|공고)\s*[:#]?\s*/u;
 const lookupSuffixPattern = /\s*(?:공고\s*)?(?:찾아\s*주세요|찾아\s*줘|찾기|검색해\s*주세요|검색해\s*줘|검색|조회해\s*주세요|조회해\s*줘|조회)\s*[.!]?$/u;
 
+// 자격·대출·전망·매수 판단·추천·비교, 접수 상태·장소로 공고 목록을 찾는 질문은 공고명 키워드 조회 후보로 보지 않는다.
+const keywordLookupExclusionPattern = /(?:자격|가점|대출|금리|세금|취득세|양도세|청약\s*통장|당첨|전망|시세|오를까|떨어질까|사도|살까|매수|추천|설명|분석|비교|어때|어떨까|괜찮|할까요|될까요|일까요|되나요|가능|접수\s*(?:중|예정)|진행\s*중|마감|어디|곳|근처|주변)/u;
+const maxKeywordLookupTokens = 4;
+
+function keywordLookupCandidate(plain: string): string | null {
+  if (plain.includes('\n') || keywordLookupExclusionPattern.test(plain)) return null;
+  const tokens = lookupKeywordTokens(plain);
+  if (!tokens.length || tokens.length > maxKeywordLookupTokens) return null;
+  return normalizeTitleText(tokens.join(' '), 120);
+}
+
 export function classifyChatInput(
   rawMessage: unknown,
   explicitMode: LookupMode = 'auto',
@@ -337,8 +348,14 @@ export function classifyChatInput(
     return { message, action: 'lookup', query: tenDigitMatch[1]!, mode: 'number' };
   }
 
-  if (isQuestionOrAdvisory || searchOrProfileIntentPattern.test(plain)) {
+  if (searchOrProfileIntentPattern.test(plain) || greetingOrHelpPattern.test(plain)) {
     return { message, action: 'help', query: null, mode: null };
+  }
+  if (isQuestionOrAdvisory) {
+    // 공고명 키워드 질문('대광로제비앙 모아엘가 분양 일정 알려줘')은 공고명 조회 후보(query·mode=name)를 함께 넘긴다.
+    // private.post_chat_message가 후보 단어가 공식 지역 이름이 아니고 게시 공고명과 일치할 때만 lookup으로 기록한다.
+    const keywords = keywordLookupCandidate(plain);
+    return { message, action: 'help', query: keywords, mode: keywords ? 'name' : null };
   }
 
   const cleanedName = plain.replace(namePrefixPattern, '').replace(lookupSuffixPattern, '').trim();
@@ -806,10 +823,15 @@ export async function serveChatHome(
       request.signal,
     );
     if (!isDataRecord(saved) || saved.chatId !== chatId) throw new Error('invalid_chat_response');
+    // 공고명 키워드 후보(help + query)는 DB가 게시 공고명 일치를 확인했을 때만 lookup으로 기록·응답한다.
+    const keywordCandidate = classified.action === 'help' && classified.query !== null;
+    if (saved.action !== classified.action && !(keywordCandidate && saved.action === 'lookup')) {
+      throw new Error('invalid_chat_response');
+    }
 
     let lookup: NoticeLookupResult | null = null;
     let lookupError: string | null = null;
-    if (classified.action === 'lookup' && classified.query && classified.mode) {
+    if (saved.action === 'lookup' && classified.query && classified.mode) {
       try {
         const index = await deps.getNoticeSearchIndex(request.signal, 'directory');
         if (index === null) {

@@ -3,6 +3,7 @@ import copy
 import json
 import re
 import time
+import unicodedata
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import urlsplit
@@ -153,7 +154,6 @@ FORBIDDEN_RULES = (
 _TEN_THOUSAND = Decimal('10000')
 _TEN_MILLION = Decimal('10000000')
 _HUNDRED_MILLION = Decimal('100000000')
-
 
 def _to_decimal(text):
     try:
@@ -1839,6 +1839,25 @@ def _register_region_name(name, target_set):
             target_set.add(' '.join(tokens[-2:]))
 
 
+_TITLE_NUMBER_CORE_RE = re.compile(r'[A-Za-z]*-?[0-9]+(?:[A-Za-z]+|차|단지|블록)?')
+
+
+def _title_number_tokens(title):
+    """공고명 안의 숫자 표기('A-55', '2BL', '(2차)'→'2차', '무순위5차'→'5차')를 공고명 그대로의 표기로만 돌려준다."""
+    tokens = set()
+    if not isinstance(title, str):
+        return tokens
+    for word in re.findall(r'[0-9A-Za-z가-힣-]+', unicodedata.normalize('NFC', title)):
+        word = word.strip('-')
+        if not re.search(r'[0-9]', word):
+            continue
+        tokens.add(word)
+        for core in _TITLE_NUMBER_CORE_RE.finditer(word):
+            if re.search(r'[0-9]', core.group(0)):
+                tokens.add(core.group(0))
+    return tokens
+
+
 def _ingest_text_tokens_into_chat_grounding(text, grounded, catalog):
     """사용자 입력·최근 사용자 메시지에서 언급된 날짜·금액·면적·숫자·지역을 근거 집합에 추가한다."""
     if not isinstance(text, str) or not text.strip():
@@ -1966,6 +1985,12 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
         'identifiers': {'O-3', 'S-01', 'S-02'},
         'modelNos': set(),
         'regionNames': set(),
+        # 도구 결과 공고명에 든 숫자 표기('A-55', '2BL', '(2차)'의 '2차')와 사용자 발화의 'N순위'는 그 표기 그대로만 인정한다.
+        'titleNumberTokens': set(),
+        'rankTokens': set(),
+        # '외 N개 주택형'·'외 N건'의 N은 한 공고의 주택형 수·조회 건수보다 작은 값만 인정한다.
+        'maxModelCount': 0,
+        'maxMatched': 0,
     }
 
     if intent in ('help', 'pdf_guide', 'lookup'):
@@ -2018,6 +2043,10 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
     for item in context.get('recentMessages') or []:
         if isinstance(item, dict) and item.get('role') == 'user' and isinstance(item.get('content'), str):
             _ingest_text_tokens_into_chat_grounding(item['content'], grounded, catalog)
+    for text in [message] + [item.get('content') for item in context.get('recentMessages') or []
+                             if isinstance(item, dict) and item.get('role') == 'user']:
+        if isinstance(text, str):
+            grounded['rankTokens'].update(int(m.group(1)) for m in re.finditer(r'(?<!\d)(\d{1,2})\s*순위', text))
 
     # 2) 기준일·공유 프로필·공고 색인 요약
     add_date(context.get('asOf'))
@@ -2077,6 +2106,8 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
             for k in ('matched', 'returned', 'sameTitleGroups'):
                 if type(counts.get(k)) is int:
                     grounded['counts'].add(counts[k])
+            if type(counts.get('matched')) is int:
+                grounded['maxMatched'] = max(grounded['maxMatched'], counts['matched'])
         pw = res.get('publicationWindow') if isinstance(res.get('publicationWindow'), dict) else None
         if pw:
             add_date(pw.get('start'))
@@ -2086,6 +2117,7 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
                 continue
             for k in ('houseManageNo', 'noticeNo', 'edition', 'title'):
                 add_ident(n.get(k))
+            grounded['titleNumberTokens'].update(_title_number_tokens(n.get('title')))
             add_date(n.get('edition'))
             add_region_code(n.get('regionCode'))
             _register_region_name(n.get('regionName'), grounded['regionNames'])
@@ -2103,9 +2135,11 @@ def _collect_chat_grounding_sets(message, context, search_proposal, profile_prop
                 for key in ('start', 'end'):
                     add_month(move_in.get(key))
                     add_date(move_in.get(key))
-            for ck in ('modelCount', 'sameTitleCount'):
+            for ck in ('modelCount', 'sameTitleCount', 'omittedModelCount'):
                 if type(n.get(ck)) is int:
                     grounded['counts'].add(n[ck])
+            if type(n.get('modelCount')) is int:
+                grounded['maxModelCount'] = max(grounded['maxModelCount'], n['modelCount'])
             models = [m for m in n.get('models') or [] if isinstance(m, dict)]
             if models:
                 grounded['counts'].add(len(models))
@@ -2176,19 +2210,42 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
     def consume(match):
         return ' ' * (match.end() - match.start())
 
+    def verify_date(y, mo, d, raw):
+        try:
+            iso = date(y, mo, d).isoformat()
+        except ValueError:
+            ungrounded.append(('date', raw))
+            return
+        checked.append(('date', iso))
+        if iso not in grounded['dates']:
+            ungrounded.append(('date', iso))
+
+    # 0) 끝 날짜의 연·월을 생략한 기간('2026년 12월 7일~9일', '2026.12.07~12.09', '2026-12-07~09')은
+    #    시작 날짜의 연·월을 이어받아 두 날짜 모두 근거와 대조한다(끝 월이 앞서면 다음 해).
+    def check_full_date_range(match):
+        y = int(match.group(1))
+        mo = int(match.group(2) or match.group(4) or match.group(6))
+        d = int(match.group(3) or match.group(5) or match.group(7))
+        verify_date(y, mo, d, match.group(0))
+        end_mo = int(match.group(8)) if match.group(8) else mo
+        end_d = int(match.group(9) or match.group(10))
+        verify_date(y + 1 if end_mo < mo else y, end_mo, end_d, match.group(0))
+        return consume(match)
+
+    remaining = re.sub(
+        r'(?<!\d)(\d{4})(?:-(\d{1,2})-(\d{1,2})|\.(\d{1,2})\.(\d{1,2})\.?|년\s*(\d{1,2})월\s*(\d{1,2})일)'
+        r'(?:\s*\([월화수목금토일]\))?\s*(?:~|∼|～|–|—|부터)\s*'
+        r'(?:(\d{1,2})[./](\d{1,2})\.?(?![\d.])|(\d{1,2})(?:일)?(?![\d.월년]))',
+        check_full_date_range,
+        remaining,
+    )
+
     # 1) 날짜
     def check_full_date(match):
         y = int(match.group(1))
         mo = int(match.group(2) or match.group(4) or match.group(6))
         d = int(match.group(3) or match.group(5) or match.group(7))
-        try:
-            iso = date(y, mo, d).isoformat()
-        except ValueError:
-            ungrounded.append(('date', match.group(0)))
-            return consume(match)
-        checked.append(('date', iso))
-        if iso not in grounded['dates']:
-            ungrounded.append(('date', iso))
+        verify_date(y, mo, d, match.group(0))
         return consume(match)
 
     remaining = re.sub(
@@ -2217,11 +2274,26 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
     )
 
     # 3) 월-일
-    def check_md(match):
-        mo, d = int(match.group(1)), int(match.group(2))
+    def verify_md(mo, d, raw):
         checked.append(('month_day', f'{mo}-{d}'))
         if (mo, d) not in grounded['monthDays']:
-            ungrounded.append(('month_day', match.group(0)))
+            ungrounded.append(('month_day', raw))
+
+    # 끝 날짜의 월을 생략한 기간('12월 7일(월)~9일(수)', '12월 7일부터 9일까지')은 같은 월로 대조한다.
+    def check_md_range(match):
+        mo = int(match.group(1))
+        verify_md(mo, int(match.group(2)), match.group(0))
+        verify_md(mo, int(match.group(3)), match.group(0))
+        return consume(match)
+
+    remaining = re.sub(
+        r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일(?:\s*\([월화수목금토일]\))?\s*(?:~|∼|～|–|—|부터)\s*(\d{1,2})일',
+        check_md_range,
+        remaining,
+    )
+
+    def check_md(match):
+        verify_md(int(match.group(1)), int(match.group(2)), match.group(0))
         return consume(match)
 
     remaining = re.sub(r'(?<!\d)(\d{1,2})월\s*(\d{1,2})일', check_md, remaining)
@@ -2236,49 +2308,57 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
                 norm, grounded['roundableAmounts'], rounding_cache):
             ungrounded.append(('amount', raw))
 
+    # 끝 금액의 억 단위를 생략한 범위('8억 8,200만~8,800만 원')는 끝 금액에 같은 억 단위를 붙여 대조한다.
+    def check_eok_man_range(match):
+        eok = _to_decimal(match.group(1)) * _HUNDRED_MILLION
+        verify_amount(eok + _to_decimal(match.group(2)) * _TEN_THOUSAND, match.group(0))
+        verify_amount(eok + _to_decimal(match.group(3)) * _TEN_THOUSAND, match.group(0))
+        return consume(match)
+
+    remaining = re.sub(
+        r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*만(?:\s*원)?\s*(?:~|∼|～|–|—)\s*(\d+(?:,\d{3})*)\s*만\s*원',
+        check_eok_man_range,
+        remaining,
+    )
+
     def check_eok_cheonman(match):
         verify_amount(_to_decimal(match.group(1)) * _HUNDRED_MILLION + _to_decimal(match.group(2)) * _TEN_MILLION, match.group(0))
         return consume(match)
 
+    # '7억 5천'처럼 만을 생략한 천만 단위는 공용 해석기가 읽지 않으므로 먼저 읽는다.
     remaining = re.sub(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*)\s*천\s*만?(?:\s*원)?', check_eok_cheonman, remaining)
 
-    def check_eok_man(match):
-        verify_amount(_to_decimal(match.group(1)) * _HUNDRED_MILLION + _to_decimal(match.group(2)) * _TEN_THOUSAND, match.group(0))
-        return consume(match)
+    # 나머지 금액은 분석 대화와 같은 공용 해석기(_scan_korean_amounts)로 [X억] [Y천만|Y만] [Z원]을 한 금액으로 읽는다.
+    amount_spans = []
+    for start, end, value, raw in _scan_korean_amounts(remaining):
+        verify_amount(value, raw)
+        amount_spans.append((start, end))
+    remaining = _blank_spans(remaining, amount_spans)
 
-    remaining = re.sub(r'(\d+(?:,\d{3})*)\s*억\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*만(?:\s*원)?', check_eok_man, remaining)
-
-    def check_eok(match):
-        verify_amount(_to_decimal(match.group(1)) * _HUNDRED_MILLION, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*억(?:\s*원)?', check_eok, remaining)
-
-    def check_cheonman(match):
-        verify_amount(_to_decimal(match.group(1)) * _TEN_MILLION, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*)\s*천\s*만(?:\s*원)?', check_cheonman, remaining)
-
-    def check_man(match):
-        verify_amount(_to_decimal(match.group(1)) * _TEN_THOUSAND, match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*만\s*원', check_man, remaining)
-
-    def check_won(match):
-        verify_amount(_to_decimal(match.group(1)), match.group(0))
-        return consume(match)
-
-    remaining = re.sub(r'(\d+(?:,\d{3})*(?:\.\d+)?)\s*원', check_won, remaining)
-
-    # 5) 식별자(O-3, 공고번호, 공식 지역 코드 등)
+    # 5) 식별자(O-3, 공고번호, 공식 지역 코드 등). 뒤따르는 쉼표·마침표는 목록·문장 부호면 허용하고,
+    #    숫자가 이어지는 천 단위·소수 자리('…0150,123'·'…0150.5')일 때만 다른 숫자로 본다.
     for ident in sorted(grounded['identifiers'], key=len, reverse=True):
         if re.search(r'\d', ident):
-            ident_pattern = re.compile(r'(?<![0-9A-Za-z.,])' + re.escape(ident) + r'(?![0-9A-Za-z.,])')
+            ident_pattern = re.compile(r'(?<![0-9A-Za-z.,])' + re.escape(ident) + r'(?![0-9A-Za-z]|[.,][0-9])')
             if ident_pattern.search(remaining):
                 checked.append(('identifier', ident))
                 remaining = ident_pattern.sub(consume, remaining)
+
+    # 5-1) 조회한 공고명에 든 숫자 표기('A-55', '2BL', '2차')는 같은 표기만 소비한다.
+    for token in sorted(grounded['titleNumberTokens'], key=len, reverse=True):
+        token_pattern = re.compile(r'(?<![0-9A-Za-z.\-])' + re.escape(token) + r'(?![0-9A-Za-z])')
+        if token_pattern.search(remaining):
+            checked.append(('identifier', token))
+            remaining = token_pattern.sub(consume, remaining)
+
+    # 5-2) 공고명에 없는 차수('6차')와 사용자가 말하지 않은 순위('1순위')는 다른 근거 숫자와 우연히 같아도 거부한다.
+    def check_strict_ordinal(match):
+        checked.append(('number', match.group(0)))
+        if match.group(2) == '차' or int(match.group(1)) not in grounded['rankTokens']:
+            ungrounded.append(('number', match.group(0)))
+        return consume(match)
+
+    remaining = re.sub(r'(?<![0-9A-Za-z.\-])(\d+)\s*(차|순위)(?!선|량|로|례|원)', check_strict_ordinal, remaining)
 
     # 6) 면적 (공급면적·전용면적(평형)을 섞지 않고 따로 검사한 뒤 무표지 ㎡·평을 검사한다)
     def check_typed_area(target_key):
@@ -2366,6 +2446,17 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
     remaining = re.sub(r'(?:±|\+\/-)?\s*(\d+(?:\.\d+)?)\s*(?:%|퍼센트)', check_percent, remaining)
 
     # 8) 건수 (건·개·곳·회차·자리)
+    # '외 N개(주택형)'·'외 N건'은 일부를 생략했다는 표시다. N은 1 이상이고 한 공고의 주택형 수(개) 또는 조회 건수(건)보다 작아야 한다.
+    def check_omitted(match):
+        val = int(match.group(1))
+        limit = grounded['maxModelCount'] if match.group(2) == '개' else grounded['maxMatched']
+        checked.append(('count', match.group(0)))
+        if not 1 <= val < limit:
+            ungrounded.append(('count', match.group(0)))
+        return consume(match)
+
+    remaining = re.sub(r'외\s*(\d+)\s*(개|건)', check_omitted, remaining)
+
     def check_count(match):
         val = int(match.group(1))
         checked.append(('count', match.group(0)))
@@ -2523,9 +2614,12 @@ def validate_chat_turn_output(raw_output, message, context, tool_results=None):
         raw_recommendation = empty_recommendation_request()
 
     answer = raw_output.get('answer')
+    if isinstance(answer, str):
+        # 저장·검증 전에 마크다운 강조 기호를 벗긴다(화면은 마크다운을 해석하지 않는다).
+        answer = strip_markdown_emphasis(answer)
     if intent == 'recommendations':
         answer_clean = ''
-    elif (not isinstance(answer, str) or not answer.strip()
+    elif (not isinstance(answer, str) or not re.search(r'[^\s*_#|~-]', answer)
             or len(answer.strip()) > MAX_ANSWER_CHARS
             or re.search(r'[\x00-\x09\x0b-\x1f\x7f]', answer)):
         reasons.append('invalid_answer_text')

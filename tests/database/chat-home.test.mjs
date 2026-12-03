@@ -501,6 +501,101 @@ test('post_chat_message name lookup matches evaluateNoticeLookup parity table an
   assert.match(partialHit.assistantMessage.content, /누락된 회차가 있을 수 있습니다/);
 });
 
+test('post_chat_message records 질문형 공고명 키워드 후보 as lookup only for non-region title matches', async () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'),
+  );
+  assert.equal(fixture.dataOrigin, 'synthetic');
+  const observed = new Date();
+  const day = koreanDate.format(observed);
+  const index = {
+    contractVersion: 'notice-search-index/v1',
+    dataOrigin: 'collected',
+    observedAt: observed.toISOString(),
+    publicationWindow: { start: koreanDate.format(new Date(observed.getTime() - 90 * 24 * 3600 * 1000)), end: day },
+    regionCodes: Object.keys(fixture.matchRegions).sort(),
+    coverage: {
+      status: 'complete',
+      sources: [{ source: 'applyhome_apt', status: 'complete' }, { source: 'applyhome_remainder', status: 'empty' }],
+    },
+    notices: fixture.matchNotices.map(item => ({
+      houseManageNo: item.id, noticeNo: item.id, edition: day, title: item.title, kind: 'new_sale',
+      regionCode: item.regionCode, ...(item.addressRegion ? { addressRegion: item.addressRegion } : {}),
+      moveIn: null, application: { start: day, end: day }, inventoryComplete: false, models: [],
+      sourceIds: ['applyhome_apt'], reasonCodes: item.regionCode === null ? ['region_unverified'] : [],
+    })),
+  };
+  await as('service_role');
+  await rpc('publish_notice_directory', JSON.stringify(index), JSON.stringify(fixture.matchRegions));
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+  const helpText = /^공고명이나 10자리 공고번호를 입력하시면/;
+  try {
+    const userA = await createUser();
+    await as('authenticated', userA);
+    const chat = (await rpc('create_chat', randomUUID(), '합성 키워드 라우팅')).chat;
+
+    // 1) 공통 라우팅 표: 지역 이름 단어(동 접미사 생략·시도 약칭·구)와 0건은 help, 공고명 일치는 같은 건수의 lookup
+    for (const entry of fixture.routingCases) {
+      const mode = entry.candidateQuery ? 'name' : null;
+      const res = await rpc('post_chat_message', chat.chatId, randomUUID(), entry.message, 'help', entry.candidateQuery, mode);
+      assert.equal(res.action, entry.expectedAction, entry.id);
+      assert.equal(res.agentReply.originalAction ?? res.action, entry.expectedAction, entry.id);
+      if (entry.expectedAction === 'lookup') {
+        assert.deepEqual(res.lookupQuery, { query: entry.candidateQuery, mode: 'name' }, entry.id);
+        assert.match(res.assistantMessage.content, new RegExp(`검색 결과 ${entry.expectedIds.length}건을 찾았습니다`), entry.id);
+      } else {
+        assert.equal(res.lookupQuery, null, entry.id);
+        assert.match(res.assistantMessage.content, helpText, entry.id);
+      }
+    }
+    await db.exec('reset role');
+    const recorded = (await db.query(
+      `select r.original_action, count(*)::int as n from private.chat_agent_replies r
+       where r.chat_id = $1 group by 1 order by 1`, [chat.chatId],
+    )).rows;
+    const expectedLookups = fixture.routingCases.filter(entry => entry.expectedAction === 'lookup').length;
+    assert.deepEqual(recorded, [
+      { original_action: 'help', n: fixture.routingCases.length - expectedLookups },
+      { original_action: 'lookup', n: expectedLookups },
+    ]);
+
+    // 2) 메시지에서 다시 뽑은 단어와 다른 후보는 무시하고 help로 기록한다(직접 RPC 호출로 다른 공고를 조회시키지 못함).
+    await as('authenticated', userA);
+    const forged = await rpc('post_chat_message', chat.chatId, randomUUID(), '래미안 원펜타스 분양 일정 알려줘', 'help', '오션 시티', 'name');
+    assert.equal(forged.action, 'help');
+    assert.match(forged.assistantMessage.content, helpText);
+
+    // 3) 같은 요청 재전송은 처음 기록한 동작·조회어를 그대로 복원한다.
+    const key = randomUUID();
+    const first = await rpc('post_chat_message', chat.chatId, key, '래미안 원펜타스 분양 일정 알려줘', 'help', '래미안 원펜타스', 'name');
+    const retry = await rpc('post_chat_message', chat.chatId, key, '래미안 원펜타스 분양 일정 알려줘', 'help', '래미안 원펜타스', 'name');
+    assert.equal(first.action, 'lookup');
+    assert.equal(retry.action, 'lookup');
+    assert.deepEqual(retry.lookupQuery, first.lookupQuery);
+    assert.equal(retry.assistantMessage.id, first.assistantMessage.id);
+
+    // 4) 출처 표시 권한이 없으면 후보를 조회하지 않고 일반 안내로 남긴다.
+    await db.exec(`reset role; update public.source_registry set display_permission = 'denied' where id = 'applyhome_apt'`);
+    await as('authenticated', userA);
+    const restricted = await rpc('post_chat_message', chat.chatId, randomUUID(), '래미안 원펜타스 분양 일정 알려줘', 'help', '래미안 원펜타스', 'name');
+    assert.equal(restricted.action, 'help');
+    assert.match(restricted.assistantMessage.content, helpText);
+
+    // 5) 지역 단어 판정 보조 함수는 직접 실행 권한이 없다.
+    await db.exec('reset role');
+    const regionFn = await one(`
+      select p.proconfig, has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+             has_function_privilege('service_role', p.oid, 'EXECUTE') as svc_exec
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'private' and p.proname = 'chat_lookup_has_region_word'`);
+    assert.ok(regionFn.proconfig.includes('search_path=""'));
+    assert.equal(regionFn.auth_exec, false);
+    assert.equal(regionFn.svc_exec, false);
+  } finally {
+    await db.exec(`reset role; update private.agent_settings set enabled = false`);
+  }
+});
+
 test('start_chat_notice_workspace attaches analyses to the chosen chat, prevents orphans, and integrates with deletion', async () => {
   const userA = await createUser();
   const userB = await createUser();
