@@ -10,7 +10,6 @@ declare
   run_row record;
   catalog jsonb;
   official jsonb;
-  official_ids text[];
   complex_info jsonb;
   rooms jsonb;
   schedules jsonb;
@@ -18,7 +17,9 @@ declare
   target_model text := p_context#>>'{comparison,target,modelNo}';
   document jsonb;
 begin
-  if not coalesce((p_context#>'{llmSourcePolicy,allowedSources}') ? 'applyhome_notice_pdf', false) then
+  if not coalesce((p_context#>'{llmSourcePolicy,allowedSources}') ? 'applyhome_notice_pdf', false)
+     or not private.source_llm_allowed('applyhome_notice_pdf')
+     or not private.comparison_sources_permitted(array['applyhome_notice_pdf']) then
     return null;
   end if;
 
@@ -27,25 +28,34 @@ begin
   from private.analysis_agent_replies reply
   join private.analysis_runs r on (r.id, r.analysis_id, r.user_id) = (reply.base_run_id, reply.analysis_id, reply.user_id)
   join public.analysis_input_snapshots s on (s.id, s.analysis_id, s.user_id) = (r.snapshot_id, r.analysis_id, r.user_id)
-  join private.comparison_evidence_projections p on (p.run_id, p.snapshot_id) = (r.id, r.snapshot_id)
+  join private.comparison_evidence_projections p on (p.run_id, p.snapshot_id) = (r.id, r.snapshot_id) and p.format_version = 1
   where reply.id = p_reply_id and r.status = 'finished' and s.data_origin = 'collected';
   if not found or jsonb_typeof(run_row.catalog) is distinct from 'object' then
     return null;
   end if;
   catalog := run_row.catalog;
 
-  select coalesce(jsonb_agg(jsonb_build_object('id', d->>'id', 'version', d->>'version') order by d->>'id'), '[]'::jsonb),
-         coalesce(array_agg(d->>'id'), '{}'::text[])
-    into official, official_ids
+  select coalesce(jsonb_agg(jsonb_build_object('id', d->>'id', 'version', d->>'version') order by d->>'id', d->>'version'), '[]'::jsonb)
+    into official
   from jsonb_array_elements(case when jsonb_typeof(catalog->'documents') = 'array' then catalog->'documents' else '[]'::jsonb end) as docs(d)
   where d->>'source' = 'official' and d->>'status' = 'accepted' and d->>'originCheck' = 'confirmed'
-    and d->>'id' ~ '\Aapplyhome:[0-9:]{1,120}\Z' and d->>'version' ~ '\Asha256:[0-9a-f]{64}\Z';
+    and d->>'id' ~ '\Aapplyhome:[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}\Z'
+    and d->>'version' ~ '\Asha256:[0-9a-f]{64}\Z'
+    and jsonb_typeof(catalog->'target') = 'object'
+    and d->'houseManageNo' = catalog#>'{target,houseManageNo}'
+    and d->'noticeNo' = catalog#>'{target,noticeNo}'
+    and d->'edition' = catalog#>'{target,edition}';
   if jsonb_array_length(official) = 0 then
     return null;
   end if;
 
   if jsonb_typeof(catalog->'complexInfo') = 'object'
-     and catalog#>>'{complexInfo,evidence,document}' = any(official_ids) then
+     and catalog#>>'{complexInfo,status}' in ('confirmed', 'partial')
+     and jsonb_typeof(catalog#>'{complexInfo,evidence,document}') = 'string'
+     and jsonb_typeof(catalog#>'{complexInfo,evidence,version}') = 'string'
+     and official @> jsonb_build_array(jsonb_build_object(
+       'id', catalog#>'{complexInfo,evidence,document}',
+       'version', catalog#>'{complexInfo,evidence,version}')) then
     complex_info := jsonb_strip_nulls(jsonb_build_object(
       'status', catalog#>'{complexInfo,status}',
       'page', catalog#>'{complexInfo,evidence,page}',
@@ -68,7 +78,7 @@ begin
     ));
   end if;
 
-  -- 호실별 가격 구성: 공식 문서 근거만 있는 확인 호실, 최대 40개
+  -- 호실별 가격 구성: 분양가·필수 옵션 근거가 모두 수락된 공식 문서 판본인 확인 호실, 최대 40개
   select jsonb_agg(item order by ord) into rooms from (
     select ord, jsonb_strip_nulls(jsonb_build_object(
       'room', r->'room',
@@ -93,15 +103,22 @@ begin
     from jsonb_array_elements(case when jsonb_typeof(catalog->'rooms') = 'array' then catalog->'rooms' else '[]'::jsonb end)
       with ordinality as room_rows(r, ord)
     where r->>'status' = 'confirmed'
+      and (target_model is null or r->>'modelNo' = target_model)
       and jsonb_typeof(r#>'{salePrice,evidence}') = 'array' and jsonb_array_length(r#>'{salePrice,evidence}') > 0
+      and jsonb_typeof(r#>'{requiredOptions,evidence}') = 'array' and jsonb_array_length(r#>'{requiredOptions,evidence}') > 0
       and not exists (
-        select 1 from jsonb_array_elements(r#>'{salePrice,evidence}') as ev(e) where not (e->>'document' = any(official_ids))
+        select 1
+        from jsonb_array_elements((r#>'{salePrice,evidence}') || (r#>'{requiredOptions,evidence}')) as ev(e)
+        where jsonb_typeof(e) <> 'object'
+          or jsonb_typeof(e->'document') <> 'string'
+          or jsonb_typeof(e->'version') <> 'string'
+          or not (official @> jsonb_build_array(jsonb_build_object('id', e->'document', 'version', e->'version')))
       )
     order by ord
     limit 40
   ) selected;
 
-  -- 납부 일정: 선택 주택형의 확인 일정 중 합계가 가장 작은 호실과 가장 큰 호실만 넣는다.
+  -- 납부 일정: 선택 주택형의 확인 일정(비어 있지 않은 공식 판본 근거) 중 합계가 가장 작은 호실과 가장 큰 호실만 넣는다.
   if target_model is not null then
     with candidate as (
       select s.val, s.ord
@@ -109,9 +126,24 @@ begin
       cross join lateral jsonb_array_elements(f.schedules) with ordinality as s(val, ord)
       where f.snapshot_id = run_row.snapshot_id
         and s.val->>'modelNo' = target_model and s.val->>'status' = 'confirmed'
-        and jsonb_typeof(s.val->'evidence') = 'array'
+        and jsonb_typeof(s.val->'evidence') = 'array' and jsonb_array_length(s.val->'evidence') > 0
         and not exists (
-          select 1 from jsonb_array_elements(s.val->'evidence') as ev(e) where not (e->>'document' = any(official_ids))
+          select 1 from jsonb_array_elements(s.val->'evidence') as ev(e)
+          where jsonb_typeof(e) <> 'object'
+            or jsonb_typeof(e->'document') <> 'string'
+            or jsonb_typeof(e->'version') <> 'string'
+            or not (official @> jsonb_build_array(jsonb_build_object('id', e->'document', 'version', e->'version')))
+        )
+        and not exists (
+          select 1
+          from jsonb_array_elements(case when jsonb_typeof(s.val->'installments') = 'array'
+            then s.val->'installments' else '[]'::jsonb end) as ins(inst)
+          cross join lateral jsonb_array_elements(case when jsonb_typeof(inst#>'{timing,evidence}') = 'array'
+            then inst#>'{timing,evidence}' else '[]'::jsonb end) as tev(e)
+          where jsonb_typeof(e) <> 'object'
+            or jsonb_typeof(e->'document') <> 'string'
+            or jsonb_typeof(e->'version') <> 'string'
+            or not (official @> jsonb_build_array(jsonb_build_object('id', e->'document', 'version', e->'version')))
         )
     ), room_totals as (
       select val->>'room' as room, sum((val->>'totalWon')::numeric) as total
@@ -142,9 +174,13 @@ begin
   end if;
 
   if catalog#>>'{notice,link,kind}' = 'notice_page' and catalog#>>'{notice,link,status}' = 'reported'
-     and catalog#>>'{notice,link,value}' ~ '\Ahttps://www\.applyhome\.co\.kr/[^[:space:]]+\Z'
+     and catalog#>>'{notice,link,value}' ~ '\Ahttps://www\.applyhome\.co\.kr/ai/aia/selectAPT(LttotPblancDetail|RemndrLttotPblancDetailView)\.do\?[^[:space:][:cntrl:]]+\Z'
      and char_length(catalog#>>'{notice,link,value}') <= 2048
-     and jsonb_typeof(catalog->'target') = 'object' then
+     and jsonb_typeof(catalog->'target') = 'object'
+     and catalog#>>'{target,houseManageNo}' ~ '\A[0-9]{1,20}\Z'
+     and catalog#>>'{target,noticeNo}' ~ '\A[0-9]{1,20}\Z'
+     and jsonb_typeof(catalog#>'{target,edition}') = 'string'
+     and btrim(catalog#>>'{target,edition}') <> '' then
     pdf := jsonb_build_object(
       'target', jsonb_build_object(
         'houseManageNo', catalog#>>'{target,houseManageNo}',
@@ -163,12 +199,18 @@ begin
     'paymentSchedules', schedules,
     'paymentScheduleScope', case when schedules is not null then 'min_and_max_total_rooms' end,
     'pdf', pdf));
-  -- 모델 입력이 지나치게 커지지 않게 큰 순서로 덜어 낸다. 덜어 낸 사실은 표지로 남긴다.
-  if octet_length(document::text) > 120000 then
+  -- 모델 입력이 지나치게 커지지 않게 큰 순서로 덜어 낸다. 실제로 존재하던 항목을 덜어 낸 경우에만 표지로 남긴다.
+  if octet_length(document::text) > 120000 and document ? 'paymentSchedules' then
     document := (document - 'paymentSchedules') || jsonb_build_object('paymentScheduleScope', 'omitted_size_limit');
   end if;
-  if octet_length(document::text) > 120000 then
+  if octet_length(document::text) > 120000 and document ? 'rooms' then
     document := (document - 'rooms') || jsonb_build_object('roomsScope', 'omitted_size_limit');
+  end if;
+  if octet_length(document::text) > 120000 and document ? 'complexInfo' then
+    document := (document - 'complexInfo') || jsonb_build_object('complexInfoScope', 'omitted_size_limit');
+  end if;
+  if octet_length(document::text) > 120000 then
+    return null;
   end if;
   return document;
 end;
