@@ -4,6 +4,7 @@
 // 실제 인증·Storage·외부 API는 호출하지 않으며 모든 자료는 합성이다.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { createBe03Db } from './helpers/be03-db.mjs';
 
@@ -809,6 +810,170 @@ test('worker context keeps 공고명 keyword matches first when trimming and add
   await db.exec('reset role');
   assert.deepEqual((await one(`select private.chat_lookup_keywords($1) as words`, ['래미안 원펜타스를 청약 공고에서 찾아줘'])).words,
     ['래미안', '원펜타스']);
+});
+
+test('chat_lookup_keywords matches the shared synthetic token table and enforces strict function grants and search_path', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'));
+  assert.equal(fixture.dataOrigin, 'synthetic');
+  assert.ok(fixture.cases.length >= 30);
+
+  await db.exec('reset role');
+  for (const entry of fixture.cases) {
+    const row = await one('select private.chat_lookup_keywords($1) as words', [entry.input]);
+    assert.deepEqual(row.words, entry.expected, entry.id);
+  }
+
+  // private 함수 권한 전면 회수, search_path='', public RPC는 service_role 전용 확인
+  const fns = (await db.query(`
+    select n.nspname, p.proname, p.proconfig,
+           has_function_privilege('public', p.oid, 'EXECUTE') as pub_exec,
+           has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec,
+           has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec,
+           has_function_privilege('service_role', p.oid, 'EXECUTE') as svc_exec
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where (n.nspname = 'private' and p.proname in ('chat_lookup_keywords', 'read_chat_agent_reply_context'))
+       or (n.nspname = 'public' and p.proname = 'read_chat_agent_reply_context')
+    order by 1, 2
+  `)).rows;
+  assert.equal(fns.length, 3);
+  for (const fn of fns) {
+    assert.ok(Array.isArray(fn.proconfig) && fn.proconfig.includes('search_path=""'), `${fn.nspname}.${fn.proname}`);
+    assert.equal(fn.pub_exec, false);
+    assert.equal(fn.anon_exec, false);
+    assert.equal(fn.auth_exec, false);
+    assert.equal(fn.svc_exec, fn.nspname === 'public');
+  }
+});
+
+test('worker context enforces applyhome_notice_pdf llm_permission on supplyAreaM2 and keeps multi-keyword, NFD, and number hits in 3.2MB+ directory', async () => {
+  const owner = await createOwner();
+  await db.exec('reset role');
+  await db.query(
+    `insert into public.source_registry(id, display_name, storage_permission, reuse_permission, display_permission, llm_permission)
+     values ('applyhome_notice_pdf', '합성 공고 PDF', 'allowed', 'allowed', 'allowed', 'denied')
+     on conflict (id) do update set storage_permission = 'allowed', reuse_permission = 'allowed',
+       display_permission = 'allowed', llm_permission = 'denied'`,
+  );
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  // 1) notice_directory_publication 없이 notice_search_index로 폴백할 때 applyhome_notice_pdf 미허용이면 supplyAreaM2를 제외한다.
+  const observed = new Date();
+  const day = koreanDate.format(observed);
+  const start = koreanDate.format(new Date(observed.getTime() - 90 * 24 * 3600 * 1000));
+  const docRef = { document: 'applyhome:9900000101:9900000101:1:1', version: 'sha256:' + 'a'.repeat(64), page: 2 };
+  const searchIdx = {
+    contractVersion: 'notice-search-index/v1',
+    dataOrigin: 'collected',
+    observedAt: observed.toISOString(),
+    publicationWindow: { start, end: day },
+    regionCodes: ['11200'],
+    coverage: {
+      status: 'complete',
+      sources: [
+        { source: 'applyhome_apt', status: 'complete' },
+        { source: 'applyhome_remainder', status: 'empty' },
+      ],
+    },
+    notices: [{
+      houseManageNo: '9900000101', noticeNo: '9900000101', edition: day,
+      title: '합성 가람 아파트', kind: 'new_sale', regionCode: '11200',
+      moveIn: { start: '2028-05', end: '2028-05' },
+      application: { start: day, end: day },
+      inventoryComplete: true,
+      models: [{
+        modelNo: '01', houseType: '084.0000A', supplyAreaM2: '112.40',
+        areaEvidence: [docRef],
+        rooms: [{ room: '101동 101호', subtotalWon: '815000000', priceEvidence: [docRef] }],
+        apiTopPriceWon: '815000000',
+      }],
+      sourceIds: ['applyhome_apt', 'applyhome_apt_model', 'applyhome_notice_pdf'],
+      reasonCodes: [],
+    }],
+  };
+  await db.exec('reset role');
+  await db.query('insert into private.notice_search_index(index_value) values ($1::jsonb)', [json(searchIdx)]);
+  await as('authenticated', owner);
+  const permChat = (await rpc('create_chat', randomUUID(), '합성 PDF 권한 대화')).chat;
+  const permMsg = await rpc('post_chat_message', permChat.chatId, randomUUID(), '가람 아파트 알려줘', 'help', null, null);
+  await as('service_role');
+  const permJob = await rpc('claim_chat_agent_reply', 180, permMsg.agentReply.id);
+  const deniedCtx = await rpc('read_chat_agent_reply_context', permJob.replyId, permJob.generation, permJob.leaseToken);
+  assert.equal(deniedCtx.directoryIndex.notices[0].models[0].supplyAreaM2, undefined);
+  assert.equal(deniedCtx.directoryIndex.notices[0].models[0].apiTopPriceWon, '815000000');
+
+  await db.exec('reset role');
+  await db.query("update public.source_registry set llm_permission = 'allowed' where id = 'applyhome_notice_pdf'");
+  await as('service_role');
+  const allowedCtx = await rpc('read_chat_agent_reply_context', permJob.replyId, permJob.generation, permJob.leaseToken);
+  assert.equal(allowedCtx.directoryIndex.notices[0].models[0].supplyAreaM2, '112.40');
+
+  // 2) 3.2MB 이상 합성 색인(5,502건): 다중 키워드('래미안 원펜타스')가 단일 키워드('래미안') 3,200건에 밀리지 않고 보존되며,
+  // NFD 한글·10자리 공고번호도 보존되고 결과 크기가 1.5MB 이하이며 coverage는 partial이다.
+  const bigNotices = Array.from({ length: 5500 }, (_, i) => ({
+    houseManageNo: String(9_900_100_000 + i),
+    noticeNo: String(9_900_100_000 + i),
+    edition: i < 3200 ? '2025-06-01' : '2021-01-01',
+    title: i < 3200 ? `합성 래미안 일반 단지 ${String(i).padStart(4, '0')} 모집공고` : `합성 오래된 단지 ${String(i).padStart(4, '0')} 모집공고`,
+    kind: 'new_sale',
+    regionCode: i % 2 === 0 ? '11200' : '11215',
+    moveIn: { start: '2027-06', end: '2027-06' },
+    application: { start: '2025-06-02', end: '2025-06-03' },
+    inventoryComplete: false,
+    models: [
+      { modelNo: '01', houseType: '059.9314A', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '650000000' },
+      { modelNo: '02', houseType: '084.9811B', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '890000000' },
+    ],
+    sourceIds: ['applyhome_apt', 'applyhome_apt_model'],
+    reasonCodes: [],
+  }));
+  const target = {
+    houseManageNo: '9900099999', noticeNo: '9900099999', edition: '2020-01-01',
+    title: '합성 래미안 원펜타스', kind: 'new_sale', regionCode: '11215',
+    moveIn: { start: '2024-08', end: '2024-08' },
+    application: { start: '2020-01-02', end: '2020-01-03' },
+    inventoryComplete: false,
+    models: [{ modelNo: '01', houseType: '084.0000A', supplyAreaM2: null, areaEvidence: [], rooms: [], apiTopPriceWon: '1520000000' }],
+    sourceIds: ['applyhome_apt', 'applyhome_apt_model'],
+    reasonCodes: [],
+  };
+  bigNotices.push(target);
+  const bigDir = {
+    contractVersion: 'notice-search-index/v1',
+    dataOrigin: 'collected',
+    observedAt: observed.toISOString(),
+    publicationWindow: { start: '2020-01-01', end: day },
+    publicationScope: 'all_available',
+    regionCodes: ['11200', '11215'],
+    coverage: {
+      status: 'complete',
+      sources: [
+        { source: 'applyhome_apt', status: 'complete' },
+        { source: 'applyhome_remainder', status: 'empty' },
+      ],
+    },
+    notices: bigNotices,
+  };
+  const bigJson = json(bigDir);
+  assert.ok(Buffer.byteLength(bigJson, 'utf8') > 3_200_000, '합성 색인은 3.2MB 이상이어야 한다');
+  await as('service_role');
+  await rpc('publish_notice_directory', bigJson, json({ '11200': '서울특별시 성동구', '11215': '서울특별시 광진구' }));
+
+  for (const [label, message] of [
+    ['multi_keyword', '래미안 원펜타스 청약 공고 알려줘'],
+    ['nfd_keyword', '원펜타스 청약 공고 알려줘'.normalize('NFD')],
+    ['notice_number', '9900099999 알려줘'],
+  ]) {
+    await as('authenticated', owner);
+    const chat = (await rpc('create_chat', randomUUID(), `합성_${label}`)).chat;
+    const sent = await rpc('post_chat_message', chat.chatId, randomUUID(), message, 'help', null, null);
+    await as('service_role');
+    const job = await rpc('claim_chat_agent_reply', 180, sent.agentReply.id);
+    const ctx = await rpc('read_chat_agent_reply_context', job.replyId, job.generation, job.leaseToken);
+    assert.equal(ctx.directoryIndex.coverage.status, 'partial', label);
+    assert.ok(Buffer.byteLength(JSON.stringify(ctx.directoryIndex.notices), 'utf8') <= 1_500_000, label);
+    assert.ok(ctx.directoryIndex.notices.some(n => n.noticeNo === target.noticeNo), `${label}: 대상 공고 보존 필요`);
+  }
 });
 
 test('소유자만 대기·실행 중 탐색을 중지하며 같은 요청의 재시도와 늦은 답변이 안전하다', async () => {

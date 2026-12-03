@@ -1,5 +1,6 @@
 // 네트워크·실제 계정 없이 공고 찾기(S-02), 규칙 기반 채팅 분류, 채팅 API 라우트를 합성 자료로 검사한다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createHandler } from '../../src/server/handler.js';
 import type { Backend, Environment } from '../../src/server/handler.js';
@@ -264,6 +265,87 @@ test('evaluateNoticeLookup matches 매물명 keywords word by word against title
   );
   assert.equal(unsupported.counts.matched, 0);
   assert.equal(unsupported.counts.excludedUnsupported, 1);
+});
+
+test('lookupKeywordTokens matches the shared synthetic token table and avoids over-matching short or region-only words', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../fixtures/lookup-keyword-tokens.json', import.meta.url), 'utf8'),
+  ) as { dataOrigin: string; cases: { id: string; input: string; expected: string[] }[] };
+  assert.equal(fixture.dataOrigin, 'synthetic');
+  assert.ok(fixture.cases.length >= 30);
+  for (const entry of fixture.cases) {
+    assert.deepEqual(lookupKeywordTokens(entry.input), entry.expected, entry.id);
+  }
+
+  // 합성 자료: 지역명·주소 지역에 중·동·특별·성동구 등이 들어 있어도 공고명 없이 과다 일치하지 않아야 한다.
+  const base = syntheticIndex();
+  const extended = syntheticIndex({
+    regionCodes: ['11140', '11200', '11215', '26110'],
+    regionNames: {
+      '11140': '서울특별시 중구',
+      '11200': '서울특별시 성동구',
+      '11215': '서울특별시 광진구',
+      '26110': '부산광역시 중구',
+    },
+    notices: [
+      ...base.notices,
+      {
+        houseManageNo: '9900000303',
+        noticeNo: '9900000303',
+        edition: '2026-11-12',
+        title: '합성 리버뷰',
+        kind: 'new_sale',
+        regionCode: null,
+        addressRegion: '서울특별시 광진구 중곡동',
+        application: { start: '2026-11-20', end: '2026-11-24' },
+        moveIn: null,
+        inventoryComplete: false,
+        models: [],
+        sourceIds: ['applyhome_apt'],
+        reasonCodes: ['region_unverified'],
+      },
+      {
+        houseManageNo: '9900000404',
+        noticeNo: '9900000404',
+        edition: '2026-11-12',
+        title: '합성 오션 시티',
+        kind: 'new_sale',
+        regionCode: '26110',
+        application: { start: '2026-11-20', end: '2026-11-24' },
+        moveIn: null,
+        inventoryComplete: false,
+        models: [],
+        sourceIds: ['applyhome_apt'],
+        reasonCodes: [],
+      },
+    ],
+  });
+
+  // 불용어 전용, 한 글자, 공고명 없이 지역명·주소에만 걸리는 질의, 지역 단어 어중 일치('동구'→'성동구')는 0건이어야 한다.
+  for (const query of [
+    '청약 공고 알려줘',
+    '아파트',
+    '중',
+    '동',
+    '시',
+    '구',
+    '특별',
+    '광역',
+    '중구',
+    '광진구',
+    '동구 가람',
+    '특별 가람',
+  ]) {
+    const res = evaluateNoticeLookup(extended, { raw: query, normalized: query, mode: 'name' }, asOf);
+    assert.equal(res.counts.matched, 0, query);
+  }
+
+  // 공고명에 '시티'가 들어 있는 공고만 일치하며 지역명·주소로 과다 일치하지 않는다.
+  const city = evaluateNoticeLookup(extended, { raw: '시티', normalized: '시티', mode: 'name' }, asOf);
+  assert.deepEqual(city.notices.map(n => n.houseManageNo), ['9900000404']);
+  // 주소 지역(addressRegion)의 단어 어두 + 공고명 조합은 일치한다.
+  const withAddress = evaluateNoticeLookup(extended, { raw: '중곡동 리버뷰', normalized: '중곡동 리버뷰', mode: 'name' }, asOf);
+  assert.deepEqual(withAddress.notices.map(n => n.houseManageNo), ['9900000303']);
 });
 
 test('lookup and chat HTTP routes enforce authentication, origin, methods, validation, and 404/409/503 semantics', async () => {
