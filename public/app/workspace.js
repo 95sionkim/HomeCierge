@@ -878,7 +878,7 @@ root.addEventListener('compositionend', event => {
   if (!renderDeferred) return;
   renderDeferred = false;
   // 조합 완료 직후의 input 처리기가 먼저 상태를 갱신하도록 다음 차례에 그린다.
-  setTimeout(() => { if (!composingEntry) render(); }, 0);
+  setTimeout(() => render(), 0);
 });
 
 let renderedConversation = null;

@@ -254,6 +254,7 @@ export function createConversationPanel({
   let decisionError = null;
   let statusMessage = '';
   let composing = false;
+  let deferredSync = null;
   let expanded = false;
   let threadScroll = 0;
   let guestSeq = 0;
@@ -313,6 +314,7 @@ export function createConversationPanel({
     decisionError = null;
     statusMessage = '';
     composing = false;
+    deferredSync = null;
     expanded = false;
     threadScroll = 0;
     guestSeq = 0;
@@ -341,11 +343,21 @@ export function createConversationPanel({
   }
 
   function syncPanel({ scrollBottom = false, focusSelector = null } = {}) {
-    captureScroll();
-    if (scrollBottom) threadScroll = 'end';
     const slot = root.querySelector('#conversation-panel-slot');
     if (!slot) return;
     const active = document.activeElement;
+    // 한글 등 IME 조합 중에 패널 DOM을 교체하면 입력칸 조합이 끊기므로 조합 종료 뒤 한 번 반영한다.
+    if (composing && active?.id === 'conversation-input' && active.isConnected && slot.contains(active)) {
+      deferredSync = {
+        scrollBottom: Boolean(deferredSync?.scrollBottom || scrollBottom),
+        focusSelector: focusSelector ?? deferredSync?.focusSelector ?? null,
+      };
+      return;
+    }
+    composing = false;
+    deferredSync = null;
+    captureScroll();
+    if (scrollBottom) threadScroll = 'end';
     const activeInPanel = slot.contains(active);
     const activeId = activeInPanel && active.id ? '#' + CSS.escape(active.id) : null;
     const inputSelection = activeId === '#conversation-input' ? [active.selectionStart, active.selectionEnd] : null;
@@ -358,6 +370,16 @@ export function createConversationPanel({
     if (inputSelection && target?.id === 'conversation-input') target.setSelectionRange(...inputSelection);
   }
 
+  function flushDeferredSync() {
+    if (!deferredSync) return;
+    const next = deferredSync;
+    const here = ctx;
+    deferredSync = null;
+    setTimeout(() => {
+      if (ctx && ctx === here) syncPanel(next);
+    }, 0);
+  }
+
   function updateComposerControls() {
     const slot = root.querySelector('#conversation-panel-slot');
     if (!slot) return;
@@ -365,7 +387,7 @@ export function createConversationPanel({
     const count = codePointLength(trimmed);
     const over = count > MAX_CODE_POINTS;
     const examples = slot.querySelector('#conversation-examples');
-    if (examples) examples.hidden = Boolean(draft) || Boolean(turns.length);
+    if (examples) examples.hidden = Boolean(draft) || sending || Boolean(turns.length);
     const counter = slot.querySelector('#conversation-count');
     if (counter) {
       counter.textContent = `${count} / ${MAX_CODE_POINTS}`;
@@ -1038,8 +1060,8 @@ export function createConversationPanel({
       const loadWarn = loadError
         ? `<div class="conv-inline-error" role="status">${icon('triangle-alert')}<div><p>${esc(errorText(loadError))}</p><div class="conv-error-actions"><button type="button" class="action secondary compact" data-conv="reload">다시 불러오기</button></div></div></div>`
         : '';
-      const intro = !turns.length ? `<div id="conversation-examples" class="conv-ghost-prompts" aria-label="질문 예시" ${draft ? 'hidden' : ''}>
-        ${EXAMPLES.map(text => `<button type="button" class="conv-example" data-conv="example" data-message="${esc(text)}" ${composerLocked ? 'disabled' : ''}>${esc(text)}<span aria-hidden="true">↗</span></button>`).join('')}</div>` : '';
+      const intro = !turns.length ? `<div id="conversation-examples" class="conv-ghost-prompts" aria-label="질문 예시" ${draft || sending ? 'hidden' : ''}>
+        ${EXAMPLES.map(text => `<button type="button" class="conv-example" data-conv="example" data-message="${esc(text)}" ${composerLocked ? 'disabled' : ''}><span>${esc(text)}</span><span aria-hidden="true" class="conv-example-arrow">↗</span></button>`).join('')}</div>` : '';
       threadContent = `${earlierBanner}${loadWarn}${intro}<div class="hc-messages">${turns.map(renderTurn).join('')}</div>`;
     }
 
@@ -1095,7 +1117,15 @@ export function createConversationPanel({
   });
 
   root.addEventListener('compositionend', (event) => {
-    if (event.target.id === 'conversation-input') composing = false;
+    if (event.target.id !== 'conversation-input') return;
+    composing = false;
+    flushDeferredSync();
+  });
+
+  root.addEventListener('focusout', (event) => {
+    if (event.target.id !== 'conversation-input' || !composing) return;
+    composing = false;
+    flushDeferredSync();
   });
 
   root.addEventListener('input', (event) => {

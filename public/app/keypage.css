@@ -1067,23 +1067,6 @@
   margin: 31px auto 0;
   text-align: center;
 }
-.journey-eyebrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 11px;
-  color: #847294;
-  letter-spacing: .02em;
-  margin: 0 0 0;
-}
-.journey-eyebrow > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #a89ad4;
-  box-shadow: 0 0 0 4px #f0ebfa;
-}
 .journey-scene {
   height: 340px;
   max-width: 1000px;
@@ -1276,45 +1259,6 @@
   margin: 18px 0 0;
   min-height: 27px;
 }
-.journey-reassurance {
-  font-size: 12px;
-  line-height: 1.8;
-  color: #86788f;
-  margin: 5px 0 0;
-  min-height: 22px;
-}
-.journey-tasks {
-  list-style: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 20px;
-  margin: 22px 0 0;
-  padding: 0;
-}
-.journey-tasks li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10px;
-  color: #93879e;
-  line-height: 1.8;
-  white-space: nowrap;
-}
-.journey-tasks li > span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #d8d0e2;
-  flex: none;
-}
-.journey-tasks li.is-current {
-  color: #785b9e;
-}
-.journey-tasks li.is-current > span {
-  background: #aa94c6;
-  box-shadow: 0 0 0 3px #f0e9f8;
-}
 .journey-actions {
   display: flex;
   align-items: center;
@@ -1333,15 +1277,6 @@
 }
 .journey-actions button:hover {
   color: #88739f;
-}
-.journey-refresh {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.journey-refresh .icon {
-  width: 13px;
-  height: 13px;
 }
 .journey-run-info {
   max-width: 360px;
@@ -1368,6 +1303,12 @@
 }
 .journey-run-info[open] > summary .icon {
   transform: rotate(180deg);
+}
+.journey-run-info > p {
+  margin: 10px 0 0;
+}
+.journey-run-info > .region-chip {
+  margin-top: 8px;
 }
 .journey-run-info dl {
   padding: 15px 18px;
@@ -1522,15 +1463,8 @@
   .journey-page {
     min-height: calc(100dvh - var(--topbar-h) - 130px);
   }
-  .journey-return {
-    font-size: 10px;
-  }
   .journey-content {
     margin-top: 25px;
-  }
-  .journey-eyebrow {
-    font-size: 10px;
-    gap: 7px;
   }
   .journey-scene {
     height: 280px;
@@ -1598,21 +1532,6 @@
   #journey-status {
     font-size: 12px;
     margin-top: 16px;
-  }
-  .journey-reassurance {
-    font-size: 10px;
-    line-height: 1.9;
-    max-width: 280px;
-    margin: 4px auto 0;
-  }
-  .journey-tasks {
-    gap: 13px;
-    margin-top: 18px;
-    flex-wrap: wrap;
-  }
-  .journey-tasks li {
-    font-size: 9px;
-    gap: 5px;
   }
   .journey-actions {
     margin-top: 22px;
