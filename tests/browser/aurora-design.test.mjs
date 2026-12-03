@@ -137,13 +137,12 @@ for (const width of [1440, 390]) {
       assert.match(await summary.innerText(), /84㎡형 · 전용 84\.0000㎡/);
       if (width === 1440) assert.match(await summary.innerText(), /공급 112\.40㎡/);
       assert.equal(await summary.getByRole('link', { name: '다른 공고 보기' }).getAttribute('href'), '#notices');
-      const details = page.locator('#condition-details');
-      const conditions = page.locator('[data-action="toggle-condition-details"]');
-      assert.equal(await conditions.getAttribute('aria-expanded'), 'false');
-      await conditions.click();
-      await details.getByText('공고 번호', { exact: true }).waitFor();
-      await conditions.click();
-      assert.equal(await details.isVisible(), false);
+      // 분석 조건은 펼침 없이 일반 텍스트 제목과 다섯 항목 개요로 보인다.
+      const conditionBar = page.getByRole('region', { name: '분석 조건' });
+      assert.equal(await conditionBar.locator('.condition-key').evaluate(el => el.tagName), 'SPAN');
+      assert.equal(await page.locator('[data-action="toggle-condition-details"], #condition-details, details.condition-bar').count(), 0);
+      await conditionBar.locator('#analysis-conditions').getByText('공고 번호', { exact: true }).waitFor();
+      assert.equal(await conditionBar.locator('.condition-area strong').innerText(), '84㎡형');
 
       const tabs = page.locator('.analysis-tabs a');
       assert.deepEqual(await tabs.allInnerTexts(), ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서']);

@@ -758,10 +758,12 @@
 }
 .analysis-context .condition-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   min-width: 0;
-  padding: 10px 14px 8px;
+  min-height: 50px;
+  padding: 9px 14px;
 }
 .analysis-context .condition-head .condition-key {
   padding: 0;
@@ -770,7 +772,7 @@
 }
 .analysis-context .condition-head .region-chip {
   flex: 0 1 auto;
-  max-width: none;
+  max-width: 100%;
   min-width: 0;
   padding: 4px 8px;
   line-height: 1.5;
@@ -789,6 +791,12 @@
   font-size: 12px;
   border-radius: 8px;
   flex: none;
+}
+.analysis-context .condition-head .condition-edit-placeholder {
+  display: inline-flex;
+  align-items: center;
+  visibility: hidden;
+  pointer-events: none;
 }
 .analysis-context .condition-edit-btn .condition-edit-label {
   position: static;
@@ -810,10 +818,11 @@
   padding: 6px 14px 12px;
   border-radius: 0;
 }
+.analysis-context .condition-overview .condition-item:not([hidden]),
 .analysis-results .condition-overview .condition-item:not([hidden]) {
   display: grid;
-  flex: 0 0 auto;
-  min-width: max-content;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   padding: 0;
   border: 0;
@@ -830,8 +839,13 @@
   white-space: nowrap;
   overflow: visible;
   text-overflow: clip;
-  overflow-wrap: normal;
+  overflow-wrap: break-word;
   word-break: normal;
+}
+.analysis-context .condition-scope strong {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 .selection-copy > strong {
   word-break: keep-all;
@@ -839,8 +853,9 @@
 }
 @media (max-width: 760px) {
   .analysis-context .condition-head {
-    gap: 8px;
-    padding: 9px 12px 6px;
+    gap: 6px 8px;
+    min-height: 44px;
+    padding: 7px 12px;
   }
   .analysis-context .condition-head .condition-key {
     display: inline-flex;
@@ -856,7 +871,7 @@
   }
   .analysis-context .condition-overview {
     padding: 6px 12px 10px;
-    gap: 8px 18px;
+    gap: 8px 16px;
   }
   .analysis-context .condition-item strong {
     font-size: 12px;
@@ -2697,13 +2712,6 @@ body[data-workspace-view=chat] .full-chat-workspace {
   .home-notice-grid > :nth-child(n+3) {
     display: none;
   }
-}
-.condition-head button.condition-key {
-  min-height: 28px;
-  border: 0;
-  background: none;
-  padding: 0;
-  cursor: pointer;
 }
 [hidden] {
   display: none !important;

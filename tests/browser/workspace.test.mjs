@@ -434,7 +434,10 @@ for (const [width, size] of [[1920, 5], [390, 3]]) {
       await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
       await assertChoices();
       await prices.locator('.notice-price-detail:visible').getByRole('heading', { name: '분양가 구성' }).waitFor();
-      await page.locator('[data-action="toggle-condition-details"]').click();
+      // 같은 탭의 재렌더(실거래 종류 전환)에서도 선택이 유지된다.
+      await page.getByRole('button', { name: '분양권', exact: true }).click();
+      await assertChoices();
+      await page.getByRole('button', { name: '아파트 매매', exact: true }).click();
       await assertChoices();
       if (width === 1920) {
         await page.locator('[data-action="toggle-rail"]').click();
@@ -575,8 +578,9 @@ test('게스트 예시 화면에서도 같은 화면 재렌더는 표 선택을 
     await sort.click();
     await prices.getByRole('button', { name: '다음' }).click();
     await prices.locator('[data-price-expand]:visible').first().click();
-    // 같은 예시 화면에서 분석 조건을 펼쳐 재렌더해도 선택이 유지된다.
-    await page.locator('[data-action="toggle-condition-details"]').click();
+    // 같은 예시 화면을 다시 그려도(메뉴 접기·실거래 종류 전환) 선택이 유지된다.
+    await page.locator('[data-action="toggle-rail"]').click();
+    await page.getByRole('button', { name: '분양권', exact: true }).click();
     assert.equal(await filter.inputValue(), '101');
     assert.equal(await sort.innerText(), '합계 높은 순');
     assert.equal(await prices.locator('[data-price-page-status]').innerText(), '6–8 / 8개');
@@ -1378,18 +1382,19 @@ test('a completed run opens each source independently, binds its snapshot and re
     assert.equal(await p.locator('.analysis-tabs a[aria-current]').innerText(), '가격 비교');
     assert.equal(requests.length, 0);
     const firstNews = pauseNextNews();
+    // 조건 요약이 없는 상태로 뉴스 탭에 들어가면 펼침 없이 조건을 자동 조회한다(일시 오류 503).
+    conditionStatus = 503;
     await p.getByRole('link', { name: '지역 뉴스', exact: true }).click();
     await firstNews.started;
     await p.getByText('뉴스를 조회하고 있습니다.', { exact: true }).waitFor();
     assert.equal(await p.locator('#ref-query-action').getAttribute('aria-disabled'), 'true');
-    conditionStatus = 503;
-    await p.locator('#analysis-conditions').click();
-    await p.getByRole('button', { name: '조건 다시 조회' }).waitFor();
+    await p.locator('.condition-message').getByRole('button', { name: '조건 다시 조회' }).waitFor();
     conditionStatus = 200;
     await p.getByRole('button', { name: '조건 다시 조회' }).click();
-    await p.locator('.condition-detail').getByText('84㎡형(전용면적 정수부)', { exact: true }).waitFor();
-    assert.equal(await p.locator('.condition-detail').getByText('±5%').count(), 0);
-    await p.locator('#analysis-conditions').click();
+    await p.locator('#analysis-conditions .condition-area').getByText('84㎡형', { exact: true }).waitFor();
+    assert.equal(await p.locator('#analysis-conditions').getByText('±5%').count(), 0);
+    assert.equal(await p.locator('#analysis-conditions').getByText('(전용면적 정수부)').count(), 0);
+    assert.equal(await p.locator('.condition-message').count(), 0);
     conditionStatus = 403;
     assert.equal(requests.length, 1);
     firstNews.resume();
@@ -1571,16 +1576,15 @@ for (const width of [1440, 390]) {
       await p.locator('.big-calendar').waitFor();
       assert.equal(await p.locator('[data-view=calendar]').evaluate(e => e === document.activeElement), true);
       await p.goto(origin + '/#sample/saved');
-      const conditions = p.getByRole('button', { name: '분석 조건', exact: true });
       if (width === 1440) {
         await p.getByRole('button', { name: '메뉴 접기', exact: true }).click();
         assert.equal(await p.locator('.rail-toggle').getAttribute('aria-expanded'), 'false');
         await p.getByRole('button', { name: '메뉴 펼치기', exact: true }).click();
       }
-      await conditions.click();
-      await p.locator('.condition-detail').getByText('84㎡형(전용면적 정수부)', { exact: true }).waitFor();
-      assert.equal(await p.locator('.condition-detail').getByText('±5%').count(), 0);
-      await conditions.click();
+      // 분석 조건은 펼침 버튼 없이 짧은 비교 기준을 바로 보여 준다.
+      assert.equal(await p.getByRole('button', { name: '분석 조건', exact: true }).count(), 0);
+      await p.locator('#analysis-conditions .condition-area').getByText('84㎡형', { exact: true }).waitFor();
+      assert.equal(await p.locator('#analysis-conditions').getByText('±5%').count(), 0);
       const sale = p.getByRole('region', { name: '아파트 매매 단지별 통계' });
       await sale.getByRole('cell', { name: '51,500.00005', exact: true }).waitFor();
       assert.equal(await p.locator('.notice-series strong').innerText(), '7억 1,000만 원');
@@ -2181,8 +2185,8 @@ test('Q-52 groups housing types by area class in notice dialog, displays criteri
     // 3) 이전 ±5% 저장 결과도 화면에서 깨짐 없이 계속 읽힌다(읽기 호환).
     mode = 'legacy';
     await page.reload();
-    await page.getByRole('button', { name: '분석 조건', exact: true }).click();
-    await page.locator('.condition-detail').getByText('±5%', { exact: true }).waitFor();
+    // 공급면적 ±5% 기준은 펼침 없이 조건 바 개요에 바로 보인다.
+    await page.locator('#analysis-conditions .condition-area').getByText('112.40㎡ (±5%)', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -2304,7 +2308,7 @@ for (const width of [1440, 390]) {
       assert.equal((await items.nth(1).locator('.history-area').innerText()).trim(), '84㎡형 · 084.9811C');
       assert.deepEqual(await page.evaluate(() => window.rpcCalls.filter((c) => c.name === 'list_recent_analyses').map((c) => c.args)).then((a) => a[0]), { p_limit: 30 });
 
-      // 뉴스 탭에 바로 들어가도 본인 실행의 저장된 평형을 표시한다. 비교·가격은 별도로 조회하지 않는다.
+      // 뉴스 탭에 바로 들어가도 본인 실행의 저장된 평형을 표시한다. 가격은 표시하지 않는다.
       await page.goto(origin + '/#run/' + saved.analysisId + '/' + saved.runId + '/news');
       const summary = page.getByRole('region', { name: '선택한 집' });
       await summary.getByText(saved.title, { exact: true }).waitFor();
@@ -2319,12 +2323,261 @@ for (const width of [1440, 390]) {
       await page.getByText('공고 소재지 확인 필요', { exact: true }).waitFor();
       assert.equal(await summary.locator('.selection-area').count(), 0);
       assert.equal(await summary.getByRole('link', { name: '다른 공고 보기' }).getAttribute('href'), '#notices');
-      assert.equal(comparisonReads, 0);
+      // 결과 조회는 조건 바 요약을 자동으로 채우는 실행별 1회뿐이며 가격은 표시하지 않는다.
+      for (let i = 0; i < 50 && comparisonReads < 2; i++) await page.waitForTimeout(20);
+      assert.equal(comparisonReads, 2);
+      assert.equal(await page.locator('hc-notice-prices, .selection-price').count(), 0);
       assert.equal(newsReads, 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.deepEqual(errors, []);
     } finally {
       await ctx.close();
+    }
+  });
+}
+
+// 분석 상단 공통 영역: 분석 조건은 일반 텍스트, 탭 전환은 탭 바 위치·포커스를 유지한다(합성 자료).
+const analysisTabNames = ['가격 비교', '내 자금', '출퇴근', '지역 뉴스', '보고서'];
+
+async function tabBarState(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector('.analysis-context .analysis-tabs');
+    const current = document.querySelector('.analysis-tabs a[aria-current="page"]');
+    return {
+      top: bar.getBoundingClientRect().top,
+      scrollY: window.scrollY,
+      current: current?.textContent.trim() ?? null,
+      focused: Boolean(current) && document.activeElement === current,
+      activeTag: document.activeElement?.tagName ?? null,
+      conditionHeight: document.querySelector('.analysis-context .condition-bar').getBoundingClientRect().height,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+}
+
+async function settleFrames(page, wait = 120) {
+  await page.waitForTimeout(wait);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+// 가격 비교 탭에서 중간(탭 바가 아직 고정되기 전) 또는 깊은(sticky 고정) 위치로 스크롤한다.
+async function scrollComparison(page, depth) {
+  const result = await page.evaluate(depth => {
+    const ctx = document.querySelector('.analysis-context');
+    const stickyTop = parseFloat(getComputedStyle(ctx).top) || 0;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    const naturalTop = ctx.getBoundingClientRect().top;
+    const trigger = Math.max(0, naturalTop - stickyTop);
+    const max = document.documentElement.scrollHeight - innerHeight;
+    const y = depth === 'middle' ? Math.floor(trigger / 2) : Math.min(max, Math.ceil(trigger) + 700);
+    window.scrollTo({ top: y, behavior: 'instant' });
+    return { y: window.scrollY, trigger, max, sticky: Math.abs(ctx.getBoundingClientRect().top - stickyTop) < 1 };
+  }, depth);
+  assert.ok(result.y > 0, `스크롤 위치가 0보다 커야 합니다: ${JSON.stringify(result)}`);
+  if (depth === 'deep') {
+    assert.ok(result.y > result.trigger + 100, `가격 비교 탭이 sticky 깊이까지 길어야 합니다: ${JSON.stringify(result)}`);
+    assert.equal(result.sticky, true);
+  }
+  await settleFrames(page, 30);
+  return result;
+}
+
+async function expectTabSwitch(page, label, target, perform, { from = null } = {}) {
+  const before = await tabBarState(page);
+  if (from) assert.equal(before.current, from, label);
+  await perform();
+  await page.waitForFunction(name =>
+    document.querySelector('.analysis-tabs a[aria-current="page"]')?.textContent.trim() === name, target);
+  await settleFrames(page);
+  const after = await tabBarState(page);
+  const detail = `${label}: ${JSON.stringify({ before, after })}`;
+  assert.ok(Math.abs(after.top - before.top) <= 2, '탭 바 위치가 유지되어야 합니다 — ' + detail);
+  assert.equal(after.focused, true, '새 탭에 포커스가 있어야 합니다 — ' + detail);
+  if (before.scrollY > 0) assert.ok(after.scrollY > 0, '페이지 최상단으로 튀지 않아야 합니다 — ' + detail);
+  assert.equal(after.overflow, false, detail);
+  return { before, after };
+}
+
+const tabLink = (page, name) => page.locator('.analysis-tabs a').filter({ hasText: new RegExp('^' + name + '$') });
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`분석 조건은 일반 텍스트이고 탭 전환이 탭 바 위치·포커스를 유지한다 at ${width}px (합성 자료)`, async () => {
+    const context = await browser.newContext({ viewport: { width, height } });
+    const sample = (await comparisonWithPriceRows()).json.result;
+    // 긴 지역명과 긴 계약 기간도 잘리지 않아야 한다(합성 값).
+    sample.regionDecision.priority.name = '경기도 화성시 동탄출장소 청계동';
+    sample.regionDecision.priority.conclusion = 'held';
+    sample.regionDecision.priority.unresolvedRows = 1;
+    Object.assign(sample.conditions.period, { start: '2025-11-28', end: '2026-11-27' });
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      return url.pathname === '/app/assets/comparison-example.json' ? route.fulfill({ json: sample }) : route.continue();
+    });
+    try {
+      const page = await context.newPage(), errors = [];
+      page.setDefaultTimeout(7000);
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto(origin + '/#sample/saved');
+      await page.locator('hc-notice-prices [data-price-page-status]').waitFor();
+
+      // 1) 분석 조건은 버튼·details가 아닌 일반 텍스트이며, 필터 아이콘은 조건 변경 버튼에만 있다.
+      const bar = page.locator('.analysis-context .condition-bar');
+      assert.equal(await bar.evaluate(el => el.tagName), 'SECTION');
+      const key = bar.locator('.condition-key');
+      assert.equal(await key.innerText(), '분석 조건');
+      assert.equal(await key.evaluate(el => el.tagName), 'SPAN');
+      assert.equal(await key.locator('svg').count(), 0);
+      assert.equal(await page.locator('.analysis-context details, .analysis-context summary, [data-action="toggle-condition-details"], #condition-details').count(), 0);
+      assert.equal(await page.locator('.analysis-context use[href$="#chevron-down"], .selection-change svg').count(), 0);
+      const visibleIcons = await bar.locator('svg:visible').evaluateAll(icons => icons.map(svg =>
+        [svg.querySelector('use')?.getAttribute('href')?.split('#')[1], svg.closest('button')?.dataset.action ?? null]));
+      assert.deepEqual(visibleIcons, [['sliders-horizontal', 'edit-conditions']]);
+      const editButton = page.getByRole('button', { name: '조건 변경', exact: true });
+      await editButton.click();
+      await page.locator('#condition-editor-dialog[open]').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#condition-editor-dialog[open]').waitFor({ state: 'detached' });
+
+      // 2) 상단 비교 기준은 짧게, 긴 지역명·계약 기간은 잘리지 않고 가로 넘침이 없다.
+      const overview = page.locator('#analysis-conditions');
+      assert.equal(await overview.locator('.condition-area strong').innerText(), '84㎡형');
+      assert.equal(await overview.getByText('(전용면적 정수부)').count(), 0);
+      assert.equal(await overview.locator('.condition-scope strong').innerText(), '경기도 화성시 동탄출장소 청계동 · 판정 보류');
+      assert.equal(await overview.locator('.condition-period strong').innerText(), '2025.11.28 – 2026.11.27');
+      for (const cls of ['condition-notice', 'condition-model', 'condition-scope', 'condition-period', 'condition-area']) {
+        const box = await overview.locator('.' + cls).evaluate(el => {
+          const strong = el.querySelector('strong');
+          const rect = el.getBoundingClientRect();
+          return { visible: rect.width > 0 && getComputedStyle(el).display !== 'none',
+            clipped: strong.scrollWidth > strong.clientWidth + 1, right: rect.right, inner: innerWidth };
+        });
+        assert.equal(box.visible, true, cls);
+        assert.equal(box.clipped, false, cls);
+        assert.ok(box.right <= box.inner, cls);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const headHeight = await page.locator('.analysis-context .condition-head').evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(headHeight >= (width > 760 ? 50 : 44) - 0.5, String(headHeight));
+
+      // 3) 긴 탭 ↔ 짧은 탭 전환(클릭·화살표·Home·End·Enter·Space): 탭 바 위치와 포커스를 유지한다.
+      const conditionHeights = new Set();
+      for (const depth of ['middle', 'deep']) {
+        await scrollComparison(page, depth);
+        let r = await expectTabSwitch(page, depth + ' 클릭 → 출퇴근', '출퇴근', () => tabLink(page, '출퇴근').click(), { from: '가격 비교' });
+        conditionHeights.add(r.before.conditionHeight).add(r.after.conditionHeight);
+        await expectTabSwitch(page, depth + ' 클릭 → 가격 비교', '가격 비교', () => tabLink(page, '가격 비교').click());
+
+        await scrollComparison(page, depth);
+        await tabLink(page, '가격 비교').evaluate(el => el.focus({ preventScroll: true }));
+        r = await expectTabSwitch(page, depth + ' ArrowRight → 내 자금', '내 자금', () => page.keyboard.press('ArrowRight'));
+        conditionHeights.add(r.after.conditionHeight);
+        await expectTabSwitch(page, depth + ' ArrowLeft → 가격 비교', '가격 비교', () => page.keyboard.press('ArrowLeft'));
+
+        await scrollComparison(page, depth);
+        await tabLink(page, '가격 비교').evaluate(el => el.focus({ preventScroll: true }));
+        r = await expectTabSwitch(page, depth + ' End → 보고서', '보고서', () => page.keyboard.press('End'));
+        conditionHeights.add(r.after.conditionHeight);
+        await expectTabSwitch(page, depth + ' Home → 가격 비교', '가격 비교', () => page.keyboard.press('Home'));
+
+        await scrollComparison(page, depth);
+        await tabLink(page, '지역 뉴스').evaluate(el => el.focus({ preventScroll: true }));
+        r = await expectTabSwitch(page, depth + ' Enter → 지역 뉴스', '지역 뉴스', () => page.keyboard.press('Enter'));
+        conditionHeights.add(r.after.conditionHeight);
+        await tabLink(page, '가격 비교').evaluate(el => el.focus({ preventScroll: true }));
+        await expectTabSwitch(page, depth + ' Space → 가격 비교', '가격 비교', () => page.keyboard.press(' '));
+        await scrollComparison(page, depth);
+        await tabLink(page, '내 자금').evaluate(el => el.focus({ preventScroll: true }));
+        await expectTabSwitch(page, depth + ' Space → 내 자금', '내 자금', () => page.keyboard.press(' '));
+        // 현재 탭에서 Space를 눌러도 페이지가 스크롤되지 않고 포커스가 남는다.
+        const still = await tabBarState(page);
+        await page.keyboard.press(' ');
+        await settleFrames(page, 60);
+        const stillAfter = await tabBarState(page);
+        assert.ok(Math.abs(stillAfter.scrollY - still.scrollY) <= 1 && stillAfter.focused, JSON.stringify({ still, stillAfter }));
+        await expectTabSwitch(page, depth + ' 클릭 복귀', '가격 비교', () => tabLink(page, '가격 비교').click());
+      }
+      // 조건 변경 버튼이 있는 탭과 없는 탭에서 조건 바 높이가 같다.
+      assert.equal(conditionHeights.size, 1, JSON.stringify([...conditionHeights]));
+      assert.equal(await tabLink(page, '내 자금').getAttribute('role'), null);
+      assert.equal(await tabLink(page, '내 자금').getAttribute('tabindex'), null);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`인증 실행의 해시 이동·뒤로/앞으로·지연 근거 재렌더에서도 탭 바와 가격표 상태를 유지한다 at ${width}px (합성 자료)`, async () => {
+    const context = await browser.newContext({ viewport: { width, height } });
+    const comparison = await comparisonWithPriceRows();
+    const rooms = comparison.json.result.noticePrice.confirmedRooms;
+    const evidence = Promise.withResolvers();
+    try {
+      await installRunReadFixture(context, ({ part }) => part === 'status' ? retryRunState('finished') : comparison);
+      await context.route('**' + retryRunPath + '/evidence', async route => {
+        await evidence.promise;
+        await route.fulfill({ json: { ...retryRun, contractVersion: 'comparison-evidence-detail/v1',
+          priceBreakdowns: rooms.map(room => ({ room: room.room, salePrice: { won: room.salePriceWon, items: [] } })) } }).catch(() => {});
+      });
+      await context.route('**' + retryRunPath + '/conversation', route => route.fulfill({ json: { ...retryRun,
+        contractVersion: 'analysis-conversation/v1', turns: [], previousRunId: null, hasEarlier: false } }));
+      await context.route('**' + retryRunPath + '/upload-supplement', route => route.fulfill(temporaryReadError));
+      const page = await context.newPage(), errors = [];
+      page.setDefaultTimeout(7000);
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto(origin + '/' + retryRunHash);
+      const prices = page.locator('hc-notice-prices');
+      const filter = prices.locator('[data-price-filter]'), sort = prices.getByRole('button', { name: '합계 정렬' });
+      await prices.locator('[data-price-page-status]').waitFor();
+      await page.getByRole('heading', { name: '공고 PDF 보완 상태를 불러오지 못했습니다' }).waitFor();
+      await filter.selectOption('101');
+      await sort.click();
+      assert.equal(await page.locator('.analysis-context .condition-key').evaluate(el => el.tagName), 'SPAN');
+
+      // 지연 근거 도착 재렌더: 같은 탭이면 스크롤·탭 바·포커스·가격표 선택이 그대로다.
+      await scrollComparison(page, 'deep');
+      await tabLink(page, '가격 비교').evaluate(el => el.focus({ preventScroll: true }));
+      const beforeEvidence = await tabBarState(page);
+      evidence.resolve();
+      await prices.locator('.notice-price-components').first().waitFor({ state: 'attached' });
+      await settleFrames(page);
+      const afterEvidence = await tabBarState(page);
+      assert.ok(Math.abs(afterEvidence.top - beforeEvidence.top) <= 2, JSON.stringify({ beforeEvidence, afterEvidence }));
+      assert.ok(Math.abs(afterEvidence.scrollY - beforeEvidence.scrollY) <= 2, JSON.stringify({ beforeEvidence, afterEvidence }));
+      assert.equal(afterEvidence.focused, true);
+      assert.equal(await filter.inputValue(), '101');
+      assert.equal(await sort.innerText(), '합계 높은 순');
+
+      // 해시 라우팅으로 짧은 탭 이동.
+      await expectTabSwitch(page, '해시 → 출퇴근', '출퇴근',
+        () => page.evaluate(hash => { location.hash = hash; }, retryRunHash + '/commute'), { from: '가격 비교' });
+      const commuteHeight = (await tabBarState(page)).conditionHeight;
+      assert.equal(commuteHeight, afterEvidence.conditionHeight, '조건 요약 캐시로 조건 바 높이가 같아야 합니다');
+      assert.match(await page.locator('#analysis-conditions').innerText(), /84㎡형/);
+      // 뒤로가기: 가격 비교로 돌아오며 다른 탭을 다녀왔으므로 가격표 선택은 초기화된다(PR #24).
+      await expectTabSwitch(page, '뒤로가기 → 가격 비교', '가격 비교', () => page.goBack());
+      await prices.locator('[data-price-page-status]').getByText(/ \/ 9개$/).waitFor();
+      assert.equal(await filter.inputValue(), '');
+      assert.equal(await sort.innerText(), '합계 낮은 순');
+      // 깊게 스크롤한 뒤 앞으로가기: 짧은 탭에서도 탭 바가 튀지 않는다.
+      await scrollComparison(page, 'deep');
+      await expectTabSwitch(page, '앞으로가기 → 출퇴근', '출퇴근', () => page.goForward());
+      await expectTabSwitch(page, '클릭 → 내 자금', '내 자금', () => tabLink(page, '내 자금').click());
+      await expectTabSwitch(page, '뒤로가기 → 출퇴근', '출퇴근', () => page.goBack());
+      await expectTabSwitch(page, '클릭 → 가격 비교', '가격 비교', () => tabLink(page, '가격 비교').click());
+      // 같은 탭 재렌더(실거래 종류 전환)에서는 가격표 선택과 탭 바 위치를 유지한다.
+      await filter.selectOption('101');
+      await scrollComparison(page, 'deep');
+      const beforeRerender = await tabBarState(page);
+      await page.getByRole('button', { name: '분양권', exact: true }).click();
+      await settleFrames(page);
+      const afterRerender = await tabBarState(page);
+      assert.ok(Math.abs(afterRerender.top - beforeRerender.top) <= 2, JSON.stringify({ beforeRerender, afterRerender }));
+      assert.equal(await filter.inputValue(), '101');
+      assert.deepEqual(errors, []);
+    } finally {
+      evidence.resolve();
+      await context.close();
     }
   });
 }
