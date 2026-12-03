@@ -96,6 +96,35 @@ class LLMRefusalError(AgentLLMError):
         super().__init__('llm_refused', 'LLM이 응답을 거절했습니다.', retryable=False)
 
 
+def web_failure_diagnostics(exc):
+    """외부 검색 실패를 운영 진단 코드·숫자로 바꾼다(Q-66). 오류 메시지·응답 본문은 담지 않는다."""
+    preset = getattr(exc, 'web_diagnostics', None)
+    if isinstance(preset, dict) and isinstance(preset.get('code'), str):
+        return dict(preset)
+    status = exc.http_status if type(exc.http_status) is int and 100 <= exc.http_status <= 599 else None
+    if isinstance(exc, LLMTimeoutError):
+        diagnostics = {'code': 'timeout'}
+    elif isinstance(exc, LLMRateLimitError):
+        diagnostics = {'code': 'http_429'}
+    elif isinstance(exc, LLMUpstreamError):
+        diagnostics = {'code': 'http_5xx'}
+    elif isinstance(exc, LLMAuthError):
+        diagnostics = {'code': 'http_auth'}
+    elif exc.code == 'llm_network_error':
+        diagnostics = {'code': 'network_error'}
+    elif exc.code in ('llm_web_bad_response', 'llm_invalid_json', 'llm_response_too_large', 'llm_incomplete_response'):
+        diagnostics = {'code': 'format_error'}
+    elif exc.code == 'llm_web_invalid_query':
+        diagnostics = {'code': 'blocked_query'}
+    elif status is not None and 400 <= status <= 499:
+        diagnostics = {'code': 'http_4xx'}
+    else:
+        diagnostics = {'code': 'error'}
+    if status is not None:
+        diagnostics['httpStatus'] = status
+    return diagnostics
+
+
 def _read_secret_field(path, name, *, private=True):
     try:
         info = path.lstat()
@@ -487,13 +516,18 @@ class OpenAIResponsesProvider(LLMProvider):
         }
         data, latency_ms, attempts = self._request_response(payload, web_search=True, timeout_seconds=timeout_seconds)
         try:
-            passages, billable_searches = extract_web_result(data)
-        except WebResponseFormatError:
-            raise LLMBadResponseError('llm_web_bad_response', '완료된 공개 웹 검색과 근거 응답을 확인할 수 없습니다.') from None
+            passages, billable_searches, subcalls = extract_web_result(data)
+        except WebResponseFormatError as exc:
+            failure = LLMBadResponseError('llm_web_bad_response', '완료된 공개 웹 검색과 근거 응답을 확인할 수 없습니다.')
+            # 운영 진단용 코드·개수만 붙인다(Q-66). 응답 본문·URL·검색어는 담지 않는다.
+            failure.web_diagnostics = {'code': exc.code}
+            if exc.completed is not None:
+                failure.web_diagnostics.update(completedSubcalls=exc.completed, incompleteSubcalls=exc.incomplete)
+            raise failure from None
         usage = _responses_usage(data, provider_name=self.name, model=self.model, latency_ms=latency_ms,
                                  attempts=attempts, web_search_calls=billable_searches)
         usage['webSearchCalls'] = billable_searches
-        return {'passages': passages, 'usage': usage}
+        return {'passages': passages, 'usage': usage, 'subcalls': subcalls}
 
     def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
                            timeout_seconds=None):
@@ -1059,7 +1093,10 @@ class StubProvider(LLMProvider):
         entry = self._web_scripted.pop(0)
         if isinstance(entry, Exception):
             raise entry
-        return {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
+        result = {'passages': entry['passages'], 'usage': entry.get('usage', usage)}
+        if 'subcalls' in entry:
+            result['subcalls'] = entry['subcalls']
+        return result
 
     def read_pdf_documents(self, pdf_documents, *, instructions, question, response_schema, schema_name,
                            timeout_seconds=None):

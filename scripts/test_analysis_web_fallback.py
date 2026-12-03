@@ -1,8 +1,11 @@
 """합성 분석과 검색 대역으로 분석·외부 근거·법령 판본 검증과 오류 시 표시를 검사한다."""
+import json
 import unittest
 
 from agent_legal_web import classify_official_law
-from agent_llm import LLMTimeoutError, StubProvider
+from agent_llm import (
+    LLMAuthError, LLMBadResponseError, LLMRateLimitError, LLMTimeoutError, LLMUpstreamError, StubProvider,
+)
 from agent_orchestrator import run_turn
 
 
@@ -675,6 +678,95 @@ class AnalysisWebFallbackTests(unittest.TestCase):
         self.assertNotIn('__', result['answer'])
         self.assertIn('합성 A선은 2028년 개통 예정으로 안내됩니다. [1]', result['answer'])
         self.assertIn('합성 B선은 기본계획 검토 단계입니다. [1]', result['answer'])
+
+
+def run_with_clock(plan, search, message='공공기관이 안내한 일반 기준은 무엇인가요?', elapsed=1.25):
+    """합성 시계: 검색 직전 100초, 직후 100+elapsed초."""
+    ticks = iter((100.0, 100.0 + elapsed))
+    provider = StubProvider(scripted=[plan], web_scripted=[] if search is None else [search])
+    result = run_turn(message, {'comparison': {}}, provider, monotonic=lambda: next(ticks))
+    return result, provider.web_calls
+
+
+class WebDiagnosticsTests(unittest.TestCase):
+    """Q-66: 외부 검색 결과 코드·숫자만 usage.webDiagnostics에 남긴다(합성 자료)."""
+
+    QUERY = '합성 인근 지하철 개통 예정 노선'
+
+    def assert_private(self, diagnostics):
+        self.assertLessEqual(set(diagnostics), {
+            'code', 'elapsedMs', 'completedSubcalls', 'incompleteSubcalls', 'citedPassages', 'httpStatus',
+        })
+        self.assertRegex(diagnostics['code'], r'^[a-z][a-z0-9_]{1,47}$')
+        for key, value in diagnostics.items():
+            if key != 'code':
+                self.assertIs(type(value), int, key)
+        dumped = json.dumps(diagnostics, ensure_ascii=False)
+        for leaked in (self.QUERY, '지하철', 'https', 'example', SOURCE['label'], FACT['text'], '?'):
+            self.assertNotIn(leaked, dumped)
+
+    def test_ok_partial_and_no_citations_codes(self):
+        cases = (
+            ({'passages': [FACT], 'subcalls': {'completed': 2, 'incomplete': 0}},
+             {'code': 'ok', 'completedSubcalls': 2, 'incompleteSubcalls': 0, 'citedPassages': 1}),
+            ({'passages': [FACT], 'subcalls': {'completed': 1, 'incomplete': 2}},
+             {'code': 'partial_incomplete_subcalls', 'completedSubcalls': 1, 'incompleteSubcalls': 2, 'citedPassages': 1}),
+            ({'passages': [], 'subcalls': {'completed': 1, 'incomplete': 1}},
+             {'code': 'no_citations', 'completedSubcalls': 1, 'incompleteSubcalls': 1, 'citedPassages': 0}),
+            ({'passages': []}, {'code': 'no_citations', 'citedPassages': 0}),
+        )
+        for search, expected in cases:
+            with self.subTest(expected=expected['code']):
+                result, calls = run_with_clock(planned(self.QUERY), search)
+                self.assertEqual(calls, [self.QUERY])
+                diagnostics = result['usage']['webDiagnostics']
+                self.assertEqual(diagnostics, {**expected, 'elapsedMs': 1250})
+                self.assert_private(diagnostics)
+                if search['passages']:
+                    self.assertIn('18개월입니다. [1]', result['answer'])
+                else:
+                    self.assertIn('공개 출처를 확인하지 못했습니다', result['answer'])
+
+    def test_failure_codes_keep_the_unavailable_answer(self):
+        bad = LLMBadResponseError('llm_web_bad_response', '합성 형식 오류')
+        bad.web_diagnostics = {'code': 'all_subcalls_incomplete', 'completedSubcalls': 0, 'incompleteSubcalls': 2}
+        cases = (
+            (LLMTimeoutError(), {'code': 'timeout'}),
+            (LLMRateLimitError(), {'code': 'http_429', 'httpStatus': 429}),
+            (LLMUpstreamError(http_status=503), {'code': 'http_5xx', 'httpStatus': 503}),
+            (LLMAuthError(http_status=403), {'code': 'http_auth', 'httpStatus': 403}),
+            (LLMBadResponseError('llm_bad_response', '합성 거절', http_status=400), {'code': 'http_4xx', 'httpStatus': 400}),
+            (LLMBadResponseError('llm_network_error', '합성 연결 오류'), {'code': 'network_error'}),
+            (LLMBadResponseError('llm_web_bad_response', '합성 형식 오류'), {'code': 'format_error'}),
+            (LLMBadResponseError('llm_invalid_json', '합성 JSON 오류'), {'code': 'format_error'}),
+            (bad, {'code': 'all_subcalls_incomplete', 'completedSubcalls': 0, 'incompleteSubcalls': 2}),
+        )
+        for error, expected in cases:
+            with self.subTest(expected=expected['code']):
+                result, calls = run_with_clock(planned(self.QUERY), error, elapsed=0.5)
+                self.assertTrue(calls)
+                self.assertIn('연결하지 못했습니다', result['answer'])
+                diagnostics = result['usage']['webDiagnostics']
+                self.assertEqual(diagnostics, {**expected, 'elapsedMs': 500})
+                self.assert_private(diagnostics)
+
+    def test_skipped_searches_record_only_a_code(self):
+        result, calls = process(planned('사용자 세종대로 175 경로'))
+        self.assertFalse(calls)
+        self.assertEqual(result['usage']['webDiagnostics'], {'code': 'blocked_query'})
+        result, calls = process(planned('공공 주택 기준'), message='웹 검색하지 말고 알려 주세요.')
+        self.assertFalse(calls)
+        self.assertEqual(result['usage']['webDiagnostics'], {'code': 'declined_by_user'})
+        provider = StubProvider(scripted=[planned(self.QUERY)], web_scripted=[])
+        result = run_turn('공공기관이 안내한 일반 기준은 무엇인가요?', {'comparison': {}}, provider,
+                          deadline=10.0, monotonic=lambda: 9.0)
+        self.assertFalse(provider.web_calls)
+        self.assertEqual(result['usage']['webDiagnostics'], {'code': 'budget_exhausted'})
+
+    def test_no_web_turn_has_no_diagnostics(self):
+        result, calls = process(planned(answer='비교에 적용한 거래 기간을 확인할 수 있습니다.'))
+        self.assertFalse(calls)
+        self.assertNotIn('webDiagnostics', result['usage'])
 
 
 if __name__ == '__main__':

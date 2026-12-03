@@ -747,6 +747,75 @@ test('queue, lease, answer/reject/fail, lease expiration, and cross-account 404 
   assert.deepEqual(expiredRow, { status: 'expired', lease_token: null, failure_code: 'lease_expired' });
 });
 
+test('Q-66 web diagnostics: installed worker calls still save, new usage key stores only codes and integers privately', async () => {
+  const owner = await createOwner();
+  const { runId } = await finishSyntheticRun(owner);
+  await as('service_role');
+  await rpc('configure_agent_settings', true, 'gpt-6.2-sol');
+
+  // 운영 작업자(e2e1cab)가 PostgREST로 보내는 이름 붙은 인자 그대로 호출한다(합성 자료).
+  const completeNamed = (lease, usage, status = 'answered') => one(`select public.complete_agent_reply(
+      p_reply_id => $1, p_generation => $2, p_lease_token => $3, p_status => $4, p_intent => $5,
+      p_answer => $6, p_citations => $7, p_proposal => null, p_usage => $8, p_validation => $9,
+      p_prompt_version => 'agent-core-v5') as reply`,
+  [lease.replyId, lease.generation, lease.leaseToken, status, status === 'answered' ? 'help' : null,
+    status === 'answered' ? '합성 외부 검색 답변입니다.' : null, json([]), json(usage), json({ status: 'passed', reasons: [] })]);
+  const submitAndClaim = async message => {
+    await as('authenticated', owner.userId);
+    await rpc('submit_analysis_chat_turn', owner.analysisId, runId, randomUUID(), message, 'help');
+    await as('service_role');
+    return rpc('claim_agent_reply', 60);
+  };
+  const storedDiagnostics = async replyId => {
+    await db.exec('reset role');
+    const row = await one('select web_diagnostics, latency_ms from private.analysis_agent_replies where id = $1', [replyId]);
+    await as('service_role');
+    return row;
+  };
+  const baseUsage = { inputTokens: 300, outputTokens: 90, latencyMs: 700, estimatedCostUsd: '0.00100000', pricingAsOf: '2026-11-12' };
+
+  // 1) 옛 형태: webDiagnostics 키가 없는 usage도 그대로 저장되고 진단 열은 null이다.
+  const legacy = await submitAndClaim('합성 질문 1');
+  assert.equal((await completeNamed(legacy, baseUsage)).reply.status, 'answered');
+  assert.deepEqual(await storedDiagnostics(legacy.replyId), { web_diagnostics: null, latency_ms: 700 });
+
+  // 2) 새 형태: 허용 키의 코드·정수만 남고 질문·URL 등 다른 키와 범위 밖 숫자는 버린다.
+  const fresh = await submitAndClaim('합성 질문 2');
+  const sent = {
+    code: 'partial_incomplete_subcalls', elapsedMs: 1250, completedSubcalls: 1, incompleteSubcalls: 1,
+    citedPassages: 2, httpStatus: 200, query: '합성 검색어', url: 'https://example.org/합성', citedPassagesExtra: 3,
+  };
+  assert.equal((await completeNamed(fresh, { ...baseUsage, webDiagnostics: sent })).reply.status, 'answered');
+  assert.deepEqual((await storedDiagnostics(fresh.replyId)).web_diagnostics, {
+    code: 'partial_incomplete_subcalls', elapsedMs: 1250, completedSubcalls: 1, incompleteSubcalls: 1,
+    citedPassages: 2, httpStatus: 200,
+  });
+
+  // 3) 거절 응답에도 남기고, 코드 형식이 틀리거나 숫자가 아니면 답변 저장은 막지 않고 진단만 버린다.
+  const rejected = await submitAndClaim('합성 질문 3');
+  await completeNamed(rejected, { ...baseUsage, webDiagnostics: { code: 'timeout', elapsedMs: 45000.5, httpStatus: 1000 } }, 'rejected');
+  assert.deepEqual((await storedDiagnostics(rejected.replyId)).web_diagnostics, { code: 'timeout' });
+  for (const [index, bad] of [{ code: 'https://example.org' }, { code: '합성 질문' }, { code: 'X' }, { elapsedMs: 5 }, 'ok', [1]].entries()) {
+    const job = await submitAndClaim(`합성 형식 오류 ${index}`);
+    assert.equal((await completeNamed(job, { ...baseUsage, webDiagnostics: bad })).reply.status, 'answered');
+    assert.equal((await storedDiagnostics(job.replyId)).web_diagnostics, null, JSON.stringify(bad));
+  }
+
+  // 4) 사용자 화면 응답에는 진단이 실리지 않고, 표와 정규화 함수는 사용자 역할에 열려 있지 않다.
+  await as('authenticated', owner.userId);
+  const history = JSON.stringify(await rpc('read_analysis_conversation', owner.analysisId, runId));
+  for (const leaked of ['webDiagnostics', 'web_diagnostics', 'partial_incomplete_subcalls', 'elapsedMs']) {
+    assert.equal(history.includes(leaked), false, leaked);
+  }
+  await db.exec('reset role');
+  for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
+    const priv = await one("select has_function_privilege($1, 'private.agent_web_diagnostics(jsonb)', 'EXECUTE') as allowed", [role]);
+    assert.equal(priv.allowed, false, role);
+    const col = await one("select has_column_privilege($1, 'private.analysis_agent_replies', 'web_diagnostics', 'SELECT') as allowed", [role]);
+    assert.equal(col.allowed, false, role);
+  }
+});
+
 test('external citations keep the legacy shape, accept public HTTPS references, and fail closed on bad data', async () => {
   const owner = await createOwner();
   const peer = await createOwner();
