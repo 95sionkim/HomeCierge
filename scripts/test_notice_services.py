@@ -393,6 +393,173 @@ class NoticeServiceTests(unittest.TestCase):
         run.return_value = mock.Mock(returncode=2, stdout=b'{"status":"kept_previous","apiAttempts":{"applyhome_remainder":3}}')
         self.assertEqual(ops.refresh_once(env), ('kept_previous', {'lastApiAttempts': {'applyhome_remainder': 3}}))
 
+    # --- 회차 결과 이유 기록(2026-12-04): kept_previous가 왜 났는지 상태 파일에서 알 수 있어야 한다. ---
+    def report_run(self, run, report, returncode=2):
+        run.return_value = mock.Mock(returncode=returncode, stdout=json.dumps(report).encode())
+        self.add_keys()
+        return ops.refresh_once(ops.worker_env(self.secrets))
+
+    @mock.patch.object(ops.subprocess, 'run')
+    def test_refresh_records_stage_and_reason_of_every_kept_previous_path(self, run):
+        for reason, stage in [('collection_deadline_exceeded', 'collect'), ('list_collection_incomplete', 'collect'),
+                              ('model_feed_collection_incomplete', 'collect'), ('observation_expired', 'collect'),
+                              ('index_size_limit_reached', 'publish_directory'),
+                              ('unexpected_os_error', 'collect'), ('rpc_error', 'publish_directory')]:
+            with self.subTest(reason=reason):
+                status, fields = self.report_run(run, {'status': 'kept_previous', 'reason': reason, 'stage': stage})
+                self.assertEqual((status, fields), ('kept_previous', {'lastReason': reason, 'lastStage': stage}))
+        status, fields = self.report_run(run, {
+            'status': 'publication_unconfirmed', 'stage': 'publish_directory', 'reason': 'rpc_error',
+            'rpcHttpStatus': 503, 'rpcCode': 'PGRST202'})
+        self.assertEqual((status, fields), ('publication_unconfirmed', {
+            'lastReason': 'rpc_error', 'lastStage': 'publish_directory',
+            'lastRpcHttpStatus': 503, 'lastRpcCode': 'PGRST202'}))
+
+    @mock.patch.object(ops.subprocess, 'run')
+    def test_refresh_records_per_scope_attempts_and_stage_on_publication(self, run):
+        status, fields = self.report_run(run, {
+            'status': 'published', 'observedAt': 'observation', 'noticeCount': 4, 'stage': 'publish_directory',
+            'collectionAttempts': [
+                {'publicationScope': 'all_available', 'status': 'deadline_exceeded', 'elapsedSeconds': 60.012},
+                {'publicationScope': 'recent_60_days', 'status': 'complete', 'elapsedSeconds': 41.5}]}, returncode=0)
+        self.assertEqual(status, 'published')
+        self.assertEqual(fields['publishedAt'], 'observation')
+        self.assertNotIn('lastReason', fields)
+        self.assertEqual(fields['lastStage'], 'publish_directory')
+        self.assertEqual(fields['lastCollectionAttempts'], [
+            {'scope': 'all_available', 'status': 'deadline_exceeded', 'elapsedSeconds': 60.0},
+            {'scope': 'recent_60_days', 'status': 'complete', 'elapsedSeconds': 41.5}])
+
+    @mock.patch.object(ops.subprocess, 'run')
+    def test_refresh_keeps_only_code_strings_and_numbers_from_the_report(self, run):
+        secret = 'sb_secret_synthetic_value'
+        status, fields = self.report_run(run, {
+            'status': 'kept_previous', 'reason': 'https://www.applyhome.co.kr/x?serviceKey=' + secret,
+            'stage': 'Collect Region 서울', 'rpcHttpStatus': 'https://example.invalid/' + secret,
+            'rpcCode': 'bad code=' + secret,
+            'collectionAttempts': [{'publicationScope': 'https://example.invalid/' + secret, 'status': secret.upper(),
+                                    'elapsedSeconds': True},
+                                   {'publicationScope': 'recent_30_days', 'status': 'complete', 'elapsedSeconds': 'NaN'},
+                                   {'publicationScope': 'recent_30_days', 'status': 'complete',
+                                    'elapsedSeconds': float('inf'), 'url': secret}],
+            'listDiagnostics': {'url': 'https://example.invalid/' + secret}, 'body': secret, 'query': '서울 래미안'})
+        self.assertEqual(status, 'kept_previous')
+        self.assertEqual(fields, {'lastReason': 'unrecognized_reason', 'lastStage': 'unrecognized_stage',
+                                  'lastCollectionAttempts': [{'scope': 'recent_30_days', 'status': 'complete'},
+                                                             {'scope': 'recent_30_days', 'status': 'complete'}]})
+        text = json.dumps(fields, ensure_ascii=False)
+        for forbidden in (secret, secret.upper(), 'http', '서울', 'serviceKey'):
+            self.assertNotIn(forbidden, text)
+
+    @mock.patch.object(ops.subprocess, 'run')
+    def test_refresh_separates_timeout_unreadable_report_and_abnormal_exit(self, run):
+        self.add_keys()
+        env = ops.worker_env(self.secrets)
+        run.side_effect = ops.subprocess.TimeoutExpired(cmd='synthetic', timeout=1860)
+        self.assertEqual(ops.refresh_once(env), ('publication_unconfirmed', {'lastReason': 'subprocess_timeout'}))
+        run.side_effect = None
+        cases = [(0, b'not json', 'invalid_report'), (0, b'', 'invalid_report'), (0, b'[]', 'invalid_report'),
+                 (0, b'{"status":"published"}', 'invalid_report'),  # 게시 보고서에 관측 시각·공고 수가 없다.
+                 (0, b'\xff\xfe', 'invalid_report'), (2, b'', 'exit_2'), (1, b'Traceback', 'exit_1'),
+                 (-9, b'', 'signal_9'), (-15, b'garbage', 'signal_15')]
+        for returncode, stdout, code in cases:
+            with self.subTest(returncode=returncode, stdout=stdout):
+                run.return_value = mock.Mock(returncode=returncode, stdout=stdout)
+                self.assertEqual(ops.refresh_once(env), ('publication_unconfirmed', {'lastReason': code}))
+        # 보고서의 status가 모르는 값이면 이유를 보고서 코드로 남기고 이전 목록 유지로 본다.
+        run.return_value = mock.Mock(returncode=2, stdout=b'{"status":"refused","stage":"worker_configuration"}')
+        self.assertEqual(ops.refresh_once(env), ('kept_previous', {'lastStage': 'worker_configuration'}))
+
+    @mock.patch.object(ops, 'verify_worker')
+    def test_directory_tick_records_reason_stage_and_both_durations_and_clears_them_next_round(self, verify):
+        wall = iter([1000.0, 1000.0 + 3840.4])  # 12-03 실측처럼 시계상 64분이 지났다.
+        active = iter([50.0, 50.0 + 83.26])  # 절전 구간이 빠진 실제 가동 시간은 83초다.
+        failure = ('kept_previous', {'lastReason': 'observation_expired', 'lastStage': 'collect',
+                                     'lastApiAttempts': {'applyhome_apt': 3}})
+        with mock.patch.object(ops, 'refresh_once', return_value=failure), \
+                mock.patch.object(ops, 'wall_seconds', side_effect=lambda: next(wall)), \
+                mock.patch.object(ops, 'active_seconds', side_effect=lambda: next(active)):
+            ops.directory_tick(self.directory_state, {'noticeCount': 4735, 'publishedAt': 'before'},
+                               self.kst(22, 9, 20), {}, mock.sentinel.client)
+        state = ops.read_state(self.directory_state)
+        self.assertEqual((state['status'], state['lastPublicationStatus']), ('kept_previous', 'kept_previous'))
+        self.assertEqual((state['lastReason'], state['lastStage']), ('observation_expired', 'collect'))
+        self.assertEqual((state['lastDurationSeconds'], state['lastActiveSeconds']), (3840.4, 83.3))
+        self.assertEqual((state['noticeCount'], state['publishedAt']), (4735, 'before'))
+        # 다음 회차가 성공하면 이전 실패 이유와 단계·요청 수가 남지 않는다.
+        with mock.patch.object(ops, 'refresh_once', return_value=('published', {
+                'noticeCount': 4740, 'publishedAt': 'after', 'lastStage': 'publish_directory'})):
+            ops.directory_tick(self.directory_state, state, self.kst(22, 17, 0), {}, mock.sentinel.client)
+        state = ops.read_state(self.directory_state)
+        self.assertEqual((state['status'], state['noticeCount']), ('published', 4740))
+        self.assertNotIn('lastReason', state)
+        self.assertNotIn('lastApiAttempts', state)
+        self.assertEqual(state['lastStage'], 'publish_directory')
+        self.assertIsInstance(state['lastDurationSeconds'], float)
+        self.assertIsInstance(state['lastActiveSeconds'], float)
+
+    @mock.patch.object(ops, 'verify_worker')
+    def test_directory_tick_clears_previous_failure_while_refreshing(self, verify):
+        seen = []
+
+        def observe(env):
+            seen.append(ops.read_state(self.directory_state))
+            return 'published', {'noticeCount': 1, 'publishedAt': 'now'}
+
+        stale = {'lastReason': 'observation_expired', 'lastStage': 'collect', 'lastDurationSeconds': 9.0,
+                 'lastActiveSeconds': 8.0, 'lastCollectionAttempts': [{'scope': 'all_available'}],
+                 'lastRpcHttpStatus': 503, 'lastRpcCode': 'X'}
+        with mock.patch.object(ops, 'refresh_once', side_effect=observe):
+            ops.directory_tick(self.directory_state, dict(stale), self.kst(22, 9, 0), {}, mock.sentinel.client)
+        self.assertEqual(seen[0]['status'], 'refreshing')
+        for name in stale:
+            self.assertNotIn(name, seen[0])
+        final = ops.read_state(self.directory_state)
+        for name in set(stale) - {'lastDurationSeconds', 'lastActiveSeconds'}:
+            self.assertNotIn(name, final)
+        self.assertNotEqual(final['lastDurationSeconds'], 9.0)  # 이번 회차 값으로 새로 기록한다.
+
+    @mock.patch.object(ops, 'verify_worker')
+    def test_directory_tick_classifies_unexpected_exceptions_without_their_text(self, verify):
+        secret = 'sb_secret_synthetic_value'
+        cases = [(OSError('https://example.invalid/?k=' + secret), 'os_error'),
+                 (ValueError(secret), 'invalid_report'), (KeyError(secret), 'invalid_report'),
+                 (TypeError(secret), 'invalid_report'), (ops.subprocess.SubprocessError(secret), 'subprocess_error'),
+                 (ops.subprocess.TimeoutExpired(secret, 1), 'subprocess_timeout')]
+        for exc, code in cases:
+            with self.subTest(code=code, exc=type(exc).__name__):
+                with mock.patch.object(ops, 'refresh_once', side_effect=exc):
+                    ops.directory_tick(self.directory_state, {}, self.kst(22, 9, 0), {}, mock.sentinel.client)
+                raw = self.directory_state.read_text(encoding='utf-8')
+                state = json.loads(raw)
+                self.assertEqual((state['status'], state['lastReason']), ('publication_unconfirmed', code))
+                self.assertNotIn(secret, raw)
+                self.assertIn('lastDurationSeconds', state)
+
+    def test_restart_during_refresh_records_why_the_round_is_unconfirmed(self):
+        ops.record(self.directory_state, {}, 'refreshing', attemptedSlot='2026-11-22T09:00+09:00',
+                   lastReason='observation_expired')
+        with mock.patch.object(ops, 'worker_env', side_effect=KeyboardInterrupt):  # 시작 정리 직후 멈춘다.
+            with self.assertRaises(KeyboardInterrupt):
+                ops.serve(self.secrets, 'directory')
+        state = ops.read_state(self.directory_state)
+        self.assertEqual((state['status'], state['lastReason']), ('publication_unconfirmed', 'process_restarted'))
+
+    def test_status_shows_recorded_reason_and_durations(self):
+        checkout = self.secrets / 'checkout'
+        ops.record(ops.state_file(checkout / '.secrets', 'directory'), {}, 'kept_previous',
+                   lastReason='observation_expired', lastStage='collect', lastDurationSeconds=3840.4,
+                   lastActiveSeconds=83.3)
+        with mock.patch.object(ops.sys, 'platform', 'darwin'), mock.patch.object(ops, 'job_state', return_value='running'), \
+                redirect_stdout(io.StringIO()) as out:
+            ops.manage(checkout, 'status')
+        rows = {row['service']: row for row in map(json.loads, out.getvalue().splitlines())}
+        self.assertEqual((rows['directory']['lastReason'], rows['directory']['lastStage']),
+                         ('observation_expired', 'collect'))
+        self.assertEqual((rows['directory']['lastDurationSeconds'], rows['directory']['lastActiveSeconds']),
+                         (3840.4, 83.3))
+        self.assertNotIn('lastReason', rows['worker'])
+
     def test_worker_waits_with_no_remote_calls_until_both_keys_exist(self):
         for name in ('waiting_for_worker_key', 'waiting_for_provider_key'):
             with mock.patch.object(ops, 'WorkerRpc') as rpc, mock.patch.object(ops.time, 'sleep', side_effect=KeyboardInterrupt):
