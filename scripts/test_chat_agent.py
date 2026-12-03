@@ -1012,6 +1012,9 @@ class ChatLookupAnswerGroundingTests(unittest.TestCase):
             ('omitted_models', ('원펜타워 청약', '원펜타워'),
              '합성 원펜타워는 주택형 25개 중 59㎡형·84㎡형·107㎡형 외 22개 주택형이 있습니다.'),
             ('omitted_notices', brand, '노을 시티 공고 5건 중 합성 송도 노을 시티 외 4건이 있습니다.'),
+            # 실제 호출 재검증(2b)에서 거절된 표기: 공고번호 뒤 목록 쉼표.
+            ('notice_no_list_comma', brand, '- 합성 고덕 A-55 노을 시티 [9900910150, 무순위]: 2025년 8월 27일 접수'),
+            ('notice_no_sentence_end', brand, '공고번호는 9900910150.'),
         ):
             with self.subTest(label=label):
                 out = self.lookup_answer(message, query, answer)
@@ -1036,6 +1039,9 @@ class ChatLookupAnswerGroundingTests(unittest.TestCase):
             ('households_unrelated', single, '일반공급 312세대입니다.', 'ungrounded_number'),
             ('omitted_models_wrong', ('원펜타워 청약', '원펜타워'), '합성 원펜타워는 외 30개 주택형이 있습니다.', 'ungrounded_count'),
             ('omitted_notices_wrong', brand, '합성 송도 노을 시티 외 8건이 있습니다.', 'ungrounded_count'),
+            # 공고번호 뒤에 천 단위·소수 자리가 이어지면 공고번호가 아닌 다른 숫자다.
+            ('notice_no_thousands_tail', brand, '합계 9900910150,123원입니다.', 'ungrounded_amount'),
+            ('notice_no_decimal_tail', brand, '지표 9900910150.5입니다.', 'ungrounded_number'),
         ):
             with self.subTest(label=label):
                 out = self.lookup_answer(message, query, answer)

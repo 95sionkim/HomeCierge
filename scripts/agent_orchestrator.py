@@ -2335,10 +2335,11 @@ def _check_chat_answer_grounding(answer, grounded, catalog):
         amount_spans.append((start, end))
     remaining = _blank_spans(remaining, amount_spans)
 
-    # 5) 식별자(O-3, 공고번호, 공식 지역 코드 등)
+    # 5) 식별자(O-3, 공고번호, 공식 지역 코드 등). 뒤따르는 쉼표·마침표는 목록·문장 부호면 허용하고,
+    #    숫자가 이어지는 천 단위·소수 자리('…0150,123'·'…0150.5')일 때만 다른 숫자로 본다.
     for ident in sorted(grounded['identifiers'], key=len, reverse=True):
         if re.search(r'\d', ident):
-            ident_pattern = re.compile(r'(?<![0-9A-Za-z.,])' + re.escape(ident) + r'(?![0-9A-Za-z.,])')
+            ident_pattern = re.compile(r'(?<![0-9A-Za-z.,])' + re.escape(ident) + r'(?![0-9A-Za-z]|[.,][0-9])')
             if ident_pattern.search(remaining):
                 checked.append(('identifier', ident))
                 remaining = ident_pattern.sub(consume, remaining)
