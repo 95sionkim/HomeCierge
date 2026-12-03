@@ -935,5 +935,144 @@ class ChatAgentToolsAndOrchestratorTests(unittest.TestCase):
         self.assertEqual(out_lost, {'status': 'lease_lost', 'replyId': reply_id})
 
 
+def make_keyword_lookup_context():
+    """합성 자료: 같은 브랜드 공고명이 여러 회차(블록 번호·N차 포함)로 게시된 색인."""
+    def notice(no, edition, title, app, move_in, models, kind='new_sale', region=('28185', '인천광역시 연수구')):
+        return {
+            'houseManageNo': no, 'noticeNo': no, 'edition': edition, 'title': title, 'kind': kind,
+            'regionCode': region[0], 'regionName': region[1],
+            'application': {'start': app[0], 'end': app[1]}, 'applicationSegments': None,
+            'moveIn': {'start': move_in, 'end': move_in}, 'models': models, 'reasonCodes': [],
+        }
+
+    def model(no, house_type, price):
+        return {'modelNo': no, 'houseType': house_type, 'apiTopPriceWon': price}
+
+    gyeonggi = ('41220', '경기도 평택시')
+    notices = [
+        notice('9900000574', '2026-11-27', '합성 송도 노을 시티', ('2026-12-07', '2026-12-09'), '2030-01', [
+            model('01', '084.8890A', '888000000'), model('02', '084.8150B', '888000000'),
+            model('03', '084.8052C', '882000000'), model('04', '084.8959D', '888000000'),
+            model('05', '084.8040E', '888000000'),
+        ]),
+        notice('9900910150', '2025-08-22', '합성 고덕 A-55 노을 시티', ('2025-08-27', '2025-08-27'), '2025-09',
+               [model('01', '084.9452A', '506000000')], kind='unranked', region=gyeonggi),
+        notice('9900910221', '2025-11-17', '합성 고덕 A-55 노을 시티(2차)', ('2025-11-24', '2025-11-24'), '2026-03',
+               [model('01', '084.9452A', '506000000')], kind='unranked', region=gyeonggi),
+        notice('9900910064', '2026-03-24', '합성 고덕 A-55 노을 시티(3차)', ('2026-03-30', '2026-03-30'), '2026-06',
+               [model('01', '084.9452A', '506000000')], kind='unranked', region=gyeonggi),
+        notice('9900000224', '2023-06-30', '합성 브레인시티 2BL 노을 시티', ('2023-07-10', '2023-07-12'), '2026-08', [
+            model('01', '059.9864A', '369000000'), model('02', '084.9911A', '519400000'),
+        ], region=gyeonggi),
+        notice('9900000355', '2024-07-19', '합성 원펜타워', ('2024-07-29', '2024-08-01'), '2024-08', [
+            model(f'{i:02d}', f'{area:03d}.{1000 + i:04d}', str(1_000_000_000 + i * 10_000_000))
+            for i, area in enumerate((59, 59, 59, 84, 84, 84, 84, 107, 107, 137, 137, 155, 191, 191, 191, 191,
+                                      191, 191, 191, 191, 191, 191, 191, 191, 191), start=1)
+        ], region=('11650', '서울특별시 서초구')),
+    ]
+    ctx = make_synthetic_chat_context(notices=notices)
+    ctx['asOf'] = '2026-12-03'
+    ctx['originalAction'] = 'lookup'
+    ctx['regions'] = SYNTHETIC_REGIONS + [{'code': '28185', 'name': '인천광역시 연수구'},
+                                          {'code': '41220', 'name': '경기도 평택시'},
+                                          {'code': '11650', 'name': '서울특별시 서초구'}]
+    return ctx
+
+
+class ChatLookupAnswerGroundingTests(unittest.TestCase):
+    """운영 거절(ungrounded_number) 재현에서 찾은 정상 표현과 무관한 숫자를 합성 자료로 구분한다."""
+
+    def lookup_answer(self, message, query, answer, ctx=None):
+        ctx = ctx or make_keyword_lookup_context()
+        stub = agent_llm.StubProvider(scripted=[
+            tool_call_response('call_lk', 'lookup_notices', {'query': query, 'mode': 'name'}),
+            {'intent': 'lookup', 'answer': answer, 'citations': [], 'searchProposal': None,
+             'profileProposal': None, 'recommendationRequest': None,
+             'lookupQuery': {'query': query, 'mode': 'name'}},
+        ])
+        return agent_orchestrator.run_chat_turn(message, ctx, stub)
+
+    def test_grounded_date_ranges_title_numbers_price_ranges_and_omissions_pass(self):
+        single = ('합성송도노을시티청약', '합성 송도 노을 시티')
+        brand = ('노을 시티 분양 일정 알려줘', '노을 시티')
+        for label, (message, query), answer in (
+            ('md_day_range', single, '청약 접수는 2026년 12월 7일~9일입니다.'),
+            ('md_weekday_range', single, '청약 접수는 12월 7일(월)~9일(수)입니다.'),
+            ('md_from_to', single, '청약 접수는 12월 7일부터 9일까지입니다.'),
+            ('dot_short_range', single, '청약 접수: 2026.12.07~12.09'),
+            ('dot_day_range', single, '청약 접수: 2026.12.07~09'),
+            ('iso_day_range', single, '청약 접수: 2026-12-07~09'),
+            ('price_short_range', single, 'API 최고 분양가는 8억 8,200만~8,800만 원입니다.'),
+            ('chasu_list', brand, '합성 고덕 A-55 노을 시티는 2차·3차 공고가 있습니다.'),
+            ('chasu_paren', brand, '합성 고덕 A-55 노을 시티(2차), (3차)'),
+            ('block_short', brand, '고덕 A-55 노을 시티와 브레인시티 2BL 노을 시티가 있습니다.'),
+            ('block_word', brand, 'A-55블록 노을 시티는 2025년 8월 22일에 공고했습니다.'),
+            ('omitted_models', ('원펜타워 청약', '원펜타워'),
+             '합성 원펜타워는 주택형 25개 중 59㎡형·84㎡형·107㎡형 외 22개 주택형이 있습니다.'),
+            ('omitted_notices', brand, '노을 시티 공고 5건 중 합성 송도 노을 시티 외 4건이 있습니다.'),
+        ):
+            with self.subTest(label=label):
+                out = self.lookup_answer(message, query, answer)
+                self.assertEqual(out['status'], 'answered', out['validation'])
+
+    def test_wrong_or_unrelated_numbers_in_the_same_shapes_are_rejected(self):
+        single = ('합성송도노을시티청약', '합성 송도 노을 시티')
+        brand = ('노을 시티 분양 일정 알려줘', '노을 시티')
+        for label, (message, query), answer, reason in (
+            # 10은 조회 안내 건수(최대 10건) 근거라 단독 숫자로는 통과했지만 날짜 범위 끝일로 쓰면 거부해야 한다.
+            ('md_day_range_wrong', single, '청약 접수는 2026년 12월 7일~10일입니다.', 'ungrounded_date'),
+            ('md_weekday_range_wrong', single, '청약 접수는 12월 7일(월)~10일(목)입니다.', 'ungrounded_month_day'),
+            ('dot_short_range_wrong', single, '청약 접수: 2026.12.07~12.19', 'ungrounded_date'),
+            ('iso_day_range_wrong', single, '청약 접수: 2026-12-07~11', 'ungrounded_date'),
+            ('price_short_range_wrong', single, 'API 최고 분양가는 8억 8,200만~9,800만 원입니다.', 'ungrounded_amount'),
+            # 6은 조회 건수·주택형 수 근거로 있지만 공고명에 없는 차수는 거부한다.
+            ('chasu_wrong', brand, '합성 고덕 A-55 노을 시티는 6차 공고가 있습니다.', 'ungrounded_number'),
+            ('block_wrong', brand, '합성 고덕 A-56 노을 시티', 'ungrounded_number'),
+            # 1은 조회 건수 근거로 있지만 사용자가 말하지 않은 순위로 쓰면 거부한다.
+            ('rank_unrelated', single, '1순위 접수는 12월 7일입니다.', 'ungrounded_number'),
+            ('chasu_wrong_particle', brand, '합성 고덕 A-55 노을 시티는 5차가 있습니다.', 'ungrounded_number'),
+            ('households_unrelated', single, '일반공급 312세대입니다.', 'ungrounded_number'),
+            ('omitted_models_wrong', ('원펜타워 청약', '원펜타워'), '합성 원펜타워는 외 30개 주택형이 있습니다.', 'ungrounded_count'),
+            ('omitted_notices_wrong', brand, '합성 송도 노을 시티 외 8건이 있습니다.', 'ungrounded_count'),
+        ):
+            with self.subTest(label=label):
+                out = self.lookup_answer(message, query, answer)
+                self.assertEqual(out['status'], 'rejected')
+                self.assertIn(reason, out['validation']['reasons'])
+
+    def test_lookup_tool_returns_up_to_twenty_models_and_reports_omitted_count(self):
+        ctx = make_keyword_lookup_context()
+        found = agent_tools.execute_chat_tool('lookup_notices', {'query': '원펜타워', 'mode': 'name'}, ctx)
+        notice = found['notices'][0]
+        self.assertEqual(notice['modelCount'], 25)
+        self.assertEqual(len(notice['models']), 20)
+        self.assertEqual(notice['omittedModelCount'], 5)
+        single = agent_tools.execute_chat_tool('lookup_notices', {'query': '송도 노을', 'mode': 'name'}, ctx)
+        self.assertEqual(len(single['notices'][0]['models']), 5)
+        self.assertNotIn('omittedModelCount', single['notices'][0])
+
+    def test_prompt_v6_forbids_markdown_and_requires_omission_disclosure(self):
+        self.assertEqual(agent_prompts.CHAT_PROMPT_VERSION, 'chat-agent-v6')
+        prompt = agent_prompts.CHAT_SYSTEM_PROMPT
+        for phrase in ('마크다운', '표', '외 N개', 'omittedModelCount'):
+            self.assertIn(phrase, prompt)
+
+    def test_markdown_emphasis_is_stripped_before_validation_and_save(self):
+        strip_md = agent_orchestrator.strip_markdown_emphasis
+        self.assertEqual(strip_md('**8억 8,800만 원**과 __합성 송도 노을 시티__입니다.'),
+                         '8억 8,800만 원과 합성 송도 노을 시티입니다.')
+        self.assertEqual(strip_md('sale__price__won / 2**3 / a ** b ** c / ****'),
+                         'sale__price__won / 2**3 / a ** b ** c / ****')
+        ok = self.lookup_answer('합성송도노을시티청약', '합성 송도 노을 시티',
+                                '- **공고일:** 2026-11-27\n- **청약 접수:** 2026-12-07~2026-12-09')
+        self.assertEqual(ok['status'], 'answered', ok['validation'])
+        self.assertEqual(ok['answer'], '- 공고일: 2026-11-27\n- 청약 접수: 2026-12-07~2026-12-09')
+        self.assertEqual(ok['promptVersion'], 'chat-agent-v6')
+        # 강조를 벗긴 뒤 검사하므로 기호로 숫자를 쪼개 근거 대조를 피할 수 없다.
+        bad = self.lookup_answer('합성송도노을시티청약', '합성 송도 노을 시티', 'API 최고 분양가는 8억 8,8**9**0만 원입니다.')
+        self.assertEqual(bad['status'], 'rejected')
+        self.assertIn('ungrounded_amount', bad['validation']['reasons'])
+
+
 if __name__ == '__main__':
     unittest.main()

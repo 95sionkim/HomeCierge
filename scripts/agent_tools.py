@@ -1095,7 +1095,7 @@ _LOOKUP_ATTACHED_SUFFIX = re.compile(
     r'|입주자모집공고|모집공고|공고명|분양가|리스트|청약|공고|분양|일정|정보|가격|입주|목록|찾기|검색|조회|확인)$'
 )
 _LOOKUP_SPLIT = re.compile(r'[^0-9a-z가-힣]+')
-_MAX_LOOKUP_MODELS = 12
+_MAX_LOOKUP_MODELS = 20
 
 
 def lookup_keyword_tokens(value):
@@ -1331,6 +1331,8 @@ def _tool_lookup_notices(arguments, context):
     for notice in matched:
         title = notice.get('title')
         title_key = unicodedata.normalize('NFC', title).strip() if isinstance(title, str) and title.strip() else None
+        model_count = len(notice.get('models') or [])
+        models = _project_lookup_models(notice.get('models'))
         projected.append({
             'houseManageNo': notice.get('houseManageNo'),
             'noticeNo': notice.get('noticeNo'),
@@ -1344,8 +1346,10 @@ def _tool_lookup_notices(arguments, context):
             'applicationSegments': notice.get('applicationSegments'),
             'applicationStatus': _compute_application_status(notice, as_of),
             'moveIn': notice.get('moveIn'),
-            'modelCount': len(notice.get('models') or []),
-            'models': _project_lookup_models(notice.get('models')),
+            'modelCount': model_count,
+            'models': models,
+            # 도구 결과에서 생략한 주택형 수. 답변은 '외 N개 주택형'처럼 생략 사실을 밝혀야 한다.
+            **({'omittedModelCount': model_count - len(models)} if model_count > len(models) else {}),
             'reasonCodes': [code for code in notice.get('reasonCodes') or [] if isinstance(code, str)],
             'sameTitleCount': title_counts.get(title_key, 1) if title_key else 1,
         })
